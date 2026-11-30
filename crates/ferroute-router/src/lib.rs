@@ -28,6 +28,9 @@ pub mod lns;
 pub mod meander;
 pub mod negotiate;
 pub mod pairgeom;
+pub mod pairsec;
+pub mod pairskew;
+pub mod pairvia;
 pub mod plan;
 pub mod plane;
 pub mod pour;
@@ -277,6 +280,9 @@ pub struct RouteStats {
     /// (`P/N: reason`); reported, never hidden.
     #[serde(default)]
     pub uncoupled_pairs: Vec<String>,
+    /// Per coupled pair: sections, coupled share, vias per half, skew (`P/N: …`).
+    #[serde(default)]
+    pub pair_reports: Vec<String>,
 }
 
 /// Wall-clock timings (not deterministic; excluded from reproducibility checks).
@@ -588,6 +594,18 @@ pub fn prepare(board: &Board, cfg: &RouterConfig) -> Result<Prepared, RouteError
             origin: ferroute_board::Origin::Existing,
             ..t.clone()
         }),
+    );
+    pre.vias.extend(
+        stage
+            .vias()
+            .into_iter()
+            .map(|v| ferroute_board::Via { origin: ferroute_board::Origin::Existing, ..v }),
+    );
+    pre.arcs.extend(
+        stage
+            .arcs()
+            .into_iter()
+            .map(|a| ferroute_board::ArcTrack { origin: ferroute_board::Origin::Existing, ..a }),
     );
     let board = &pre;
     // Direct pad-to-pad links next; they become fixed copper of their nets.
@@ -1091,6 +1109,8 @@ pub fn route_prepared(prep: &Prepared, cfg: &RouterConfig) -> Result<RouteOutcom
     // Coupled pairs are emitted exactly as built: the gridless passes above only saw them
     // as fixed obstacles (they are Existing copper of `original`).
     edit.new_tracks.splice(0..0, pair_tracks.iter().cloned());
+    edit.new_vias.splice(0..0, stage.vias());
+    edit.new_arcs.splice(0..0, stage.arcs());
     let stats = RouteStats {
         pitch,
         grid: (grid.nx, grid.ny, grid.nl()),
@@ -1138,6 +1158,11 @@ pub fn route_prepared(prep: &Prepared, cfg: &RouterConfig) -> Result<RouteOutcom
         lns_accepted: 0,
         detour_excess_mm: 0.0,
         coupled_pairs: stage.coupled.iter().map(|c| board_pairs[c.pair].name(original)).collect(),
+        pair_reports: stage
+            .coupled
+            .iter()
+            .map(|c| c.report.describe(&board_pairs[c.pair].name(original)))
+            .collect(),
         uncoupled_pairs: stage
             .uncoupled
             .iter()

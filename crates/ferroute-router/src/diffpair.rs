@@ -10,22 +10,35 @@
 //! 3. Every candidate is verified by the exact DRC oracle (and the routing-quality
 //!    predicates) before it is accepted; the cheapest passing candidate wins.
 //!
-//! Pairs stay on one layer (no vias) and need two single-pad terminals per net, pads that
-//! sit side by side across a shared axis, and the same polarity side at both ends. A pair
-//! that cannot be coupled is left to the ordinary router (two independent nets) and reported.
+//! Real pairs have more than two pads per net: P/N pads that sit side by side across a shared
+//! axis form *matching pad pairs* ([`crate::pairsec`]); the coupled **sections** run between
+//! them (chain order from a minimum spanning tree), every other pad is left to the ordinary
+//! router as a short single-ended stub. A section that cannot stay on one layer changes layer
+//! through a symmetric **via pair** ([`crate::pairvia`]): one via per half, side by side
+//! perpendicular to the travel direction, so both halves always have the same via count.
+//! The length difference of the halves is brought within the skew limit by a small rounded
+//! meander on the shorter half ([`crate::pairskew`]). A pair that cannot be coupled is left to
+//! the ordinary router (two independent nets) and reported.
 
 use crate::access::entry_dirs;
 use crate::legality::{ClassGeom, Obstacles, allows};
 use crate::pairgeom::{Fan, fan, offset_polyline, simplify};
+use crate::pairsec::{self, PadNode};
+use crate::pairskew;
+use crate::pairvia::{self, ViaSite, ViaSpec};
 use ferroute_board::pairs::{DiffPair, pair_width};
-use ferroute_board::{Board, LayerId, NetId, Origin, PadId, Track};
+use ferroute_board::{
+    ArcTrack, Board, LayerId, LayerSet, NetId, Origin, PadId, Track, Via, ViaKind,
+};
+use ferroute_drc::pairs::pair_metrics;
 use ferroute_drc::{DrcConfig, quality};
 use ferroute_geom::{Coord, Dir8, Hull, Point, Rect};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-/// Lattice steps of margin around the two ends in which the centre-line may wander.
-const MARGIN_STEPS: i64 = 10;
+/// Lattice steps of margin around the two ends in which the centre-line may wander: tried
+/// in turn, a wider window only when the narrower one finds no route.
+const WINDOW_STEPS: [i64; 2] = [10, 48];
 /// Most lattice states a pair search may allocate.
 const MAX_STATES: usize = 6_000_000;
 /// Most candidates verified by the oracle per pair.
@@ -41,6 +54,10 @@ pub struct CoupledPair {
     pub pair: usize,
     /// Copper of both nets (`Origin::Routed`).
     pub tracks: Vec<Track>,
+    /// Via pairs (equal count per half) and skew-compensation arcs.
+    pub vias: Vec<Via>,
+    pub arcs: Vec<ArcTrack>,
+    pub report: PairReport,
 }
 
 /// Result of the pair stage.
@@ -56,6 +73,18 @@ impl PairStage {
     #[must_use]
     pub fn tracks(&self) -> Vec<Track> {
         self.coupled.iter().flat_map(|c| c.tracks.iter().cloned()).collect()
+    }
+
+    /// All coupled vias.
+    #[must_use]
+    pub fn vias(&self) -> Vec<Via> {
+        self.coupled.iter().flat_map(|c| c.vias.iter().cloned()).collect()
+    }
+
+    /// All coupled arcs (skew meanders).
+    #[must_use]
+    pub fn arcs(&self) -> Vec<ArcTrack> {
+        self.coupled.iter().flat_map(|c| c.arcs.iter().cloned()).collect()
     }
 
     /// Nets whose copper is owned by the pair stage.
@@ -75,6 +104,8 @@ pub fn pair_list(board: &Board) -> Vec<&DiffPair> {
 /// Exact legality of copper of the pair on one layer against fixed obstacles.
 struct Probe<'a> {
     obs: &'a Obstacles,
+    /// Via pair of the pair's own nets that the centre-line must keep clear of.
+    avoid: &'a [Hull],
     cg: ClassGeom,
     layer: LayerId,
     nets: [NetId; 2],
@@ -84,7 +115,8 @@ impl Probe<'_> {
     fn ok(&self, a: Point, b: Point) -> bool {
         let h = Hull::capsule(a, b, self.cg.track_radius);
         let st = self.obs.classify_track(&h, self.layer, &self.cg);
-        allows(st, self.nets[0]) || allows(st, self.nets[1])
+        (allows(st, self.nets[0]) || allows(st, self.nets[1]))
+            && !self.avoid.iter().any(|v| h.clearance_violated(v, self.cg.clearance))
     }
 }
 
@@ -231,62 +263,82 @@ fn centre_line(probe: &Probe<'_>, e: &Ends) -> Option<(u32, Vec<Point>)> {
     None
 }
 
-/// One pad end of a pair.
-#[derive(Clone, Copy)]
-struct PadEnd {
-    p: PadId,
-    n: PadId,
-}
-
 const AXES: [(i64, i64); 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)];
 
-/// Shortest lead along `d` that puts the first bend outside both pads' bend zone.
-fn lead_min(board: &Board, e: PadEnd, d: Point, w: Coord, clearance: Coord) -> Coord {
-    let ext = |pad: PadId| {
-        let c = board.pad_position(pad);
-        let b = board.pad_hull(pad).bbox();
-        (b.max.x - c.x) * d.x.max(0)
-            + (c.x - b.min.x) * (-d.x).max(0)
-            + (b.max.y - c.y) * d.y.max(0)
-            + (c.y - b.min.y) * (-d.y).max(0)
-    };
-    let raw = ext(e.p).max(ext(e.n)) + w + clearance + 10_000;
-    (raw + 9_999) / 10_000 * 10_000
+/// One end of a coupled section: two side-by-side copper anchors (a matching pad pair or a
+/// via pair) and the axis directions along which the pair may leave them.
+#[derive(Clone, Debug)]
+struct End {
+    p: Point,
+    n: Point,
+    /// Outward axis directions along which both anchors are entered side by side.
+    dirs: Vec<Point>,
+    /// Distance from the anchors' centres to their copper edge along each [`AXES`] entry.
+    reach: [Coord; 4],
+    /// Layers on which both anchors have copper.
+    layers: LayerSet,
 }
 
-/// Axis directions (outward) along which both pads of `e` may be entered and which cross
-/// the pair side by side.
-fn end_dirs(board: &Board, e: PadEnd) -> Vec<Point> {
-    let (dp, dn) = (entry_dirs(board, e.p), entry_dirs(board, e.n));
-    let (pp, pn) = (board.pad_position(e.p), board.pad_position(e.n));
-    AXES.iter()
-        .filter(|a| dp.contains(a) && dn.contains(a))
-        .map(|&(x, y)| Point::new(x, y))
-        .filter(|&d| pp.dot(d) == pn.dot(d))
-        .collect()
-}
-
-/// Splits the pair's two single-pad terminals per net into the two ends.
-fn pad_ends(
-    board: &Board,
-    islands: &[Vec<Vec<PadId>>],
-    pair: &DiffPair,
-) -> Result<[PadEnd; 2], String> {
-    let single = |net: NetId| -> Option<[PadId; 2]> {
-        match islands.get(net.idx())?.as_slice() {
-            [a, b] if a.len() == 1 && b.len() == 1 => Some([a[0], b[0]]),
-            _ => None,
+impl End {
+    fn of_pads(board: &Board, e: PadNode) -> Self {
+        let ext = |pad: PadId, d: Point| {
+            let c = board.pad_position(pad);
+            let b = board.pad_hull(pad).bbox();
+            (b.max.x - c.x) * d.x.max(0)
+                + (c.x - b.min.x) * (-d.x).max(0)
+                + (b.max.y - c.y) * d.y.max(0)
+                + (c.y - b.min.y) * (-d.y).max(0)
+        };
+        let reach = AXES.map(|(x, y)| {
+            let d = Point::new(x, y);
+            ext(e.p, d).max(ext(e.n, d))
+        });
+        let (dp, dn) = (entry_dirs(board, e.p), entry_dirs(board, e.n));
+        let (pp, pn) = (board.pad_position(e.p), board.pad_position(e.n));
+        let dirs = AXES
+            .iter()
+            .filter(|a| dp.contains(a) && dn.contains(a))
+            .map(|&(x, y)| Point::new(x, y))
+            .filter(|&d| pp.dot(d) == pn.dot(d))
+            .collect();
+        Self {
+            p: pp,
+            n: pn,
+            dirs,
+            reach,
+            layers: LayerSet(board.pad(e.p).layers.0 & board.pad(e.n).layers.0),
         }
-    };
-    let (Some([p0, p1]), Some([n0, n1])) = (single(pair.p), single(pair.n)) else {
-        return Err("each net needs exactly two single-pad terminals".into());
-    };
-    let d = |a: PadId, b: PadId| board.pad_position(a).dist(board.pad_position(b));
-    Ok(if d(p0, n0) + d(p1, n1) <= d(p0, n1) + d(p1, n0) {
-        [PadEnd { p: p0, n: n0 }, PadEnd { p: p1, n: n1 }]
-    } else {
-        [PadEnd { p: p0, n: n1 }, PadEnd { p: p1, n: n0 }]
-    })
+    }
+
+    fn of_vias(site: ViaSite, radius: Coord, layers: LayerSet) -> Self {
+        Self { p: site.p, n: site.n, dirs: vec![site.t, -site.t], reach: [radius; 4], layers }
+    }
+
+    fn axes(&self) -> pairvia::EndAxes<'_> {
+        pairvia::EndAxes {
+            mid: Point::new((self.p.x + self.n.x) / 2, (self.p.y + self.n.y) / 2),
+            dirs: &self.dirs,
+        }
+    }
+
+    /// Shortest lead along `d` that puts the first bend outside both anchors' bend zone.
+    fn lead_min(&self, d: Point, w: Coord, clearance: Coord) -> Coord {
+        let k = AXES.iter().position(|&a| a == (d.x, d.y)).unwrap_or(0);
+        let raw = self.reach[k] + w + clearance + 10_000;
+        (raw + 9_999) / 10_000 * 10_000
+    }
+}
+
+/// Everything a section search needs that does not depend on the ends.
+struct Geom {
+    cg: ClassGeom,
+    /// Class geometry of the pair's vias (`None`: no via pair may be used).
+    via: Option<ViaSpec>,
+    pitch: Coord,
+    w: Coord,
+    spacing: Coord,
+    clearance: Coord,
+    bbox: Rect,
 }
 
 /// A fully built candidate, not yet verified.
@@ -301,77 +353,53 @@ fn dir8(v: Point) -> Option<Dir8> {
     Dir8::from_vector(v)
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Coupled candidates for one section between `ends` on one `layer`.
 fn candidates(
-    board: &Board,
     obs: &Obstacles,
     pair: &DiffPair,
-    ends: [PadEnd; 2],
-    layers: &[LayerId],
-    pitch: Coord,
-    w: Coord,
-    spacing: Coord,
-) -> Result<Vec<Candidate>, String> {
-    let hs = spacing / 2;
-    let clearance = board
-        .rules
-        .class_of(board, pair.p)
-        .clearance
-        .max(board.rules.class_of(board, pair.n).clearance)
-        .max(1);
-    let fat_r = hs + w / 2 + hs / 10 + 4;
-    let class = board.rules.class_of(board, pair.p);
-    let cg = ClassGeom {
-        track_width: 2 * fat_r,
-        track_radius: fat_r,
-        clearance,
-        via_diameter: class.via_diameter,
-        via_radius: class.via_diameter / 2,
-        via_drill: class.via_drill,
-        micro_diameter: class.microvia_diameter,
-        micro_drill: class.microvia_drill,
-    };
-    let (da, db) = (end_dirs(board, ends[0]), end_dirs(board, ends[1]));
-    if da.is_empty() || db.is_empty() {
-        return Err("pads are not side by side across a shared entry axis".into());
-    }
-    let pos = |pad: PadId| board.pad_position(pad);
-    let bbox = board.outline.bbox().ok_or("no outline")?;
+    g: &Geom,
+    ends: [&End; 2],
+    layer: LayerId,
+    vias: &[Via],
+) -> Vec<Candidate> {
+    let hs = g.spacing / 2;
+    let avoid: Vec<Hull> = vias.iter().map(Via::hull).collect();
+    let probe = Probe { obs, avoid: &avoid, cg: g.cg, layer, nets: [pair.p, pair.n] };
     let mut out = Vec::new();
-    for &layer in layers {
-        let probe = Probe { obs, cg, layer, nets: [pair.p, pair.n] };
-        for &d_a in &da {
-            for &d_b in &db {
-                let (la, lb) = (
-                    lead_min(board, ends[0], d_a, w, clearance),
-                    lead_min(board, ends[1], d_b, w, clearance),
-                );
-                for extra in [0, 300_000, 800_000, 1_600_000] {
-                    let fa = fan(pos(ends[0].p), pos(ends[0].n), d_a, la + extra, spacing);
-                    let fb = fan(pos(ends[1].p), pos(ends[1].n), d_b, lb + extra, spacing);
-                    let (Some(fa), Some(fb)) = (fa, fb) else { continue };
-                    // Polarity side: P must be on the same side of the direction of travel.
-                    if fa.p_left != !fb.p_left {
-                        continue;
-                    }
-                    let (Some(sa), Some(tb)) = (dir8(d_a), dir8(-d_b)) else { continue };
-                    let region = Rect::from_points(&[fa.merge, fb.merge]).unwrap_or(bbox);
+    for &d_a in &ends[0].dirs {
+        for &d_b in &ends[1].dirs {
+            let (la, lb) =
+                (ends[0].lead_min(d_a, g.w, g.clearance), ends[1].lead_min(d_b, g.w, g.clearance));
+            for extra in [0, 300_000, 800_000, 1_600_000] {
+                let fa = fan(ends[0].p, ends[0].n, d_a, la + extra, g.spacing);
+                let fb = fan(ends[1].p, ends[1].n, d_b, lb + extra, g.spacing);
+                let (Some(fa), Some(fb)) = (fa, fb) else { continue };
+                // Polarity side: P must be on the same side of the direction of travel.
+                if fa.p_left != !fb.p_left {
+                    continue;
+                }
+                let (Some(sa), Some(tb)) = (dir8(d_a), dir8(-d_b)) else { continue };
+                let region = Rect::from_points(&[fa.merge, fb.merge]).unwrap_or(g.bbox);
+                // Widen the search window only when the tight one finds nothing.
+                let windows = if extra == 0 { &WINDOW_STEPS[..] } else { &WINDOW_STEPS[..1] };
+                let found = windows.iter().find_map(|&steps| {
                     let ends_s = Ends {
                         start: (fa.merge, sa),
                         goal: (fb.merge, tb),
-                        pitch,
-                        lmin: hs.max(pitch / 2),
-                        window: region.inflate(MARGIN_STEPS * pitch),
+                        pitch: g.pitch,
+                        lmin: hs.max(g.pitch / 2),
+                        window: region.inflate(steps * g.pitch),
                     };
-                    let Some((cost, centre)) = centre_line(&probe, &ends_s) else { continue };
-                    if let Some(c) = build(&fa, &fb, &centre, hs, cost, layer) {
-                        out.push(c);
-                    }
+                    centre_line(&probe, &ends_s)
+                });
+                let Some((cost, centre)) = found else { continue };
+                if let Some(c) = build(&fa, &fb, &centre, hs, cost, layer) {
+                    out.push(c);
                 }
             }
         }
     }
-    Ok(out)
+    out
 }
 
 /// Joins the two fans and the two offsets of `centre` into the P and N polylines.
@@ -423,6 +451,330 @@ fn defects(board: &Board) -> usize {
         + quality::near_pad_bends(board).len()
 }
 
+/// Copper of a coupled route.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Copper {
+    pub tracks: Vec<Track>,
+    pub vias: Vec<Via>,
+    pub arcs: Vec<ArcTrack>,
+}
+
+impl Copper {
+    fn extend(&mut self, o: Self) {
+        self.tracks.extend(o.tracks);
+        self.vias.extend(o.vias);
+        self.arcs.extend(o.arcs);
+    }
+
+    /// `board` with this copper added as it is (`Routed`, so the oracle reports its violations
+    /// as introduced).
+    fn added_to(&self, board: &Board) -> Board {
+        let mut b = board.clone();
+        b.tracks.extend(self.tracks.iter().cloned());
+        b.vias.extend(self.vias.iter().cloned());
+        b.arcs.extend(self.arcs.iter().cloned());
+        b
+    }
+
+    /// `board` with this copper added as fixed (`Existing`) copper.
+    fn on(&self, board: &Board) -> Board {
+        let mut b = board.clone();
+        b.tracks
+            .extend(self.tracks.iter().map(|t| Track { origin: Origin::Existing, ..t.clone() }));
+        b.vias.extend(self.vias.iter().map(|v| Via { origin: Origin::Existing, ..v.clone() }));
+        b.arcs.extend(self.arcs.iter().map(|a| ArcTrack { origin: Origin::Existing, ..a.clone() }));
+        b
+    }
+}
+
+/// `true` when adding `c` to `work` introduces no DRC violation and no quality defect.
+fn admissible(work: &Board, c: &Copper, base: usize) -> bool {
+    let after = c.added_to(work);
+    let rep = ferroute_drc::check(
+        &after,
+        &DrcConfig { courtyards: false, connectivity: false, ..DrcConfig::default() },
+    );
+    rep.introduced().next().is_none() && defects(&after) <= base
+}
+
+/// The first verified candidate (cheapest first): one that also meets the pair's
+/// uncoupled-length limit if any does, else the first that merely passes. `vias` are
+/// part of the verified board but not of the returned copper.
+fn pick(
+    work: &Board,
+    pair: &DiffPair,
+    g: &Geom,
+    cands: &[Candidate],
+    vias: &[Via],
+    base: usize,
+) -> Option<Copper> {
+    let mut fallback = None;
+    for c in cands.iter().take(MAX_VERIFIED) {
+        let copper = Copper {
+            tracks: to_tracks(&c.p, g.w, c.layer, pair.p)
+                .chain(to_tracks(&c.n, g.w, c.layer, pair.n))
+                .collect(),
+            vias: Vec::new(),
+            arcs: Vec::new(),
+        };
+        let probe = Copper { vias: vias.to_vec(), ..copper.clone() };
+        if !admissible(work, &probe, base) {
+            continue;
+        }
+        let meets = pair.max_uncoupled.is_none_or(|max| {
+            pair_metrics(&probe.on(work), pair).is_some_and(|m| m.uncoupled() <= max)
+        });
+        if meets {
+            return Some(copper);
+        }
+        fallback.get_or_insert(copper);
+    }
+    fallback
+}
+
+/// Most via-pair places tried per section.
+const MAX_VIA_PLACES: usize = 10;
+
+fn via_of(board: &Board, spec: ViaSpec, pos: Point, net: NetId) -> Via {
+    Via {
+        pos,
+        diameter: spec.diameter,
+        drill: spec.drill,
+        layers: board.all_layers(),
+        kind: ViaKind::Through,
+        net,
+        locked: false,
+        origin: Origin::Routed,
+    }
+}
+
+/// One coupled section between two ends: on one layer if possible, otherwise through a
+/// symmetric via pair (one via per half, same count by construction).
+fn route_section(
+    work: &Board,
+    pair: &DiffPair,
+    g: &Geom,
+    layers: &[LayerId],
+    ends: [&End; 2],
+    vias_left: u32,
+) -> Option<Copper> {
+    let obs = Obstacles::from_board(work);
+    let base = defects(work);
+    let mut cands = Vec::new();
+    for &l in layers.iter().filter(|&&l| ends[0].layers.contains(l) && ends[1].layers.contains(l)) {
+        cands.extend(candidates(&obs, pair, g, ends, l, &[]));
+    }
+    cands.sort_by_key(|c| c.cost);
+    if let Some(c) = pick(work, pair, g, &cands, &[], base) {
+        return Some(c);
+    }
+    let spec = g.via.filter(|_| vias_left > 0)?;
+    let found = one_via(work, &obs, pair, g, layers, ends, spec, base).or_else(|| {
+        if vias_left >= 2 { two_vias(work, &obs, pair, g, layers, ends, spec, base) } else { None }
+    })?;
+    admissible(work, &found, base).then_some(found)
+}
+
+/// One coupled leg between two ends on `layer`, verified with the via pairs `vias` present.
+#[allow(clippy::too_many_arguments)]
+fn leg(
+    work: &Board,
+    obs: &Obstacles,
+    pair: &DiffPair,
+    g: &Geom,
+    ends: [&End; 2],
+    layer: LayerId,
+    vias: &[Via],
+    base: usize,
+) -> Option<Copper> {
+    let mut cands = candidates(obs, pair, g, ends, layer, vias);
+    cands.sort_by_key(|c| c.cost);
+    pick(work, pair, g, &cands, vias, base)
+}
+
+/// A via pair with its end and the two vias.
+struct ViaPlace {
+    end: End,
+    vias: [Via; 2],
+}
+
+impl ViaPlace {
+    fn new(work: &Board, pair: &DiffPair, spec: ViaSpec, site: ViaSite) -> Self {
+        Self {
+            end: End::of_vias(site, spec.diameter / 2, work.all_layers()),
+            vias: [via_of(work, spec, site.p, pair.p), via_of(work, spec, site.n, pair.n)],
+        }
+    }
+}
+
+/// The layer change as one via pair: leg 1 on a layer of the first end, leg 2 on a different
+/// layer of the second end.
+#[allow(clippy::too_many_arguments)]
+fn one_via(
+    work: &Board,
+    obs: &Obstacles,
+    pair: &DiffPair,
+    g: &Geom,
+    layers: &[LayerId],
+    ends: [&End; 2],
+    spec: ViaSpec,
+    base: usize,
+) -> Option<Copper> {
+    let sites = pairvia::sites(
+        obs,
+        &g.cg,
+        [pair.p, pair.n],
+        [ends[0].axes(), ends[1].axes()],
+        spec,
+        VIA_STEP,
+        MAX_VIA_PLACES,
+    );
+    for site in sites {
+        let v = ViaPlace::new(work, pair, spec, site);
+        for &la in layers.iter().filter(|&&l| ends[0].layers.contains(l)) {
+            let Some(first) = leg(work, obs, pair, g, [ends[0], &v.end], la, &v.vias, base) else {
+                continue;
+            };
+            for &lb in layers.iter().filter(|&&l| l != la && ends[1].layers.contains(l)) {
+                let Some(second) = leg(work, obs, pair, g, [&v.end, ends[1]], lb, &v.vias, base)
+                else {
+                    continue;
+                };
+                let mut out = first;
+                out.extend(second);
+                out.vias = v.vias.to_vec();
+                return Some(out);
+            }
+        }
+    }
+    None
+}
+
+/// Most feasible via places kept per end of a two-via section.
+const MAX_FEASIBLE: usize = 3;
+
+/// A via place next to one end with the verified break-out leg to it.
+struct Feasible {
+    place: ViaPlace,
+    layer: LayerId,
+    copper: Copper,
+}
+
+/// Both ends only have copper on layers the middle cannot share (typically two SMD parts on
+/// the top layer): a via pair next to each end and the long run on another layer between them.
+#[allow(clippy::too_many_arguments)]
+fn two_vias(
+    work: &Board,
+    obs: &Obstacles,
+    pair: &DiffPair,
+    g: &Geom,
+    layers: &[LayerId],
+    ends: [&End; 2],
+    spec: ViaSpec,
+    base: usize,
+) -> Option<Copper> {
+    // Places near one end only (its axes), kept if the break-out leg to them is legal.
+    let feasible = |near: usize| -> Vec<Feasible> {
+        let far = End { dirs: Vec::new(), ..ends[1 - near].clone() };
+        let pair_ends = if near == 0 { [ends[0], &far] } else { [&far, ends[1]] };
+        let sites = pairvia::sites(
+            obs,
+            &g.cg,
+            [pair.p, pair.n],
+            [pair_ends[0].axes(), pair_ends[1].axes()],
+            spec,
+            VIA_STEP,
+            MAX_VIA_PLACES,
+        );
+        let (here, there) = (ends[near].axes().mid, ends[1 - near].axes().mid);
+        let mut out = Vec::new();
+        for site in sites {
+            let c = Point::new((site.p.x + site.n.x) / 2, (site.p.y + site.n.y) / 2);
+            if c.dist(here) > c.dist(there) {
+                continue;
+            }
+            let place = ViaPlace::new(work, pair, spec, site);
+            for &l in layers.iter().filter(|&&l| ends[near].layers.contains(l)) {
+                let pe = if near == 0 { [ends[0], &place.end] } else { [&place.end, ends[1]] };
+                if let Some(copper) = leg(work, obs, pair, g, pe, l, &place.vias, base) {
+                    out.push(Feasible { place, layer: l, copper });
+                    break;
+                }
+            }
+            if out.len() >= MAX_FEASIBLE {
+                break;
+            }
+        }
+        out
+    };
+    let (first, last) = (feasible(0), feasible(1));
+    for f1 in &first {
+        for f2 in &last {
+            let both: Vec<Via> = f1.place.vias.iter().chain(&f2.place.vias).cloned().collect();
+            for &lm in layers.iter().filter(|&&l| l != f1.layer && l != f2.layer) {
+                let ends_m = [&f1.place.end, &f2.place.end];
+                let Some(mid) = leg(work, obs, pair, g, ends_m, lm, &both, base) else {
+                    continue;
+                };
+                let mut out = f1.copper.clone();
+                out.extend(mid);
+                out.extend(f2.copper.clone());
+                out.vias = both;
+                if admissible(work, &out, base) {
+                    return Some(out);
+                }
+                break;
+            }
+        }
+    }
+    None
+}
+
+/// Lattice the via-pair centres snap to.
+const VIA_STEP: Coord = 250_000;
+
+/// Quality report of one coupled pair.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PairReport {
+    /// Coupled sections between matching pad pairs.
+    pub sections: usize,
+    /// Pads left to the ordinary router as short single-ended stubs.
+    pub extras: usize,
+    /// Vias of the P and N half (always equal).
+    pub vias_p: usize,
+    pub vias_n: usize,
+    /// Copper run side by side / left uncoupled (nm, longer half).
+    pub coupled: Coord,
+    pub uncoupled: Coord,
+    /// Final length difference of the halves and the limit it is held to (nm).
+    pub skew: Coord,
+    pub skew_limit: Coord,
+    /// Whether a compensation meander was added.
+    pub meander: bool,
+}
+
+impl PairReport {
+    /// One line for the log / stats.
+    #[must_use]
+    pub fn describe(&self, name: &str) -> String {
+        let total = (self.coupled + self.uncoupled).max(1);
+        #[allow(clippy::cast_precision_loss)]
+        let pct = 100.0 * self.coupled as f64 / total as f64;
+        #[allow(clippy::cast_precision_loss)]
+        let mm = |v: Coord| v as f64 / 1e6;
+        format!(
+            "{name}: {} section(s), coupled {pct:.1} %, vias {}/{}, skew {:.3} mm (limit {:.3} mm){}{}",
+            self.sections,
+            self.vias_p,
+            self.vias_n,
+            mm(self.skew),
+            mm(self.skew_limit),
+            if self.meander { ", skew meander" } else { "" },
+            if self.extras > 0 { format!(", {} stub pad(s)", self.extras) } else { String::new() },
+        )
+    }
+}
+
 /// Routes the pairs of `board` that can be coupled. `layers` are the routable layers,
 /// `pitch` the router's lattice pitch, `only` restricts to pairs whose two nets are listed.
 /// Earlier pairs are fixed copper for later ones.
@@ -445,15 +797,29 @@ pub fn route_pairs(
             continue; // already connected (e.g. by the designer's copper)
         }
         match route_pair(&work, &islands, pair, layers, pitch) {
-            Ok(tracks) => {
-                work.tracks
-                    .extend(tracks.iter().map(|t| Track { origin: Origin::Existing, ..t.clone() }));
-                stage.coupled.push(CoupledPair { pair: k, tracks });
+            Ok((copper, report)) => {
+                work = copper.on(&work);
+                stage.coupled.push(CoupledPair {
+                    pair: k,
+                    tracks: copper.tracks,
+                    vias: copper.vias,
+                    arcs: copper.arcs,
+                    report,
+                });
             }
             Err(why) => stage.uncoupled.push((k, why)),
         }
     }
     stage
+}
+
+/// Most vias each half of a pair may use in total (`max_vias` of either net), if limited.
+fn via_budget(board: &Board, pair: &DiffPair) -> u32 {
+    [pair.p, pair.n]
+        .iter()
+        .filter_map(|n| board.nets.get(n.idx()).and_then(|c| c.constraints.max_vias))
+        .min()
+        .unwrap_or(u32::MAX)
 }
 
 fn route_pair(
@@ -462,14 +828,29 @@ fn route_pair(
     pair: &DiffPair,
     layers: &[LayerId],
     pitch: Coord,
-) -> Result<Vec<Track>, String> {
-    let ends = pad_ends(work, islands, pair)?;
+) -> Result<(Copper, PairReport), String> {
+    let single = |net: NetId| -> Vec<PadId> {
+        islands
+            .get(net.idx())
+            .into_iter()
+            .flatten()
+            .filter(|i| i.len() == 1)
+            .map(|i| i[0])
+            .collect()
+    };
+    let (p_pads, n_pads) = (single(pair.p), single(pair.n));
+    let nodes: Vec<PadNode> = pairsec::matching(work, &p_pads, &n_pads)
+        .into_iter()
+        .filter(|&n| !End::of_pads(work, n).dirs.is_empty())
+        .collect();
+    if nodes.len() < 2 {
+        return Err(
+            "fewer than two matching P/N pad pairs side by side across a shared entry axis".into(),
+        );
+    }
     let w = pair_width(work, pair);
-    let clearance = work
-        .rules
-        .class_of(work, pair.p)
-        .clearance
-        .max(work.rules.class_of(work, pair.n).clearance);
+    let (cp, cn) = (work.rules.class_of(work, pair.p), work.rules.class_of(work, pair.n));
+    let clearance = cp.clearance.max(cn.clearance).max(1);
     let gap = pair.gap.max(clearance);
     let spacing = (gap + w + 1) / 2 * 2;
     let on: Vec<LayerId> = layers
@@ -479,46 +860,154 @@ fn route_pair(
             crate::crit::track_layer_allowed(work, pair.p, l)
                 && crate::crit::track_layer_allowed(work, pair.n, l)
         })
-        .filter(|&l| {
-            [ends[0].p, ends[0].n, ends[1].p, ends[1].n]
-                .iter()
-                .all(|&p| work.pad(p).layers.contains(l))
-        })
         .collect();
     if on.is_empty() {
-        return Err("the pads share no routable copper layer".into());
+        return Err("the pair's nets share no routable copper layer".into());
     }
-    let obs = Obstacles::from_board(work);
-    let mut cands = candidates(work, &obs, pair, ends, &on, pitch, w, spacing)?;
-    if cands.is_empty() {
-        return Err("no legal coupled route".into());
-    }
-    cands.sort_by_key(|c| c.cost);
-    let base = defects(work);
-    let mut fallback: Option<Vec<Track>> = None;
-    for c in cands.iter().take(MAX_VERIFIED) {
-        let tracks: Vec<Track> = to_tracks(&c.p, w, c.layer, pair.p)
-            .chain(to_tracks(&c.n, w, c.layer, pair.n))
-            .collect();
-        let mut after = work.clone();
-        after.tracks.extend(tracks.iter().cloned());
-        let rep = ferroute_drc::check(
-            &after,
-            &DrcConfig { courtyards: false, connectivity: false, ..DrcConfig::default() },
-        );
-        if rep.introduced().next().is_some() || defects(&after) > base {
-            continue;
+    let fat_r = spacing / 2 + w / 2 + spacing / 20 + 4;
+    let big = if cp.via_diameter >= cn.via_diameter { cp } else { cn };
+    let via_gap = |net: NetId| {
+        let name = work.rules.class_of(work, net).name.as_str();
+        work.policy.class_pairs.iter().find(|c| c.class == name).and_then(|c| c.via_gap)
+    };
+    let via_ok = via_budget(work, pair) > 0 && work.layer_count() >= 2;
+    let g = Geom {
+        cg: ClassGeom {
+            track_width: 2 * fat_r,
+            track_radius: fat_r,
+            clearance,
+            via_diameter: big.via_diameter,
+            via_radius: big.via_diameter / 2,
+            via_drill: big.via_drill,
+            micro_diameter: big.microvia_diameter,
+            micro_drill: big.microvia_drill,
+        },
+        via: via_ok.then(|| ViaSpec {
+            diameter: big.via_diameter,
+            drill: big.via_drill,
+            pitch: pairvia::pitch(
+                big.via_diameter,
+                clearance,
+                via_gap(pair.p).max(via_gap(pair.n)),
+            ),
+        }),
+        pitch,
+        w,
+        spacing,
+        clearance,
+        bbox: work.outline.bbox().ok_or("no outline")?,
+    };
+    let ends: Vec<End> = nodes.iter().map(|&n| End::of_pads(work, n)).collect();
+    let mut why = "no legal coupled route".to_owned();
+    for order in pairsec::orders(work, &nodes) {
+        match route_chain(work, pair, &g, &on, &order.iter().map(|&i| &ends[i]).collect::<Vec<_>>())
+        {
+            Ok(copper) => {
+                let used = order.len();
+                let total: usize = [pair.p, pair.n]
+                    .iter()
+                    .map(|n| islands[n.idx()].iter().map(Vec::len).sum::<usize>())
+                    .sum();
+                let extras = total.saturating_sub(2 * used);
+                let (copper, meander) = equalise(work, pair, &g, copper);
+                let report = report(work, pair, &copper, order.len() - 1, extras, meander);
+                return Ok((copper, report));
+            }
+            Err(e) => why = e,
         }
-        let meets = pair.max_uncoupled.is_none_or(|max| {
-            ferroute_drc::pairs::pair_metrics(&after, pair).is_some_and(|m| m.uncoupled() <= max)
-        });
-        if meets {
-            return Ok(tracks);
-        }
-        fallback.get_or_insert(tracks);
     }
-    fallback.ok_or_else(|| "no coupled route passes the exact DRC and quality checks".into())
+    Err(why)
 }
 
+/// The coupled sections from one end to the next, each verified against the copper of the
+/// sections before it.
+fn route_chain(
+    work: &Board,
+    pair: &DiffPair,
+    g: &Geom,
+    layers: &[LayerId],
+    ends: &[&End],
+) -> Result<Copper, String> {
+    let mut board = work.clone();
+    let mut out = Copper::default();
+    let mut vias_left = via_budget(work, pair);
+    for w in ends.windows(2) {
+        let sec = route_section(&board, pair, g, layers, [w[0], w[1]], vias_left)
+            .ok_or_else(|| "no coupled route passes the exact DRC and quality checks".to_owned())?;
+        vias_left = vias_left.saturating_sub(u32::try_from(sec.vias.len() / 2).unwrap_or(u32::MAX));
+        board = sec.on(&board);
+        out.extend(sec);
+    }
+    Ok(out)
+}
+
+/// Brings the length difference of the halves within the pair's skew limit with small rounded
+/// meanders on the shorter half ([`pairskew`]); copper is returned unchanged when no verified
+/// variant helps. The flag tells whether a meander was added.
+fn equalise(work: &Board, pair: &DiffPair, g: &Geom, mut copper: Copper) -> (Copper, bool) {
+    let limit = pair.skew();
+    let mut added = false;
+    for _ in 0..3 {
+        let (lp, ln) = pairskew::lengths(&copper.tracks, &copper.arcs, pair);
+        if (lp - ln).abs() <= limit as f64 / 2.0 {
+            break;
+        }
+        let base = defects(&copper.on(work)).max(defects(work));
+        // A pair that already exceeds its uncoupled-length limit cannot meet it any more; the
+        // skew (a direct timing error) is then fixed regardless.
+        let cap_met_already_lost = pair.max_uncoupled.is_some_and(|max| {
+            pair_metrics(&copper.on(work), pair).is_some_and(|m| m.uncoupled() > max)
+        });
+        let found = pairskew::variants(&copper.tracks, &copper.arcs, pair, g.w, g.clearance)
+            .into_iter()
+            .map(|(tracks, arcs)| Copper { tracks, arcs, vias: copper.vias.clone() })
+            .find(|c| {
+                let (a, b) = pairskew::lengths(&c.tracks, &c.arcs, pair);
+                (a - b).abs() < (lp - ln).abs()
+                    && admissible(work, c, base)
+                    && (cap_met_already_lost
+                        || pair.max_uncoupled.is_none_or(|max| {
+                            pair_metrics(&c.on(work), pair).is_some_and(|m| m.uncoupled() <= max)
+                        }))
+            });
+        match found {
+            Some(c) => {
+                copper = c;
+                added = true;
+            }
+            None => break,
+        }
+    }
+    (copper, added)
+}
+
+fn report(
+    work: &Board,
+    pair: &DiffPair,
+    copper: &Copper,
+    sections: usize,
+    extras: usize,
+    meander: bool,
+) -> PairReport {
+    let after = copper.on(work);
+    let m = pair_metrics(&after, pair).unwrap_or_default();
+    let (lp, ln) = pairskew::lengths(&copper.tracks, &copper.arcs, pair);
+    let count = |net: NetId| copper.vias.iter().filter(|v| v.net == net).count();
+    #[allow(clippy::cast_possible_truncation)]
+    PairReport {
+        sections,
+        extras,
+        vias_p: count(pair.p),
+        vias_n: count(pair.n),
+        coupled: m.coupled,
+        uncoupled: m.uncoupled(),
+        skew: (lp - ln).abs().round() as Coord,
+        skew_limit: pair.skew(),
+        meander,
+    }
+}
+
+#[cfg(test)]
+mod section_tests;
 #[cfg(test)]
 mod tests;
