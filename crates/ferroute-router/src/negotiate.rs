@@ -39,6 +39,16 @@ pub struct NetJob {
     /// area-array escapes): its routes must neither run over nor cross them.
     pub fixed_nodes: Vec<NodeIdx>,
     pub fixed_edges: Vec<(NodeIdx, NodeIdx)>,
+    /// Per lattice layer: planar cost multiplier (infinity = tracks of the net may not use
+    /// the layer, see `policy::layer_cost_factor`). Empty = all `1.0`.
+    pub layer_mul: Vec<f32>,
+    /// Weight of this net's present / history congestion terms (`>= 0`): critical nets
+    /// pay less and so claim their corridor first. `1.0` = neutral.
+    pub cong_scale: f32,
+    /// The net may not change layers.
+    pub no_via: bool,
+    /// Routing tier of the net (`policy::criticality`): 0 = first.
+    pub tier: u8,
 }
 
 /// The lattice route of one net.
@@ -404,7 +414,7 @@ fn route_one(
         sextra: &st.sextra,
         hole_occ: &st.hole_occ,
         hist: &st.hist,
-        pres_fac,
+        pres_fac: pres_fac * job.cong_scale.max(0.0),
         costs: job.costs,
         net: job.net,
         region: inflate(job.tbox, margin, grid),
@@ -414,6 +424,9 @@ fn route_one(
         vm,
         pour: pour.map(|c| crate::pour::PourView::new(c, job.net)),
         via_gap: u8::try_from((2 * plan.rh + 1).min(7)).unwrap_or(7),
+        layer_mul: &job.layer_mul,
+        hist_scale: job.cong_scale.max(0.0),
+        no_via: job.no_via,
     };
     // node → (island, stub, heading into the stub) for every terminal.
     let mut term_of: FxHashMap<NodeIdx, Vec<TerminalRef>> = FxHashMap::default();

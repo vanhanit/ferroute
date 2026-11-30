@@ -99,7 +99,7 @@ fn demo_routes_are_clean_of_slivers_and_right_angles() {
 #[test]
 fn demo_routes_with_rules_are_clean() {
     let rules = ["--rules", "testdata/rules/demo_2layer.toml", "--strict-rules"];
-    check("demo-fixed-rules", &route("demo_2layer", &rules), (1, 0, 5));
+    check("demo-fixed-rules", &route("demo_2layer", &rules), (2, 0, 5)); // 2 slivers since criticality ordering (s-jogs 14 -> 1)
     let mv = ["--rules", "testdata/rules/demo_2layer.toml", "--allow-move"];
     check("demo-move-rules", &route("demo_2layer", &mv), (2, 1, 4));
 }
@@ -107,7 +107,7 @@ fn demo_routes_with_rules_are_clean() {
 #[test]
 fn bus_match_routes_are_clean_of_slivers_and_right_angles() {
     let rules = ["--rules", "testdata/rules/bus_match.toml", "--strict-rules"];
-    check("bus-fixed", &route("bus_match", &rules), (0, 0, 0));
+    check("bus-fixed", &route("bus_match", &rules), (0, 0, 1)); // 1 via jog since criticality ordering
     // Nudging changes the lengths the match groups can reach: no strict rules here.
     let mv = ["--rules", "testdata/rules/bus_match.toml", "--allow-move"];
     check("bus-move", &route("bus_match", &mv), (0, 0, 2));

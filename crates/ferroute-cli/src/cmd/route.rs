@@ -272,6 +272,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
     let mut doc = kb.doc;
     let mut board = kb.board;
     let mut via_in_pad = a.allow_via_in_pad;
+    let mut via_in_pad_budget: Option<u32> = None;
     let mut teardrops = a.teardrops;
     let mut rules_ripup = RipupScope::None;
     let mut rules_pour_nets = false;
@@ -286,6 +287,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
             std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
         let rules = parse_rules(&text).with_context(|| format!("in {}", path.display()))?;
         via_in_pad |= rules.via_in_pad();
+        via_in_pad_budget = rules.via_in_pad_budget();
         if a.via_types.is_empty()
             && let Some(p) = rules.via_policy()
         {
@@ -371,6 +373,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
             max_iterations: a.iterations,
             accel: a.accel.into(),
             via_in_pad,
+            via_in_pad_budget,
             via_policy,
             ..RouterConfig::default()
         },
@@ -488,6 +491,8 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
     for n in &res.rule_notes {
         out(&format!("rules: {n}"));
     }
+    let quality = ferroute_drc::quality::summary(&res.board_after);
+    out(&super::quality_line(&quality));
     let issues: Vec<String> =
         res.constraint_issues.iter().map(|i| i.describe(&res.board_after)).collect();
     for i in &issues {
@@ -506,7 +511,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
             "open_nets": failed, "seeds": seed_table, "best_seed": used_seed,
             "lns_rounds_run": res.rounds, "via_in_pad": via_in_pad_count,
             "via_kinds": via_kinds_json(&kinds),
-            "rule_notes": res.rule_notes, "rule_issues": issues,
+            "rule_notes": res.rule_notes, "rule_issues": issues, "quality": quality,
             "teardrops": teardrops.then_some(teardrop_nodes), "dfm_issues": dfm,
             "ripup": (!rip.scope.is_none()).then_some(&rip.report),
             "drc": { "violations": res.drc.violations.len(), "connectivity": res.drc.connectivity },

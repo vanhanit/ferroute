@@ -48,6 +48,8 @@ pub fn run(a: &DrcArgs) -> Result<ExitCode> {
     for (k, n) in kinds {
         out(&format!("  {k:?}: {n}"));
     }
+    let quality = ferroute_drc::quality::summary(&kb.board);
+    out(&super::quality_line(&quality));
     for v in rep.violations.iter().take(50) {
         out(&format!(
             "  - {}{:?} {} ↔ {} at ({:.3}, {:.3}) mm: {:.4} mm < {:.4} mm",
@@ -77,6 +79,7 @@ pub fn run(a: &DrcArgs) -> Result<ExitCode> {
     if let Some(p) = &a.json {
         let mut v = serde_json::to_value(&rep)?;
         if let Some(o) = v.as_object_mut() {
+            o.insert("quality".into(), serde_json::to_value(quality)?);
             o.insert("dfm".into(), serde_json::to_value(&dfm)?);
             o.insert("copper_balance".into(), serde_json::to_value(&balance)?);
         }

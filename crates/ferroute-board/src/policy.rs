@@ -631,14 +631,13 @@ mod tests {
         assert_eq!(parsed.routing.unwrap().signals_on_gnd_plane, Some(PlanePolicy::Cost));
     }
 
-    /// 2-pad nets on a 2-layer board for criticality tests.
+    /// 2-pad nets on a 2-layer board for criticality tests: every net has one pad on
+    /// connector JA and one on JB, so same-stem nets run between the same parts.
     fn nets(names: &[&str]) -> Board {
         let mut b = BoardBuilder::new(mm(60), mm(40), 2);
-        for (i, n) in names.iter().enumerate() {
-            let net = b.net(n);
-            let y = mm(2) + mm(2) * i64::try_from(i).unwrap();
-            b.smd2("R", Point::new(mm(10), y), 0.0, net, net);
-        }
+        let ids: Vec<NetId> = names.iter().map(|n| b.net(n)).collect();
+        b.header("JA", Point::new(mm(5), mm(5)), 0.0, &ids);
+        b.header("JB", Point::new(mm(40), mm(5)), 0.0, &ids);
         b.build()
     }
 

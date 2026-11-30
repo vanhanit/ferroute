@@ -339,13 +339,14 @@ fn relocate_one(
     board: &Board,
     cur: &BoardEdit,
     k: usize,
-    via_in_pad: bool,
+    in_pad: &dyn Fn(NetId) -> bool,
     st: &mut Statics<'_>,
 ) -> Option<BoardEdit> {
     let via = &cur.new_vias[k];
     if via.origin != Origin::Routed || via.locked || via.net == NetId::NONE {
         return None;
     }
+    let via_in_pad = in_pad(via.net);
     st.hide_via(k);
     let r = relocate_hidden(board, cur, k, via_in_pad, st);
     st.unhide();
@@ -428,6 +429,16 @@ fn relocate_hidden(
 /// `edit`. Returns an edit that differs only in via positions and `new_tracks`.
 #[must_use]
 pub fn relocate_vias(base: &Board, edit: &BoardEdit, via_in_pad: bool) -> BoardEdit {
+    relocate_vias_for(base, edit, &|_| via_in_pad)
+}
+
+/// [`relocate_vias`] where `in_pad(net)` tells whether vias of `net` may move into pads.
+#[must_use]
+pub fn relocate_vias_for(
+    base: &Board,
+    edit: &BoardEdit,
+    in_pad: &dyn Fn(NetId) -> bool,
+) -> BoardEdit {
     let moved = moved_board(base, edit);
     let board = moved.as_ref();
     let mut cur = edit.clone();
@@ -449,7 +460,7 @@ pub fn relocate_vias(base: &Board, edit: &BoardEdit, via_in_pad: bool) -> BoardE
                 continue;
             }
             let st = shared.get_or_insert_with(|| Statics::new(board, &cur));
-            if let Some(next) = relocate_one(board, &cur, k, via_in_pad, st) {
+            if let Some(next) = relocate_one(board, &cur, k, in_pad, st) {
                 // A move may also disturb the via at the far end of a chain: keep it only
                 // if the board as a whole jogs less.
                 let now = jogs_of(&next).len();

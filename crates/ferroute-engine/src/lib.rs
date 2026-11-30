@@ -396,7 +396,11 @@ fn run_once_with(
             cfg.refill_zones && !z.is_unfilled() && !z.fixed && !obstacle_nets.contains(&z.net);
     }
     // Per-net electrical rules → derived widths, before anything routes (INV-RULE-1).
-    let rule_notes = ferroute_board::constraints::resolve(&mut policy_board);
+    // Auto-discovered diff pairs (respects `[routing] auto_pairs`; idempotent when a rules
+    // file already resolved them).
+    ferroute_board::autopair::resolve_auto_pairs(&mut policy_board);
+    let mut rule_notes = ferroute_board::constraints::resolve(&mut policy_board);
+    rule_notes.extend(ferroute_board::policy::rule_notes(&policy_board));
     let router = RouterConfig { seed: cfg.seed, ..cfg.router.clone() };
     let nudge =
         |from: &Board, weights: Vec<(NetId, f64)>, round: u32| -> (Board, Option<PlaceResult>) {
@@ -452,10 +456,23 @@ fn run_once_with(
         zone_fills: Vec::new(),
     };
     // Length rules (length_min, match groups): meanders, each verified by the oracle.
-    let mut rule_notes = rule_notes;
     rule_notes.extend(ferroute_router::tune::tune_lengths(&policy_board, &mut edit));
     for w in &best.out.stats.uncoupled_pairs {
         rule_notes.push(format!("pair {w} — routed as two independent nets"));
+    }
+    if best.out.stats.via_in_pad_tried > 0 {
+        let s = &best.out.stats;
+        rule_notes.push(if s.via_in_pad_gain > 0 {
+            format!(
+                "via-in-pad (last resort): {} via(s) on {} candidate net(s) completed {} more net(s)",
+                s.via_in_pad, s.via_in_pad_tried, s.via_in_pad_gain
+            )
+        } else {
+            format!(
+                "via-in-pad tried on {} failing net(s): no completion gain, dropped",
+                s.via_in_pad_tried
+            )
+        });
     }
     let mut board_after = policy_board.clone();
     board_after.apply(&edit);
@@ -505,7 +522,7 @@ fn run_once_with(
         // are then refilled around the new copper. A round is kept only when the board has
         // no more unconnected pads than before it.
         let pair_nets: Vec<NetId> =
-            policy_board.diff_pairs.iter().flat_map(|p| [p.p, p.n]).collect();
+            ferroute_board::autopair::all_pairs(&policy_board).flat_map(|p| [p.p, p.n]).collect();
         for round in 0..RESTITCH_ROUNDS {
             if disconnected_nets.is_empty() {
                 break;
@@ -632,6 +649,7 @@ fn run_once_with(
     let drc = ferroute_drc::check(&board_after, &DrcConfig::default());
     let introduced = drc.introduced().count();
     let constraint_issues = ferroute_drc::rules::check_constraints(&board_after);
+    rule_notes.extend(ferroute_drc::stitching::pour_via_warnings(&board_after));
     let metrics = Metrics {
         drc_clean: introduced == 0,
         introduced_violations: introduced,
@@ -871,6 +889,8 @@ mod bus_match_tests {
             by: ferroute_board::constraints::MatchBy::Length,
             nets: nets.to_vec(),
         };
+        // The pairs are matched as plain length groups here, not coupled.
+        board.policy.auto_pairs = false;
         board.match_groups = vec![
             g("pair0", mm(1) / 10, &[d0p, d0n]),
             g("pair1", mm(1) / 10, &[d1p, d1n]),

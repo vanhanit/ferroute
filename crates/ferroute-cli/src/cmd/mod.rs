@@ -103,3 +103,24 @@ pub fn info() -> Result<ExitCode> {
     }
     Ok(ExitCode::SUCCESS)
 }
+
+/// One-line rendering of the routing-quality counts (`ferroute_drc::quality::summary`).
+#[must_use]
+pub fn quality_line(q: &ferroute_drc::quality::QualitySummary) -> String {
+    format!(
+        "quality: acute {} right {} sliver {} near-pad-bend {} pad-wrap {} via-jog {} self-loop {} self-overlap {} s-jog {} excess-turn {} detour {}/{} (mild/severe) pad-hook {}",
+        q.acute_angles,
+        q.right_angles,
+        q.slivers,
+        q.near_pad_bends,
+        q.pad_wraps,
+        q.via_jogs,
+        q.self_loops,
+        q.self_overlaps,
+        q.s_jogs,
+        q.excess_turning,
+        q.detour_mild,
+        q.detour_severe,
+        q.pad_hooks
+    )
+}

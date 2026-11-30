@@ -15,6 +15,7 @@
 
 pub mod access;
 pub mod chamfer;
+pub mod crit;
 pub mod detour;
 pub mod diffpair;
 pub mod direct;
@@ -99,6 +100,14 @@ pub struct RouterConfig {
     /// Off by default.
     #[serde(default)]
     pub via_in_pad: bool,
+    /// With `via_in_pad`: at most this many vias inside pads (`None` = unlimited). Via-in-pad
+    /// is a last resort: the board is routed without it first and only the nets that still
+    /// fail may use it, kept only if that completes more nets.
+    #[serde(default)]
+    pub via_in_pad_budget: Option<u32>,
+    /// Internal: restrict via-in-pad to these nets (set by the last-resort stage).
+    #[serde(default)]
+    pub via_in_pad_nets: Option<Vec<NetId>>,
     /// Via kinds the router may create (default: through vias only). Blind, buried and
     /// micro vias occupy only the layers they span, which frees routing space on the
     /// others, but need HDI fabrication (extra cost).
@@ -179,6 +188,8 @@ impl Default for RouterConfig {
             first: Vec::new(),
             order_rounds: default_order_rounds(),
             via_in_pad: false,
+            via_in_pad_budget: None,
+            via_in_pad_nets: None,
             via_policy: ferroute_board::ViaPolicy::default(),
             micro_via_factor: vspan::MICRO_FACTOR,
             span_via_factor: vspan::SPAN_FACTOR,
@@ -214,6 +225,12 @@ pub struct RouteStats {
     /// Of those vias, the ones inside an SMD pad (need filling and capping).
     #[serde(default)]
     pub via_in_pad: usize,
+    /// Nets that were allowed to use via-in-pad as a last resort (0 = stage not run).
+    #[serde(default)]
+    pub via_in_pad_tried: usize,
+    /// Nets completed only thanks to via-in-pad (0 with `via_in_pad_tried > 0` = dropped).
+    #[serde(default)]
+    pub via_in_pad_gain: usize,
     /// Pad-to-pad connections of nets with a pour whose plane was unreachable.
     #[serde(default)]
     /// Redundant same-net copper loops left in the emitted copper (non-pour nets).
@@ -418,6 +435,48 @@ fn island_detail(board: &Board, stitch: &[NetId]) -> IslandDetail {
 /// # Errors
 /// [`RouteError`] for invalid boards or impossible lattices.
 pub fn route(board: &Board, cfg: &RouterConfig) -> Result<RouteOutcome, RouteError> {
+    if !cfg.via_in_pad {
+        return route_passes(board, cfg);
+    }
+    // Via-in-pad is a last resort: route without it, then let only the failing nets use it.
+    let plain = RouterConfig { via_in_pad: false, via_in_pad_nets: None, ..cfg.clone() };
+    let mut first = route_passes(board, &plain)?;
+    let mut tried: Vec<NetId> = first.failed.clone();
+    if cfg.via_in_pad_budget.is_some() {
+        tried.truncate(cfg.via_in_pad_budget.unwrap_or(0) as usize);
+    }
+    if tried.is_empty() {
+        return Ok(first);
+    }
+    let mut best: Option<(RouteOutcome, usize)> = None;
+    for _ in 0..3 {
+        let staged = RouterConfig { via_in_pad_nets: Some(tried.clone()), ..cfg.clone() };
+        let second = route_passes(board, &staged)?;
+        let over = cfg.via_in_pad_budget.is_some_and(|b| second.stats.via_in_pad > b as usize);
+        if over && tried.len() > 1 {
+            // Too many pad vias: allow fewer nets and try again.
+            tried.truncate(tried.len() / 2);
+            continue;
+        }
+        if !over {
+            best = Some((second, tried.len()));
+        }
+        break;
+    }
+    match best {
+        Some((mut second, n)) if second.failed.len() < first.failed.len() => {
+            second.stats.via_in_pad_tried = n;
+            second.stats.via_in_pad_gain = first.failed.len() - second.failed.len();
+            Ok(second)
+        }
+        other => {
+            first.stats.via_in_pad_tried = other.map_or(tried.len(), |(_, n)| n);
+            Ok(first)
+        }
+    }
+}
+
+fn route_passes(board: &Board, cfg: &RouterConfig) -> Result<RouteOutcome, RouteError> {
     // Lattice, links and legality do not depend on the net order: built once for all rounds.
     let prep = prepare(board, cfg)?;
     let mut best = route_prepared(&prep, cfg)?;
@@ -637,7 +696,20 @@ pub fn route_prepared(prep: &Prepared, cfg: &RouterConfig) -> Result<RouteOutcom
         ..
     } = prep;
     let (pitch, legality_ms) = (*pitch, *legality_ms);
-    let board_pairs = &original.diff_pairs;
+    let board_pairs = diffpair::pair_list(original);
+    // Halves of a pair that could not be coupled and may not use a via at all stay on one
+    // layer (never silently add vias); if that is impossible the net is reported failed.
+    let no_via_nets: Vec<NetId> = stage
+        .uncoupled
+        .iter()
+        .map(|(k, _)| board_pairs[*k])
+        .filter(|p| {
+            [p.p, p.n].iter().any(|n| {
+                original.nets.get(n.idx()).is_some_and(|c| c.constraints.max_vias == Some(0))
+            })
+        })
+        .flat_map(|p| [p.p, p.n])
+        .collect();
     let mut links = prep.links.clone();
     let mut escapes = prep.escapes.clone();
     // Jobs.
@@ -689,7 +761,7 @@ pub fn route_prepared(prep: &Prepared, cfg: &RouterConfig) -> Result<RouteOutcom
                         (sid as usize) < first || !taken.contains(&(pad, stubs[sid as usize].dir))
                     })
                 });
-                if cfg.via_in_pad {
+                if cfg.via_in_pad && cfg.via_in_pad_nets.as_ref().is_none_or(|v| v.contains(&net)) {
                     ts.extend(access::via_terminals(
                         board,
                         grid,
@@ -705,6 +777,13 @@ pub fn route_prepared(prep: &Prepared, cfg: &RouterConfig) -> Result<RouteOutcom
             }
             ts
         };
+        let np = crit::net_policy(
+            board,
+            grid,
+            net,
+            search::net_costs(&base_costs, &board.nets[net.idx()].constraints),
+        );
+        let no_via = no_via_nets.contains(&net);
         let push_job = |jobs: &mut Vec<NetJob>, term_groups: Vec<Vec<Terminal>>, plane| {
             let tbox = term_groups
                 .iter()
@@ -715,7 +794,6 @@ pub fn route_prepared(prep: &Prepared, cfg: &RouterConfig) -> Result<RouteOutcom
                 })
                 .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
                 .unwrap_or((0, 0, 0, 0));
-            let costs = search::net_costs(&base_costs, &board.nets[net.idx()].constraints);
             let mine: Vec<&escape::Escape> = escapes.iter().filter(|e| e.net == net).collect();
             let (fixed_nodes, fixed_edges) = if mine.is_empty() {
                 (Vec::new(), Vec::new())
@@ -727,10 +805,14 @@ pub fn route_prepared(prep: &Prepared, cfg: &RouterConfig) -> Result<RouteOutcom
                 class,
                 islands: term_groups,
                 tbox,
-                costs,
+                costs: np.costs,
                 plane,
                 fixed_nodes,
                 fixed_edges,
+                layer_mul: np.layer_mul.clone(),
+                cong_scale: np.cong_scale,
+                no_via,
+                tier: np.tier,
             });
         };
         // Where to look for plane sites: around each pad's centre and, for pads wider than
@@ -874,7 +956,8 @@ pub fn route_prepared(prep: &Prepared, cfg: &RouterConfig) -> Result<RouteOutcom
         // whatever interstices stay free and are the first to yield (one connection each).
         let dogbone = !jobs[j].plane.is_empty();
         let rank = cfg.first.iter().position(|&n| n == jobs[j].net).unwrap_or(usize::MAX);
-        (rank, dogbone, hpwl, splitmix64(cfg.seed ^ u64::from(jobs[j].net.0)))
+        // Critical nets (pairs, clocks, high-speed) first: later nets route around them.
+        (rank, jobs[j].tier, dogbone, hpwl, splitmix64(cfg.seed ^ u64::from(jobs[j].net.0)))
     });
     let ncfg = NegotiationConfig {
         max_iterations: cfg.max_iterations,
@@ -980,7 +1063,9 @@ pub fn route_prepared(prep: &Prepared, cfg: &RouterConfig) -> Result<RouteOutcom
     let edit = topology::repair(original, &assemble(&per_net, &links, &escapes));
     let edit = straighten::straighten(original, &edit);
     // Vias move onto the lines of their traces, then the traces are straightened again.
-    let edit = vias::relocate_vias(original, &edit, cfg.via_in_pad);
+    let edit = vias::relocate_vias_for(original, &edit, &|n| {
+        cfg.via_in_pad && cfg.via_in_pad_nets.as_ref().is_none_or(|v| v.contains(&n))
+    });
     let edit = straighten::straighten(original, &edit);
     // Short zig-zags and S-jogs the lattice leaves next to pads.
     let edit = straighten::dejog(original, &edit);
@@ -1035,6 +1120,8 @@ pub fn route_prepared(prep: &Prepared, cfg: &RouterConfig) -> Result<RouteOutcom
         self_loops: topo.self_loops,
         self_overlaps: topo.self_overlaps,
         s_jogs: topo.s_jogs,
+        via_in_pad_tried: 0,
+        via_in_pad_gain: 0,
         plane_fallback_links,
         right_angle_bends,
         near_pad_bends,
@@ -1054,7 +1141,14 @@ pub fn route_prepared(prep: &Prepared, cfg: &RouterConfig) -> Result<RouteOutcom
         uncoupled_pairs: stage
             .uncoupled
             .iter()
-            .map(|(k, why)| format!("{}: {why}", board_pairs[*k].name(original)))
+            .map(|(k, why)| {
+                let limit = if no_via_nets.contains(&board_pairs[*k].p) {
+                    " [max_vias = 0: both nets stay on one layer, reported unmet if impossible]"
+                } else {
+                    ""
+                };
+                format!("{}: {why}{limit}", board_pairs[*k].name(original))
+            })
             .collect(),
     };
     Ok(RouteOutcome {
@@ -1250,3 +1344,6 @@ mod escape_tests;
 
 #[cfg(test)]
 mod custom_rule_tests;
+
+#[cfg(test)]
+mod policy_tests;

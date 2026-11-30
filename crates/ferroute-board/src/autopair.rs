@@ -107,11 +107,21 @@ pub fn resolve_auto_pairs(board: &mut Board) -> Vec<String> {
         if counts[c.p.idx()] < 2 || counts[c.n.idx()] < 2 {
             continue;
         }
+        // A real pair runs between the same parts: both halves must have pads on exactly
+        // the same footprints (D_P to R1 and D_N to R2 share a name stem but are no pair).
+        if footprints_of(board, c.p) != footprints_of(board, c.n) {
+            continue;
+        }
         let (width, gap, _) = pair_defaults(board, c.p, c.n);
         found.push(DiffPair { p: c.p, n: c.n, gap, width, max_uncoupled: None, skew_max: None });
     }
     board.auto_pairs = found;
     auto_pair_notes(board)
+}
+
+/// The footprints that carry pads of `net` (sorted, deduplicated).
+fn footprints_of(board: &Board, net: NetId) -> std::collections::BTreeSet<crate::FootprintId> {
+    board.pads.iter().filter(|p| p.net == net).map(|p| p.footprint).collect()
 }
 
 /// One note per auto-discovered pair (name, width, gap and their source).
@@ -141,15 +151,20 @@ mod tests {
     use crate::policy::ClassPairRules;
     use ferroute_geom::Point;
 
-    /// Board with two-pad nets named `names` (a `1:` prefix gives a single-pad net).
+    /// Board whose nets `names` each have one pad on connector JA and one on JB (a `1:`
+    /// prefix gives a single-pad net on JA only), so same-stem nets share their parts.
     fn board(names: &[&str]) -> Board {
         let mut b = BoardBuilder::new(mm(60), mm(40), 2);
-        for (i, n) in names.iter().enumerate() {
+        let mut a = Vec::new();
+        let mut z = Vec::new();
+        for n in names {
             let (name, second) = n.strip_prefix("1:").map_or((*n, true), |r| (r, false));
             let net = b.net(name);
-            let y = mm(2) + mm(2) * i64::try_from(i).unwrap();
-            b.smd2("R", Point::new(mm(10), y), 0.0, net, if second { net } else { NetId::NONE });
+            a.push(net);
+            z.push(if second { net } else { NetId::NONE });
         }
+        b.header("JA", Point::new(mm(5), mm(5)), 0.0, &a);
+        b.header("JB", Point::new(mm(40), mm(5)), 0.0, &z);
         b.build()
     }
 
@@ -221,5 +236,28 @@ mod tests {
     fn candidates_ignore_pad_counts() {
         let b = board(&["1:Q+", "1:Q-"]);
         assert_eq!(pair_candidates(&b).len(), 1);
+    }
+
+    #[test]
+    fn same_stem_nets_to_different_parts_are_not_paired() {
+        use crate::builder::{BoardBuilder, mm, pt10};
+        let mut b = BoardBuilder::new(mm(45), mm(25), 2);
+        let p = b.net("D_P");
+        let n = b.net("D_N");
+        b.header("J1", pt10(40, 80), 0.0, &[p, n]);
+        b.smd2("R1", pt10(400, 80), 0.0, p, NetId::NONE);
+        b.smd2("R2", pt10(250, 105), 0.0, n, NetId::NONE);
+        let mut board = b.build();
+        resolve_auto_pairs(&mut board);
+        assert!(board.auto_pairs.is_empty(), "{:?}", board.auto_pairs);
+        // Same parts on both halves: paired.
+        let mut b = BoardBuilder::new(mm(45), mm(25), 2);
+        let p = b.net("D_P");
+        let n = b.net("D_N");
+        b.header("J1", pt10(40, 80), 0.0, &[p, n]);
+        b.header("J2", pt10(400, 80), 0.0, &[p, n]);
+        let mut board = b.build();
+        resolve_auto_pairs(&mut board);
+        assert_eq!(board.auto_pairs.len(), 1);
     }
 }

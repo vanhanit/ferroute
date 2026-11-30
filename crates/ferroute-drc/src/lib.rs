@@ -34,6 +34,7 @@ pub mod pairs;
 pub mod quality;
 pub mod refill;
 pub mod rules;
+pub mod stitching;
 pub mod thermal;
 pub mod zones;
 pub use connectivity::{Connectivity, Unconnected};

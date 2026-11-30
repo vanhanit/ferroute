@@ -1,3 +1,6 @@
+[routing]
+auto_pairs = false   # these nets are matched as plain nets (pair0/pair1 are length groups)
+
 [[match]]
 name = "pair0"
 nets = ["D0_P", "D0_N"]

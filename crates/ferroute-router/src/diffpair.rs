@@ -37,7 +37,7 @@ const TERMINAL: u32 = 1 << 31;
 /// A coupled pair accepted by the router.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CoupledPair {
-    /// Index into `Board::diff_pairs`.
+    /// Index into [`pair_list`].
     pub pair: usize,
     /// Copper of both nets (`Origin::Routed`).
     pub tracks: Vec<Track>,
@@ -47,7 +47,7 @@ pub struct CoupledPair {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PairStage {
     pub coupled: Vec<CoupledPair>,
-    /// `(pair index, reason)` for pairs left to the ordinary router.
+    /// `(index into [`pair_list`], reason)` for pairs left to the ordinary router.
     pub uncoupled: Vec<(usize, String)>,
 }
 
@@ -61,11 +61,15 @@ impl PairStage {
     /// Nets whose copper is owned by the pair stage.
     #[must_use]
     pub fn nets(&self, board: &Board) -> Vec<NetId> {
-        self.coupled
-            .iter()
-            .flat_map(|c| [board.diff_pairs[c.pair].p, board.diff_pairs[c.pair].n])
-            .collect()
+        let pairs = pair_list(board);
+        self.coupled.iter().flat_map(|c| [pairs[c.pair].p, pairs[c.pair].n]).collect()
     }
+}
+
+/// Every pair the router couples: explicit pairs, then auto-discovered ones.
+#[must_use]
+pub fn pair_list(board: &Board) -> Vec<&DiffPair> {
+    ferroute_board::autopair::all_pairs(board).collect()
 }
 
 /// Exact legality of copper of the pair on one layer against fixed obstacles.
@@ -431,7 +435,8 @@ pub fn route_pairs(
 ) -> PairStage {
     let mut stage = PairStage::default();
     let mut work = board.clone();
-    for (k, pair) in board.diff_pairs.iter().enumerate() {
+    let pairs: Vec<DiffPair> = pair_list(board).into_iter().cloned().collect();
+    for (k, pair) in pairs.iter().enumerate() {
         if only.is_some_and(|v| !(v.contains(&pair.p) && v.contains(&pair.n))) {
             continue;
         }
@@ -470,6 +475,10 @@ fn route_pair(
     let on: Vec<LayerId> = layers
         .iter()
         .copied()
+        .filter(|&l| {
+            crate::crit::track_layer_allowed(work, pair.p, l)
+                && crate::crit::track_layer_allowed(work, pair.n, l)
+        })
         .filter(|&l| {
             [ends[0].p, ends[0].n, ends[1].p, ends[1].n]
                 .iter()

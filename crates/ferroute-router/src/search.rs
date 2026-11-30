@@ -54,6 +54,21 @@ pub struct Ctx<'a> {
     pub pour: Option<crate::pour::PourView<'a>>,
     /// Planar steps between two vias of one path when spans are enabled.
     pub via_gap: u8,
+    /// Per lattice layer: cost multiplier of a planar step on it (infinity = the net's
+    /// tracks may not use the layer; vias still pass through). Empty = all `1.0`.
+    pub layer_mul: &'a [f32],
+    /// Weight of the history term (criticality: critical nets pay less congestion).
+    pub hist_scale: f32,
+    /// The net may not change layers at all (`max_vias = 0` on an uncoupled pair half).
+    pub no_via: bool,
+}
+
+impl Ctx<'_> {
+    /// Planar cost multiplier of lattice layer `l` (`INFINITY` = forbidden).
+    #[must_use]
+    pub fn layer_factor(&self, l: u32) -> f32 {
+        self.layer_mul.get(l as usize).copied().unwrap_or(1.0)
+    }
 }
 
 /// Chebyshev-ball offsets of radius `r`.
@@ -550,7 +565,11 @@ fn astar_in(
                 heap.push(key(c + octile(mi, mj, target_box), lm));
             }
         };
+        let lmul = ctx.layer_factor(l);
         for d in Dir8::ALL {
+            if !lmul.is_finite() {
+                break;
+            }
             let (di, dj) = d.delta();
             let (ni, nj) = (i64::from(i) + i64::from(di), i64::from(j) + i64::from(dj));
             if ni < i64::from(i0) || nj < i64::from(j0) || ni > i64::from(i1) || nj > i64::from(j1)
@@ -595,11 +614,16 @@ fn astar_in(
                 1.0
             };
             let pen = ctx.pour.map_or(0.0, |p| p.track_pen(m, l, mi, mj));
-            let step =
-                len * (1.0 + ctx.hist[m as usize] + pen) * (1.0 + ctx.pres_fac * cong) + bend;
+            let step = len
+                * lmul
+                * (1.0 + ctx.hist_scale * ctx.hist[m as usize] + pen)
+                * (1.0 + ctx.pres_fac * cong)
+                + bend;
             relax(recs, heap, lm, m, (mi, mj), step, Arrival::new(Some(d), false));
         }
-        if !arr.via() && hold == 0 && nl > 1 && ctx.vm.spans_enabled() {
+        if ctx.no_via {
+            // No layer changes for this net.
+        } else if !arr.via() && hold == 0 && nl > 1 && ctx.vm.spans_enabled() {
             // Span-aware layer changes: the kind (and so the layers it occupies and its
             // cost) follows from the span, see `ViaModel::resolve`.
             let planar = g.planar(n);
@@ -607,6 +631,10 @@ fn astar_in(
             for ll in (0..nl).filter(|&x| x != l) {
                 let m = g.idx(i, j, ll);
                 if !allows(ctx.leg.node[m as usize], ctx.net) || ctx.own_nodes.contains(&m) {
+                    continue;
+                }
+                // A forbidden layer is only a via landing when a terminal sits there.
+                if !ctx.layer_factor(ll).is_finite() && target(m).is_none() {
                     continue;
                 }
                 let Some(kind) = ctx.vm.resolve(ctx.leg, ctx.net, planar, l, ll) else {
@@ -631,7 +659,7 @@ fn astar_in(
                     .map_or(0.0, |p| (lo..=hi).map(|x| p.via_pen(g.idx(i, j, x), x, i, j)).sum());
                 let step = costs.via
                     * ctx.vm.factor(kind)
-                    * (1.0 + ctx.hist[m as usize] + pen)
+                    * (1.0 + ctx.hist_scale * ctx.hist[m as usize] + pen)
                     * (1.0 + ctx.pres_fac * cong);
                 // Vias of one net keep their holes apart: the next one is a hole-channel
                 // diameter away (a successive pair of cheap layer hops would otherwise
@@ -659,6 +687,9 @@ fn astar_in(
                 if !allows(ctx.leg.node[m as usize], ctx.net) || ctx.own_nodes.contains(&m) {
                     continue;
                 }
+                if !ctx.layer_factor(ll).is_finite() && target(m).is_none() {
+                    continue;
+                }
                 let lm = ((ll * h + (j - j0)) * w + (i - i0)) as usize;
                 touch(recs, lm);
                 if recs[lm].closed {
@@ -667,8 +698,9 @@ fn astar_in(
                 let pen = ctx.pour.map_or(0.0, |p| {
                     (0..nl).map(|x| p.via_pen(g.idx(i, j, x), x, i, j)).sum::<f32>()
                 });
-                let step =
-                    costs.via * (1.0 + ctx.hist[m as usize] + pen) * (1.0 + ctx.pres_fac * cong);
+                let step = costs.via
+                    * (1.0 + ctx.hist_scale * ctx.hist[m as usize] + pen)
+                    * (1.0 + ctx.pres_fac * cong);
                 // The heading survives the via: turning right after it costs a bend.
                 relax(recs, heap, lm, m, (i, j), step, Arrival::new(arr.heading(), true));
             }
@@ -783,6 +815,9 @@ mod tests {
             vm: &vm,
             pour: None,
             via_gap: 3,
+            layer_mul: &[],
+            hist_scale: 1.0,
+            no_via: false,
         };
         let (a, b) = (grid.idx(2, 3, 0), grid.idx(20, 11, 1));
         let src = [Endpoint { node: a, heading: None, forbid: 0, cost: 0.0 }];

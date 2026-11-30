@@ -36,6 +36,9 @@ pub struct StackupSpec {
 pub struct RoutingSpec {
     /// Allow vias inside SMD pads (needs filled and capped vias: extra fabrication cost).
     pub via_in_pad: Option<bool>,
+    /// With `via_in_pad`: most vias inside pads (default unlimited). Via-in-pad is a last
+    /// resort used only by nets that fail without it.
+    pub via_in_pad_budget: Option<u32>,
     /// Via kinds the router may create: any of `"through"`, `"blind"`, `"buried"`,
     /// `"micro"` (default: `["through"]`). The non-through kinds need HDI fabrication.
     pub via_types: Option<Vec<String>>,
@@ -363,6 +366,12 @@ impl RuleSet {
     #[must_use]
     pub fn via_in_pad(&self) -> bool {
         self.routing.as_ref().and_then(|r| r.via_in_pad).unwrap_or(false)
+    }
+
+    /// `[routing] via_in_pad_budget` (`None` = unlimited).
+    #[must_use]
+    pub fn via_in_pad_budget(&self) -> Option<u32> {
+        self.routing.as_ref().and_then(|r| r.via_in_pad_budget)
     }
 
     /// `[routing] via_types` / `micro_in_pad` as a [`crate::ViaPolicy`]; `None` when neither

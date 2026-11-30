@@ -224,7 +224,7 @@ pub fn check_constraints(board: &Board) -> Vec<ConstraintIssue> {
             });
         }
     }
-    for pair in &board.diff_pairs {
+    for pair in ferroute_board::autopair::all_pairs(board) {
         out.extend(check_pair(board, pair));
     }
     let delays = net_delays_fs(board);
