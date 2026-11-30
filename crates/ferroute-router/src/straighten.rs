@@ -203,6 +203,8 @@ pub(crate) struct Statics<'a> {
     via_hole0: usize,
     /// Edit via hidden from every query (see [`Statics::hide_via`]).
     hidden: Option<(u32, u32)>,
+    /// Admit legs down to half a trace width (de-jog pass) instead of two widths.
+    pub(crate) relaxed: bool,
 }
 
 /// The segment window being replaced and what is exempt from the same-net checks.
@@ -324,6 +326,7 @@ impl<'a> Statics<'a> {
             via_item0,
             via_hole0,
             hidden: None,
+            relaxed: false,
         }
     }
 
@@ -542,7 +545,8 @@ impl<'a> Statics<'a> {
         let last = cand.len() - 1;
         let (vi, vj) = (cand[0], cand[last]);
         if cand.len() == 3 {
-            let min2 = u128::try_from(4 * i128::from(width) * i128::from(width)).unwrap_or(0);
+            let w2 = i128::from(width) * i128::from(width);
+            let min2 = u128::try_from(if self.relaxed { w2 / 4 } else { 4 * w2 }).unwrap_or(0);
             if (cand[1] - cand[0]).norm2() < min2 || (cand[2] - cand[1]).norm2() < min2 {
                 return false;
             }
@@ -689,6 +693,21 @@ impl<'a> Statics<'a> {
                     // remove one without adding slivers, near-pad or 90° bends.
                     cands.extend(three_segment_paths(ch.template.width, &ch.pts[i..=j]));
                     for (ci, cand) in cands.into_iter().enumerate() {
+                        // De-jog mode keeps the direction at chain ends that are not pad
+                        // centres (a via or junction: a new bend there would be unscored).
+                        if self.relaxed {
+                            let last = cand.len() - 1;
+                            let first_moved = i == 0
+                                && ends[0].is_none()
+                                && unit(cand[1] - cand[0]) != unit(ch.pts[1] - ch.pts[0]);
+                            let last_moved = j == n
+                                && ends[1].is_none()
+                                && unit(cand[last] - cand[last - 1])
+                                    != unit(ch.pts[n] - ch.pts[n - 1]);
+                            if first_moved || last_moved {
+                                continue;
+                            }
+                        }
                         // Slivers and wraps are expensive: bound the key from below first.
                         let s0 = score(self.base, ch, prev, &cand, next, 0);
                         if key(s0, 0) >= old {
@@ -1043,9 +1062,22 @@ pub(crate) fn rebuild(edit: &BoardEdit, chains: &[Chain]) -> BoardEdit {
 /// `new_tracks`; vias, moves and all `Origin::Existing` copper are untouched.
 #[must_use]
 pub fn straighten(base: &Board, edit: &BoardEdit) -> BoardEdit {
+    straighten_with(base, edit, false)
+}
+
+/// Like [`straighten`] with short legs admitted (down to half a trace width), so S-jogs and
+/// the small zig-zags the lattice leaves next to pads can be shortcut. A candidate is still
+/// accepted only when it is strictly better by the usual score (so no bend is ever added).
+#[must_use]
+pub fn dejog(base: &Board, edit: &BoardEdit) -> BoardEdit {
+    straighten_with(base, edit, true)
+}
+
+fn straighten_with(base: &Board, edit: &BoardEdit, relaxed: bool) -> BoardEdit {
     let moved = moved_board(base, edit);
     let board = moved.as_ref();
-    let st = Statics::new(board, edit);
+    let mut st = Statics::new(board, edit);
+    st.relaxed = relaxed;
     let mut dynamic = Dynamic::of(&edit.new_tracks);
     let mut chains = st.chains(&edit.new_tracks);
     for ch in &mut chains {
@@ -1346,6 +1378,65 @@ mod tests {
         let first = out.new_tracks.iter().find(|t| t.start == a || t.end == a).expect("at pad");
         let other = if first.start == a { first.end } else { first.start };
         assert!(other.x == a.x && other.y > a.y, "{other:?}");
+    }
+
+    /// The LED-resistor zig-zag: out of the pad, a short 45° jog one way, a short run, then
+    /// a longer 45° jog back the other way — S-jog legs shorter than two trace widths.
+    #[test]
+    fn dejog_removes_short_zig_zag_that_plain_straighten_keeps() {
+        let mut b = BoardBuilder::new(mm(30), mm(20), 2);
+        let n = b.net("N");
+        b.smd2("R1", p(4.2, 5.13), 180.0, n, NetId::NONE);
+        b.smd2("R2", p(20.8, 5.2475), 0.0, n, NetId::NONE);
+        let base = b.build();
+        let (a, e) = (p(5.0, 5.13), p(20.0, 5.2475));
+        let pts = [a, p(5.6801, 5.13), p(5.7901, 5.02), p(6.0101, 5.02), p(6.2376, 5.2475), e];
+        let edit = BoardEdit { new_tracks: trk(n, 0, &pts), ..BoardEdit::default() };
+        assert_clean(&base, &edit);
+        let mut before = base.clone();
+        before.apply(&edit);
+        let jogs0 = crate::topology::audit(&before);
+        assert!(jogs0.self_overlaps >= 1, "{jogs0:?}");
+        let plain = straighten(&base, &edit);
+        let out = dejog(&base, &plain);
+        assert_clean(&base, &out);
+        let mut after = base.clone();
+        after.apply(&out);
+        // The unavoidable 0.12 mm offset stays as one 45° jog; the zig-zag detour is gone.
+        let au = crate::topology::audit(&after);
+        assert!(au.self_overlaps < jogs0.self_overlaps, "{au:?} {jogs0:?}");
+        assert!(out.new_tracks.len() <= 3, "{:?}", out.new_tracks);
+        assert!(length(&out.new_tracks) < length(&plain.new_tracks));
+        assert!(bends(&out.new_tracks) < bends(&edit.new_tracks));
+        assert_eq!(out, dejog(&base, &plain), "deterministic");
+    }
+
+    /// G3: the route runs past its target pad, hooks over it and enters from the far side.
+    #[test]
+    #[ignore = "hook repair not implemented yet (task #14); the fixture path itself is not yet acid-trap free"]
+    fn overshoot_hook_at_the_target_pad_is_shortcut() {
+        let mut bb = BoardBuilder::new(mm(30), mm(20), 2);
+        let n = bb.net("N");
+        bb.smd2("R1", p(4.2, 5.13), 180.0, n, NetId::NONE);
+        bb.smd2("R2", p(20.8, 5.13), 0.0, n, NetId::NONE);
+        let base = bb.build();
+        let (a, e) = (p(5.0, 5.13), p(20.0, 5.13));
+        // East along y = 2.5 past x = 20, back down-left at 45° and up into the pad.
+        let pts = [a, p(5.6, 5.13), p(8.23, 2.5), p(22.0, 2.5), p(20.0, 4.5), e];
+        let edit = BoardEdit { new_tracks: trk(n, 0, &pts), ..BoardEdit::default() };
+        assert_clean(&base, &edit);
+        let out = dejog(&base, &straighten(&base, &edit));
+        assert_clean(&base, &out);
+        assert!(
+            length(&out.new_tracks) + 3_000_000.0 < length(&edit.new_tracks),
+            "{:?}",
+            out.new_tracks
+                .iter()
+                .map(|t| (t.start.x, t.start.y, t.end.x, t.end.y))
+                .collect::<Vec<_>>()
+        );
+        // No point of the new route lies beyond the pad's far edge.
+        assert!(out.new_tracks.iter().all(|t| t.start.x <= 20_500_000 && t.end.x <= 20_500_000));
     }
 
     #[test]

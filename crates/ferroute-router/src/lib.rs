@@ -33,6 +33,8 @@ pub mod pour;
 pub mod search;
 pub mod smooth;
 pub mod straighten;
+pub mod topology;
+pub mod transition;
 pub mod tune;
 pub mod vias;
 pub mod vspan;
@@ -214,6 +216,12 @@ pub struct RouteStats {
     pub via_in_pad: usize,
     /// Pad-to-pad connections of nets with a pour whose plane was unreachable.
     #[serde(default)]
+    /// Redundant same-net copper loops left in the emitted copper (non-pour nets).
+    pub self_loops: usize,
+    /// Pairs of non-adjacent same-net segments whose copper overlaps.
+    pub self_overlaps: usize,
+    /// Short segments between two opposite turns.
+    pub s_jogs: usize,
     pub plane_fallback_links: usize,
     /// 90° bends left in the emitted copper after the chamfer pass.
     pub right_angle_bends: usize,
@@ -538,10 +546,18 @@ pub fn prepare(board: &Board, cfg: &RouterConfig) -> Result<Prepared, RouteError
         .filter(|l| !pair_nets.contains(&l.track.net))
         .collect();
     let mut work = board.clone();
-    work.tracks.extend(links.iter().map(|l| ferroute_board::Track {
-        origin: ferroute_board::Origin::Existing,
-        ..l.track.clone()
-    }));
+    work.tracks.extend(
+        links.iter().flat_map(|l| l.tracks()).map(|t| ferroute_board::Track {
+            origin: ferroute_board::Origin::Existing,
+            ..t.clone()
+        }),
+    );
+    work.vias.extend(
+        links
+            .iter()
+            .flat_map(|l| l.vias.iter())
+            .map(|v| ferroute_board::Via { origin: ferroute_board::Origin::Existing, ..v.clone() }),
+    );
     let taken: Vec<(PadId, ferroute_geom::Dir8)> = links.iter().flat_map(|l| l.ends).collect();
     // Area arrays (BGA/LGA): planned escapes become fixed copper of their nets.
     let mut escapes: Vec<escape::Escape> = Vec::new();
@@ -960,10 +976,14 @@ pub fn route_prepared(prep: &Prepared, cfg: &RouterConfig) -> Result<RouteOutcom
         }
     }
     // Gridless clean-up of the emitted copper (guarded by the oracle inside).
-    let edit = straighten::straighten(original, &assemble(&per_net, &links, &escapes));
+    // Redundant same-net copper loops go first, so the passes below see a tree.
+    let edit = topology::repair(original, &assemble(&per_net, &links, &escapes));
+    let edit = straighten::straighten(original, &edit);
     // Vias move onto the lines of their traces, then the traces are straightened again.
     let edit = vias::relocate_vias(original, &edit, cfg.via_in_pad);
     let edit = straighten::straighten(original, &edit);
+    // Short zig-zags and S-jogs the lattice leaves next to pads.
+    let edit = straighten::dejog(original, &edit);
     // No trace bends 90°: every right angle becomes two 45° bends where exactly legal.
     let mut edit = chamfer::chamfer(original, &edit);
     let gate_ms = t2.elapsed().as_secs_f64() * 1e3;
@@ -971,7 +991,7 @@ pub fn route_prepared(prep: &Prepared, cfg: &RouterConfig) -> Result<RouteOutcom
     failed.extend(link_rips.iter().copied());
     failed.sort_unstable();
     failed.dedup();
-    let (right_angle_bends, near_pad_bends, slivers, via_jogs, via_in_pad) = {
+    let (right_angle_bends, near_pad_bends, slivers, via_jogs, via_in_pad, topo) = {
         let mut after = original.clone();
         after.apply(&edit);
         (
@@ -980,6 +1000,7 @@ pub fn route_prepared(prep: &Prepared, cfg: &RouterConfig) -> Result<RouteOutcom
             ferroute_drc::quality::slivers(&after).len(),
             ferroute_drc::quality::via_jogs(&after).len(),
             edit.new_vias.iter().filter(|v| after.via_in_pad(v).is_some()).count(),
+            topology::audit(&after),
         )
     };
     // Coupled pairs are emitted exactly as built: the gridless passes above only saw them
@@ -1011,6 +1032,9 @@ pub fn route_prepared(prep: &Prepared, cfg: &RouterConfig) -> Result<RouteOutcom
             .filter(|v| v.kind == ferroute_board::ViaKind::Micro)
             .count(),
         via_in_pad,
+        self_loops: topo.self_loops,
+        self_overlaps: topo.self_overlaps,
+        s_jogs: topo.s_jogs,
         plane_fallback_links,
         right_angle_bends,
         near_pad_bends,
@@ -1111,13 +1135,14 @@ fn assemble(
         moves: Vec::new(),
         new_tracks: links
             .iter()
-            .map(|l| l.track.clone())
+            .flat_map(|l| l.tracks().cloned())
             .chain(escapes.iter().flat_map(|e| e.tracks.iter().cloned()))
             .chain(per_net.iter().flat_map(|e| e.1.iter().cloned()))
             .collect(),
-        new_vias: escapes
+        new_vias: links
             .iter()
-            .flat_map(|e| e.vias.iter().cloned())
+            .flat_map(|l| l.vias.iter().cloned())
+            .chain(escapes.iter().flat_map(|e| e.vias.iter().cloned()))
             .chain(per_net.iter().flat_map(|e| e.2.iter().cloned()))
             .collect(),
         zone_fills: Vec::new(),

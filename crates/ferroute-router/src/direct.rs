@@ -10,6 +10,7 @@
 
 use crate::access::entry_dirs;
 use crate::legality::{ClassGeom, Obstacles, allows};
+use crate::transition;
 use ferroute_board::{Board, LayerId, NetId, Origin, PadId, Track};
 use ferroute_drc::connectivity::UnionFind;
 use ferroute_geom::{Coord, Dir8, Hull};
@@ -22,6 +23,17 @@ pub const MAX_LINK: Coord = 2_540_001;
 pub struct Link {
     pub track: Track,
     pub ends: [(PadId, Dir8); 2],
+    /// Further tracks of a layer transition (see [`crate::transition`]); empty for a plain link.
+    pub extra: Vec<Track>,
+    /// The via of a layer transition.
+    pub vias: Vec<ferroute_board::Via>,
+}
+
+impl Link {
+    /// Every track of the link.
+    pub fn tracks(&self) -> impl Iterator<Item = &Track> {
+        std::iter::once(&self.track).chain(&self.extra)
+    }
 }
 
 /// Computes direct links on the routable `layers` for every net.
@@ -117,10 +129,97 @@ pub fn direct_links(
                     origin: Origin::Routed,
                 },
                 ends: [(a, d), (b, d.opposite())],
+                extra: Vec::new(),
+                vias: Vec::new(),
             });
         }
+        transitions(board, obs, cg, net, pads, layers, &mut uf, &mut out);
     }
     out
+}
+
+/// Layer transitions between coincident opposite-side pads of `net` that are not yet
+/// joined (see [`crate::transition`]); shortest plan-view separation first.
+#[allow(clippy::too_many_arguments)]
+fn transitions(
+    board: &Board,
+    obs: &Obstacles,
+    cg: &ClassGeom,
+    net: NetId,
+    pads: &[PadId],
+    layers: &[LayerId],
+    uf: &mut UnionFind,
+    out: &mut Vec<Link>,
+) {
+    let reach = transition::MAX_SEPARATION.max(cg.via_diameter + cg.clearance);
+    let reach2 = u128::from(reach.unsigned_abs()).pow(2);
+    let layer_of = |p: PadId| {
+        let m = board.pad(p).layers.0;
+        let n = layers.iter().filter(|l| m & (1 << l.0) != 0).count();
+        (board.pad(p).drill.is_none() && n == 1)
+            .then(|| layers.iter().copied().find(|l| m & (1 << l.0) != 0))
+            .flatten()
+    };
+    let mut cands: Vec<(u128, usize, usize, LayerId, LayerId)> = Vec::new();
+    for (ia, &a) in pads.iter().enumerate() {
+        let Some(la) = layer_of(a) else { continue };
+        for (ib, &b) in pads.iter().enumerate().skip(ia + 1) {
+            let Some(lb) = layer_of(b) else { continue };
+            let d2 = (board.pad_position(b) - board.pad_position(a)).norm2();
+            if la != lb && d2 <= reach2 {
+                cands.push((d2, ia, ib, la, lb));
+            }
+        }
+    }
+    cands.sort_unstable_by_key(|c| (c.0, c.1, c.2));
+    for (_, ia, ib, la, lb) in cands {
+        let (ua, ub) = (u32::try_from(ia).unwrap_or(0), u32::try_from(ib).unwrap_or(0));
+        if uf.find(ua) == uf.find(ub) {
+            continue;
+        }
+        let Some(t) = transition::plan(
+            board,
+            obs,
+            cg,
+            net,
+            (pads[ia], la),
+            (pads[ib], lb),
+            board.all_layers(),
+        ) else {
+            continue;
+        };
+        // Never conflict with copper already planned for other nets.
+        let clr = board.rules.max_clearance_for_net(board, net);
+        let conflicts = out.iter().any(|o: &Link| {
+            o.track.net != net && {
+                let other = board.rules.max_clearance_for_net(board, o.track.net).max(clr);
+                o.tracks().any(|ot| {
+                    t.stub_a.iter().chain(&t.stub_b).any(|s| {
+                        s.layer == ot.layer && s.hull().clearance_violated(&ot.hull(), other)
+                    }) || t.via.hull().clearance_violated(&ot.hull(), other)
+                }) || o.vias.iter().any(|ov| {
+                    t.via.hull().clearance_violated(&ov.hull(), other)
+                        || t.stub_a
+                            .iter()
+                            .chain(&t.stub_b)
+                            .any(|s| s.hull().clearance_violated(&ov.hull(), other))
+                })
+            }
+        });
+        if conflicts {
+            continue;
+        }
+        uf.union(ua, ub);
+        let mut tracks = t.stub_a.iter().chain(&t.stub_b).cloned();
+        let Some(first) = tracks.next() else { continue };
+        let dir = |u: (i64, i64)| Dir8::from_delta(u.0, u.1).unwrap_or(Dir8::E);
+        out.push(Link {
+            track: first,
+            ends: [(pads[ia], dir(t.dirs[0])), (pads[ib], dir(t.dirs[1]))],
+            extra: tracks.collect(),
+            vias: vec![t.via],
+        });
+    }
 }
 
 #[cfg(test)]

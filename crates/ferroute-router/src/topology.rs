@@ -1,0 +1,593 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Per-net topology gate for the emitted copper.
+//!
+//! The lattice router, the pad stubs and the gridless passes can leave a net's copper with
+//! a closed loop (a trace that re-joins itself, e.g. a stub folding back over the path) that
+//! a professional would never draw. This pass builds each net's copper graph:
+//!
+//! * new tracks are split at every vertex of the net's copper that lies exactly on their
+//!   interior and at exact integer crossings of two of the net's own tracks;
+//! * vertices (of one layer) closer than [`MERGE`] are one node; vias and pad centres join
+//!   the nodes of their layers; existing copper is fixed;
+//! * maximal runs of degree-2 nodes are *chains*; chains are admitted shortest first
+//!   (Kruskal) and a chain whose two ends are already connected is a redundant loop and is
+//!   dropped, so the shortest connection between the loop's attachment nodes survives.
+//!
+//! Nets with a copper pour are skipped (loops are harmless there). The pass never adds
+//! copper, never changes a width or a via, and a final oracle comparison returns the input
+//! unchanged if the result is worse in any measured way. [`audit`] reports the same
+//! defects (loops, self-overlaps, S-jogs) for any board.
+
+use crate::straighten::{on_interior, quality, unit};
+use ferroute_board::{Board, BoardEdit, LayerId, NetId, Track};
+use ferroute_drc::connectivity::UnionFind;
+use ferroute_geom::{Coord, Hull, Point};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Vertices closer than this (nm) are the same node.
+pub const MERGE: Coord = 1_000;
+const BUCKET: Coord = 4_000;
+/// Nets with more tracks per layer than this skip the quadratic crossing search.
+const MAX_CROSS: usize = 600;
+
+/// Topology defects of a board's routed copper.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Audit {
+    /// Redundant copper loops on nets without a pour (cyclomatic number).
+    pub self_loops: usize,
+    /// Pairs of non-adjacent same-net segments whose copper overlaps.
+    pub self_overlaps: usize,
+    /// Short segments between two opposite turns.
+    pub s_jogs: usize,
+}
+
+/// Index of nodes keyed by layer and position, merging points within [`MERGE`].
+#[derive(Default)]
+struct Nodes {
+    reps: Vec<(LayerId, Point)>,
+    buckets: BTreeMap<(u8, i64, i64), Vec<u32>>,
+}
+
+impl Nodes {
+    fn id(&mut self, layer: LayerId, p: Point) -> u32 {
+        let (bx, by) = (p.x.div_euclid(BUCKET), p.y.div_euclid(BUCKET));
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                if let Some(v) = self.buckets.get(&(layer.0, bx + dx, by + dy)) {
+                    for &n in v {
+                        let q = self.reps[n as usize].1;
+                        if (q.x - p.x).abs() <= MERGE && (q.y - p.y).abs() <= MERGE {
+                            return n;
+                        }
+                    }
+                }
+            }
+        }
+        let n = u32::try_from(self.reps.len()).unwrap_or(u32::MAX);
+        self.reps.push((layer, p));
+        self.buckets.entry((layer.0, bx, by)).or_default().push(n);
+        n
+    }
+}
+
+/// A piece of a new track between two consecutive touch points.
+#[derive(Clone)]
+struct Piece {
+    track: Track,
+    u: u32,
+    v: u32,
+    alive: bool,
+}
+
+/// Exact integer crossing of the interiors of `a` and `b`, if any.
+fn crossing(a: (Point, Point), b: (Point, Point)) -> Option<Point> {
+    let (p, q) = (a.0, b.0);
+    let (r, s) = (a.1 - a.0, b.1 - b.0);
+    let den = r.cross(s);
+    if den == 0 {
+        return None;
+    }
+    let qp = q - p;
+    let (tn, un) = (qp.cross(s), qp.cross(r));
+    let inside = |n: i128| if den > 0 { n > 0 && n < den } else { n < 0 && n > den };
+    if !inside(tn) || !inside(un) {
+        return None;
+    }
+    let (nx, ny) = (i128::from(r.x) * tn, i128::from(r.y) * tn);
+    if nx % den != 0 || ny % den != 0 {
+        return None;
+    }
+    Some(Point::new(
+        i64::try_from(i128::from(p.x) + nx / den).ok()?,
+        i64::try_from(i128::from(p.y) + ny / den).ok()?,
+    ))
+}
+
+/// Splits `t` at the given touch points (exactly on its interior), ordered along it.
+fn split(t: &Track, at: &BTreeSet<Point>) -> Vec<Track> {
+    let mut cuts: Vec<Point> =
+        at.iter().copied().filter(|&q| on_interior(t.start, t.end, q)).collect();
+    cuts.sort_by_key(|&q| t.start.dist(q).round() as u64);
+    let mut pts = vec![t.start];
+    pts.extend(cuts);
+    pts.push(t.end);
+    pts.windows(2).map(|w| Track { start: w[0], end: w[1], ..t.clone() }).collect()
+}
+
+/// `(length, first piece, end nodes, pieces)` of a run of degree-2 nodes.
+type Chain = (u64, usize, (u32, u32), Vec<usize>);
+
+/// The plan for one net: pieces, node anchors and the chains that are redundant.
+struct NetPlan {
+    pieces: Vec<Piece>,
+    anchor: Vec<bool>,
+    nodes: Nodes,
+    dropped: usize,
+}
+
+/// Builds the net graph from `new` tracks (rewritable) over fixed copper and decides the
+/// redundant chains.
+fn plan_net(
+    base: &Board,
+    net: NetId,
+    new: &[Track],
+    extra_vias: &[ferroute_board::Via],
+) -> NetPlan {
+    let mut nodes = Nodes::default();
+    let mut anchor: Vec<bool> = Vec::new();
+    let mark = |anchor: &mut Vec<bool>, n: u32, v: bool| {
+        if anchor.len() <= n as usize {
+            anchor.resize(n as usize + 1, false);
+        }
+        anchor[n as usize] |= v;
+    };
+    // Touch points per layer: endpoints of every track of the net, vias and pad centres.
+    let fixed: Vec<&Track> = base.tracks.iter().filter(|t| t.net == net).collect();
+    let mut touch: BTreeMap<u8, BTreeSet<Point>> = BTreeMap::new();
+    for t in fixed.iter().copied().chain(new.iter()) {
+        let s = touch.entry(t.layer.0).or_default();
+        s.insert(t.start);
+        s.insert(t.end);
+    }
+    let vias: Vec<&ferroute_board::Via> =
+        base.vias.iter().chain(extra_vias).filter(|v| v.net == net).collect();
+    for v in &vias {
+        for l in 0..base.layer_count() {
+            if v.layers.contains(LayerId(l)) {
+                touch.entry(l).or_default().insert(v.pos);
+            }
+        }
+    }
+    let pads: Vec<_> = base.pad_ids().filter(|&p| base.pad(p).net == net).collect();
+    for &p in &pads {
+        for l in 0..base.layer_count() {
+            if base.pad(p).layers.contains(LayerId(l)) {
+                touch.entry(l).or_default().insert(base.pad_position(p));
+            }
+        }
+    }
+    // Split the new tracks, including at exact crossings among themselves.
+    let mut cross: BTreeMap<usize, BTreeSet<Point>> = BTreeMap::new();
+    let mut per_layer: BTreeMap<u8, Vec<usize>> = BTreeMap::new();
+    for (k, t) in new.iter().enumerate() {
+        per_layer.entry(t.layer.0).or_default().push(k);
+    }
+    for idxs in per_layer.values().filter(|v| v.len() <= MAX_CROSS) {
+        for (x, &i) in idxs.iter().enumerate() {
+            for &j in &idxs[x + 1..] {
+                let (a, b) = (&new[i], &new[j]);
+                if let Some(p) = crossing((a.start, a.end), (b.start, b.end)) {
+                    cross.entry(i).or_default().insert(p);
+                    cross.entry(j).or_default().insert(p);
+                }
+            }
+        }
+    }
+    let mut uf_pairs: Vec<(u32, u32)> = Vec::new();
+    // Fixed copper first: it defines the anchors and the initial connectivity.
+    for t in &fixed {
+        let (a, b) = (nodes.id(t.layer, t.start), nodes.id(t.layer, t.end));
+        mark(&mut anchor, a, true);
+        mark(&mut anchor, b, true);
+        uf_pairs.push((a, b));
+    }
+    let hub = |nodes: &mut Nodes,
+               anchor: &mut Vec<bool>,
+               pairs: &mut Vec<(u32, u32)>,
+               pos: Point,
+               layers: &mut dyn Iterator<Item = LayerId>| {
+        let mut first: Option<u32> = None;
+        for l in layers {
+            let n = nodes.id(l, pos);
+            mark(anchor, n, true);
+            if let Some(f) = first {
+                pairs.push((f, n));
+            }
+            first.get_or_insert(n);
+        }
+    };
+    for v in &vias {
+        let mut it = (0..base.layer_count()).map(LayerId).filter(|&l| v.layers.contains(l));
+        hub(&mut nodes, &mut anchor, &mut uf_pairs, v.pos, &mut it);
+    }
+    for &p in &pads {
+        let pad = base.pad(p);
+        let mut it = (0..base.layer_count()).map(LayerId).filter(|&l| pad.layers.contains(l));
+        hub(&mut nodes, &mut anchor, &mut uf_pairs, base.pad_position(p), &mut it);
+    }
+    let mut pieces: Vec<Piece> = Vec::new();
+    for (k, t) in new.iter().enumerate() {
+        let mut at = touch.get(&t.layer.0).cloned().unwrap_or_default();
+        if let Some(c) = cross.get(&k) {
+            at.extend(c.iter().copied());
+        }
+        for s in split(t, &at) {
+            if s.start == s.end {
+                continue;
+            }
+            let (u, v) = (nodes.id(s.layer, s.start), nodes.id(s.layer, s.end));
+            pieces.push(Piece { track: s, u, v, alive: true });
+        }
+    }
+    let n_nodes = nodes.reps.len();
+    anchor.resize(n_nodes, false);
+    let mut uf = UnionFind::new(n_nodes.max(1));
+    for (a, b) in uf_pairs {
+        uf.union(a, b);
+    }
+    // Chains of degree-2, non-anchor nodes.
+    let mut inc: Vec<Vec<usize>> = vec![Vec::new(); n_nodes];
+    for (k, p) in pieces.iter().enumerate() {
+        inc[p.u as usize].push(k);
+        inc[p.v as usize].push(k);
+    }
+    let through = |n: u32| !anchor[n as usize] && inc[n as usize].len() == 2;
+    let mut used = vec![false; pieces.len()];
+    // (length, first piece, ends, pieces)
+    let mut chains: Vec<Chain> = Vec::new();
+    for k0 in 0..pieces.len() {
+        if used[k0] {
+            continue;
+        }
+        used[k0] = true;
+        let mut list = vec![k0];
+        let (mut head, mut tail) = (pieces[k0].u, pieces[k0].v);
+        // Extend at the tail, then at the head.
+        for forward in [true, false] {
+            loop {
+                let end = if forward { tail } else { head };
+                if !through(end) {
+                    break;
+                }
+                let Some(&nk) = inc[end as usize].iter().find(|&&c| !used[c]) else { break };
+                used[nk] = true;
+                let other = if pieces[nk].u == end { pieces[nk].v } else { pieces[nk].u };
+                if forward {
+                    list.push(nk);
+                    tail = other;
+                } else {
+                    list.insert(0, nk);
+                    head = other;
+                }
+            }
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let len = list.iter().map(|&k| pieces[k].track.start.dist(pieces[k].track.end)).sum::<f64>()
+            as u64;
+        chains.push((len, k0, (head, tail), list));
+    }
+    chains.sort_by_key(|c| (c.0, c.1));
+    let mut dropped = 0;
+    for (_, _, (u, v), list) in chains {
+        if uf.find(u) == uf.find(v) {
+            for k in list {
+                pieces[k].alive = false;
+            }
+            dropped += 1;
+        } else {
+            uf.union(u, v);
+        }
+    }
+    NetPlan { pieces, anchor, nodes, dropped }
+}
+
+/// Re-joins collinear kept pieces meeting at an unanchored degree-2 node.
+fn rejoin(plan: &NetPlan) -> Vec<Track> {
+    let mut pieces: Vec<Piece> = plan.pieces.iter().filter(|p| p.alive).cloned().collect();
+    loop {
+        let mut inc: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+        for (k, p) in pieces.iter().enumerate() {
+            inc.entry(p.u).or_default().push(k);
+            inc.entry(p.v).or_default().push(k);
+        }
+        let mut found: Option<(usize, usize, u32)> = None;
+        for (&n, v) in &inc {
+            if v.len() == 2 && !plan.anchor[n as usize] && v[0] != v[1] {
+                let (a, b) = (&pieces[v[0]].track, &pieces[v[1]].track);
+                let at = plan.nodes.reps[n as usize].1;
+                let far = |t: &Track| if t.start == at { t.end } else { t.start };
+                let near = |t: &Track| t.start == at || t.end == at;
+                if a.layer == b.layer
+                    && a.width == b.width
+                    && a.locked == b.locked
+                    && a.origin == b.origin
+                    && near(a)
+                    && near(b)
+                    && unit(at - far(a)) == unit(far(b) - at)
+                    && (at - far(a)).cross(far(b) - at) == 0
+                {
+                    found = Some((v[0], v[1], n));
+                    break;
+                }
+            }
+        }
+        let Some((i, j, n)) = found else { break };
+        let at = plan.nodes.reps[n as usize].1;
+        let (a, b) = (pieces[i].clone(), pieces[j].clone());
+        let (fa, fb) = (
+            if a.track.start == at { a.track.end } else { a.track.start },
+            if b.track.start == at { b.track.end } else { b.track.start },
+        );
+        let (ua, ub) = (
+            if a.track.start == at { a.v } else { a.u },
+            if b.track.start == at { b.v } else { b.u },
+        );
+        let merged =
+            Piece { track: Track { start: fa, end: fb, ..a.track }, u: ua, v: ub, alive: true };
+        pieces[i] = merged;
+        pieces.remove(j);
+    }
+    pieces.into_iter().map(|p| p.track).collect()
+}
+
+fn pour_nets(board: &Board) -> BTreeSet<NetId> {
+    board.zones.iter().map(|z| z.net).collect()
+}
+
+/// Removes redundant same-net copper loops from `edit`'s new tracks (see the module docs).
+/// `base` is the board before `edit`.
+#[must_use]
+pub fn repair(base: &Board, edit: &BoardEdit) -> BoardEdit {
+    let pours = pour_nets(base);
+    let mut by_net: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+    for (k, t) in edit.new_tracks.iter().enumerate() {
+        if t.net != NetId::NONE && !pours.contains(&t.net) {
+            by_net.entry(t.net.0).or_default().push(k);
+        }
+    }
+    let mut replace: BTreeMap<usize, Vec<Track>> = BTreeMap::new();
+    let mut remove: BTreeSet<usize> = BTreeSet::new();
+    for (net, idxs) in by_net {
+        let net = NetId(net);
+        let new: Vec<Track> = idxs.iter().map(|&k| edit.new_tracks[k].clone()).collect();
+        let plan = plan_net(base, net, &new, &edit.new_vias);
+        if plan.dropped == 0 {
+            continue;
+        }
+        let first = idxs[0];
+        remove.extend(idxs.iter().copied());
+        replace.insert(first, rejoin(&plan));
+    }
+    if replace.is_empty() {
+        return edit.clone();
+    }
+    let mut new_tracks = Vec::with_capacity(edit.new_tracks.len());
+    for (k, t) in edit.new_tracks.iter().enumerate() {
+        if let Some(v) = replace.remove(&k) {
+            new_tracks.extend(v);
+        }
+        if !remove.contains(&k) {
+            new_tracks.push(t.clone());
+        }
+    }
+    let out = BoardEdit { new_tracks, ..edit.clone() };
+    let (before, after) = (quality(base, edit), quality(base, &out));
+    if after.0 > before.0 || after.1 > before.1 || after.2 > before.2 {
+        tracing::warn!(?before, ?after, "topology repair made the result worse; keeping the input");
+        return edit.clone();
+    }
+    out
+}
+
+/// Counts topology defects of the routed copper of `board`.
+#[must_use]
+pub fn audit(board: &Board) -> Audit {
+    let pours = pour_nets(board);
+    let mut empty = board.clone();
+    empty.tracks.clear();
+    let mut by_net: BTreeMap<u32, Vec<Track>> = BTreeMap::new();
+    for t in &board.tracks {
+        if t.net != NetId::NONE {
+            by_net.entry(t.net.0).or_default().push(t.clone());
+        }
+    }
+    let mut out = Audit::default();
+    for (net, tracks) in by_net {
+        let net = NetId(net);
+        let plan = plan_net(&empty, net, &tracks, &[]);
+        if !pours.contains(&net) {
+            out.self_loops += plan.dropped;
+        }
+        let mut inc: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+        for (k, p) in plan.pieces.iter().enumerate() {
+            inc.entry(p.u).or_default().push(k);
+            inc.entry(p.v).or_default().push(k);
+        }
+        // Self-overlaps: pieces sharing no node whose copper overlaps.
+        let hulls: Vec<Hull> = plan.pieces.iter().map(|p| p.track.hull()).collect();
+        for (i, a) in plan.pieces.iter().enumerate() {
+            for (j, b) in plan.pieces.iter().enumerate().skip(i + 1) {
+                if a.track.layer != b.track.layer
+                    || a.u == b.u
+                    || a.u == b.v
+                    || a.v == b.u
+                    || a.v == b.v
+                {
+                    continue;
+                }
+                if hulls[i].clearance_violated(&hulls[j], 0) {
+                    out.self_overlaps += 1;
+                }
+            }
+        }
+        // S-jogs: a short piece between two degree-2 nodes with opposite turns.
+        let rule = board.rules.class_of(board, net);
+        let short = 2 * (rule.track_width + rule.clearance);
+        for p in &plan.pieces {
+            let (bu, bv) = (&inc[&p.u], &inc[&p.v]);
+            if bu.len() != 2
+                || bv.len() != 2
+                || plan.anchor[p.u as usize]
+                || plan.anchor[p.v as usize]
+            {
+                continue;
+            }
+            #[allow(clippy::cast_possible_truncation)]
+            if p.track.start.dist(p.track.end) >= short as f64 {
+                continue;
+            }
+            let other = |n: u32, own: &Piece| {
+                let k = inc[&n]
+                    .iter()
+                    .copied()
+                    .find(|&k| plan.pieces[k].u != own.u || plan.pieces[k].v != own.v);
+                k.map(|k| &plan.pieces[k].track)
+            };
+            let (Some(a), Some(b)) = (other(p.u, p), other(p.v, p)) else { continue };
+            let dir = |t: &Track, from: Point| {
+                if t.start == from { t.end - t.start } else { t.start - t.end }
+            };
+            let (da, db) = (dir(a, p.track.start), dir(b, p.track.end));
+            let mid = p.track.end - p.track.start;
+            // Turn at B: from -da (incoming) to mid; turn at C: from mid to db.
+            let (t1, t2) = ((-da).cross(mid).signum(), mid.cross(db).signum());
+            if t1 != 0 && t2 != 0 && t1 != t2 {
+                out.s_jogs += 1;
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferroute_board::Origin;
+    use ferroute_board::builder::{BoardBuilder, mm};
+
+    const W: i64 = 250_000;
+
+    #[allow(clippy::cast_possible_truncation)]
+    fn p(x: f64, y: f64) -> Point {
+        Point::new((x * 1e6).round() as i64, (y * 1e6).round() as i64)
+    }
+
+    fn trk(net: NetId, layer: u8, pts: &[Point]) -> Vec<Track> {
+        pts.windows(2)
+            .map(|w| Track {
+                start: w[0],
+                end: w[1],
+                width: W,
+                layer: LayerId(layer),
+                net,
+                locked: false,
+                origin: Origin::Routed,
+            })
+            .collect()
+    }
+
+    fn two_pads() -> (Board, NetId, Point, Point) {
+        let mut b = BoardBuilder::new(mm(30), mm(20), 2);
+        let n = b.net("N");
+        b.smd2("R1", p(4.2, 5.13), 180.0, n, NetId::NONE);
+        b.smd2("R2", p(20.8, 5.13), 0.0, n, NetId::NONE);
+        (b.build(), n, p(5.0, 5.13), p(20.0, 5.13))
+    }
+
+    fn length(t: &[Track]) -> f64 {
+        t.iter().map(|t| t.start.dist(t.end)).sum()
+    }
+
+    /// The G1 pattern: a ring whose end vertex lies on the interior of a diagonal that
+    /// starts at the pad (the ring re-joins its own path).
+    fn ring_edit(n: NetId, a: Point, b: Point) -> BoardEdit {
+        // The straight run a → b, plus a ring from (6, 5.13) up, right and down to (7, 5.13).
+        let mut tracks = Vec::new();
+        tracks.extend(trk(n, 0, &[a, p(8.0, 5.13), b]));
+        tracks.extend(trk(n, 0, &[p(6.0, 5.13), p(6.0, 6.13), p(7.0, 6.13), p(7.0, 5.13)]));
+        BoardEdit { new_tracks: tracks, ..BoardEdit::default() }
+    }
+
+    #[test]
+    fn closed_loop_is_removed_and_connectivity_kept() {
+        let (base, n, a, b) = two_pads();
+        let edit = ring_edit(n, a, b);
+        let mut before = base.clone();
+        before.apply(&edit);
+        assert_eq!(audit(&before).self_loops, 1);
+        let out = repair(&base, &edit);
+        let mut after = base.clone();
+        after.apply(&out);
+        assert_eq!(audit(&after).self_loops, 0);
+        assert!(length(&out.new_tracks) < length(&edit.new_tracks));
+        let rep = ferroute_drc::check(
+            &after,
+            &ferroute_drc::DrcConfig { courtyards: false, ..Default::default() },
+        );
+        assert_eq!(rep.connectivity.connections_missing, 0);
+        assert_eq!(rep.introduced().count(), 0);
+        // The direct run survives as one straight track.
+        assert_eq!(out.new_tracks.len(), 1, "{:#?}", out.new_tracks);
+        assert_eq!(repair(&base, &edit), out, "deterministic");
+    }
+
+    #[test]
+    fn near_coincident_vertices_close_a_loop() {
+        // The ring closes 0.1 µm away from its own vertex (lattice vs pad-centre offset).
+        let (base, n, a, b) = two_pads();
+        let mut edit = ring_edit(n, a, b);
+        let last = edit.new_tracks.len() - 1;
+        edit.new_tracks[last].end = Point::new(7_000_000 + 100, 5_130_000);
+        let mut before = base.clone();
+        before.apply(&edit);
+        assert_eq!(audit(&before).self_loops, 1);
+        let out = repair(&base, &edit);
+        let mut after = base;
+        after.apply(&out);
+        assert_eq!(audit(&after).self_loops, 0);
+    }
+
+    #[test]
+    fn tree_nets_are_left_untouched() {
+        let (base, n, a, b) = two_pads();
+        let mut tracks = trk(n, 0, &[a, p(12.0, 5.13), b]);
+        tracks.extend(trk(n, 0, &[p(12.0, 5.13), p(12.0, 8.0)]));
+        let edit = BoardEdit { new_tracks: tracks, ..BoardEdit::default() };
+        assert_eq!(repair(&base, &edit), edit);
+        let mut after = base;
+        after.apply(&edit);
+        assert_eq!(audit(&after), Audit::default());
+    }
+
+    #[test]
+    fn s_jog_and_overlap_are_counted() {
+        let (base, n, a, b) = two_pads();
+        // 0.2 mm S-jog: up 45° (0.1), straight up 0.1... build: a →(8,5.13)→(8.1,5.23)→(8.1,5.33)→(8.2,5.43)? use opposite turns.
+        let pts = [
+            a,
+            p(8.0, 5.13),
+            p(8.1, 5.23),
+            p(8.1, 5.33),
+            p(8.2, 5.43),
+            p(12.0, 5.43),
+            p(12.3, 5.13),
+            b,
+        ];
+        let edit = BoardEdit { new_tracks: trk(n, 0, &pts), ..BoardEdit::default() };
+        let mut after = base;
+        after.apply(&edit);
+        let au = audit(&after);
+        assert_eq!(au.self_loops, 0);
+        assert!(au.self_overlaps >= 1 && au.s_jogs >= 1, "{au:?}");
+    }
+}
