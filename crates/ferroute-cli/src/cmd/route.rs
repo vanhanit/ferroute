@@ -6,6 +6,7 @@ use crate::length::parse_length;
 use anyhow::{Context, Result, bail};
 use ferroute_board::netrules::RuleSet;
 use ferroute_board::{LayerSet, PourNetPolicy, RipupScope, ViaKind, ViaPolicy, ripup_with};
+use ferroute_engine::portfolio::best_of;
 use ferroute_engine::{PipelineConfig, run as run_pipeline};
 use ferroute_geom::Coord;
 use ferroute_kicad::Removal;
@@ -87,9 +88,19 @@ pub struct RouteArgs {
     /// Write an SVG rendering of the result.
     #[arg(long)]
     pub svg: Option<PathBuf>,
-    /// Exit with status 1 if any connection remains unrouted.
-    #[arg(long)]
+    /// Deprecated no-op: an incomplete result already exits with status 3 (see
+    /// `--allow-incomplete`).
+    #[arg(long, hide = true)]
     pub fail_on_incomplete: bool,
+    /// Exit 0 even when connections remain unrouted (default: exit status 3 and an
+    /// `INCOMPLETE` summary). The output file is written either way.
+    #[arg(long)]
+    pub allow_incomplete: bool,
+    /// Seed portfolio: a count N (seeds SEED..SEED+N-1) or a list `1,2,7`; the best result
+    /// wins (complete, fewer failed connections, fewer DRC issues, lower wire+via cost,
+    /// lowest seed). `1` = a single run with --seed. `--threads` is the total budget.
+    #[arg(long, default_value = "1", value_parser = parse_seeds_spec)]
+    pub seeds: SeedsSpec,
     /// Per-net electrical rules (TOML): current, frequency, impedance, length, skew, vias.
     #[arg(long)]
     pub rules: Option<PathBuf>,
@@ -135,6 +146,46 @@ pub struct RouteArgs {
     /// pour connectivity survives the refill (also `[routing] ripup_pour_nets = true`).
     #[arg(long)]
     pub ripup_pour_nets: bool,
+}
+
+/// `--seeds` value: how many seeds from `--seed` upward, or an explicit list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SeedsSpec {
+    Count(u32),
+    List(Vec<u64>),
+}
+
+impl SeedsSpec {
+    /// The seeds to run (deduplicated, order kept); `base` is `--seed`.
+    #[must_use]
+    pub fn resolve(&self, base: u64) -> Vec<u64> {
+        let mut v: Vec<u64> = match self {
+            Self::Count(n) => (0..u64::from(*n)).map(|i| base.wrapping_add(i)).collect(),
+            Self::List(l) => l.clone(),
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        v.retain(|s| seen.insert(*s));
+        v
+    }
+}
+
+fn parse_seeds_spec(s: &str) -> Result<SeedsSpec, String> {
+    if s.contains(',') {
+        let list: Result<Vec<u64>, _> = s.split(',').map(|t| t.trim().parse::<u64>()).collect();
+        return list.map(SeedsSpec::List).map_err(|e| format!("invalid seed list {s:?}: {e}"));
+    }
+    match s.trim().parse::<u32>() {
+        Ok(0) => Err("--seeds must be at least 1".into()),
+        Ok(n) => Ok(SeedsSpec::Count(n)),
+        Err(e) => Err(format!("invalid --seeds {s:?}: {e}")),
+    }
+}
+
+/// Open connections grouped per net: `NET (n)`, sorted by name.
+fn open_nets_summary(board: &ferroute_board::Board, open: &[ferroute_board::NetId]) -> Vec<String> {
+    let mut v: Vec<String> = open.iter().map(|n| board.nets[n.idx()].name.clone()).collect();
+    v.sort();
+    v
 }
 
 /// The rip-up scope: command-line flags win over the rules file.
@@ -211,7 +262,11 @@ pub fn parse_rules(text: &str) -> Result<RuleSet> {
     Ok(rs)
 }
 
-/// Executes `ferroute route`.
+/// Exit status of `route` when connections remain unrouted (and `--allow-incomplete` is off).
+pub const EXIT_INCOMPLETE: u8 = 3;
+
+/// Executes `ferroute route`. Exit status: 0 success, 2 unmet rules with `--strict-rules`
+/// (or an error), [`EXIT_INCOMPLETE`] (3) when connections remain unrouted.
 pub fn run(a: &RouteArgs) -> Result<ExitCode> {
     let kb = load(&a.input)?;
     let mut doc = kb.doc;
@@ -329,7 +384,14 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
         refill_zones: !a.no_refill_zones,
         ..PipelineConfig::default()
     };
-    let res = run_pipeline(&rip.board, &cfg).context("routing")?;
+    let seeds = a.seeds.resolve(a.seed);
+    let (res, seed_table) = if seeds.len() > 1 {
+        let (r, t) = best_of(&rip.board, &cfg, &seeds).context("routing")?;
+        (r, t)
+    } else {
+        (run_pipeline(&rip.board, &cfg).context("routing")?, Vec::new())
+    };
+    let used_seed = seed_table.iter().min_by_key(|s| s.rank_key()).map_or(a.seed, |s| s.seed);
     if !res.metrics.drc_clean {
         bail!(
             "internal error: DRC gate reported {} introduced violations; refusing to write output",
@@ -340,7 +402,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
         &res.policy_board,
         &res.edit,
         &Removal { original: &board, removed: &rip.removed, scope: &rip.scope },
-        a.seed,
+        used_seed,
     )
     .context("applying edit to the KiCad document")?;
     let teardrop_nodes =
@@ -359,13 +421,13 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
         .with_context(|| format!("writing {}", a.output.display()))?;
     copy_sidecars(&a.input, &a.output)?;
     let m = &res.metrics;
-    let failed: Vec<&str> =
-        res.failed_nets.iter().map(|n| res.board_after.nets[n.idx()].name.as_str()).collect();
-    out(&format!(
-        "{}: completion {:.1}% ({}/{} connections), {} tracks, {} vias, wirelength {:.1} mm, {} part(s) moved ({:.2} mm), DRC clean, {:.0} ms [{}]",
+    let failed = open_nets_summary(&res.board_after, &res.failed_nets);
+    let complete = m.connections_missing == 0;
+    let routed = m.connections_total - m.connections_missing;
+    let head = format!(
+        "{}: completion {:.1}% ({routed}/{} connections), {} tracks, {} vias, wirelength {:.1} mm, {} part(s) moved ({:.2} mm), {:.0} ms [{}]",
         a.output.display(),
         m.completion * 100.0,
-        m.connections_total - m.connections_missing,
         m.connections_total,
         res.edit.new_tracks.len(),
         m.vias,
@@ -374,7 +436,35 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
         m.displacement_mm,
         m.runtime_ms,
         res.route.accel_backend
-    ));
+    );
+    out(&head);
+    if complete {
+        out("COMPLETE: all connections routed, DRC clean");
+    } else {
+        out(&format!(
+            "INCOMPLETE: {routed}/{} connections ({} open: {}); routed copper DRC clean",
+            m.connections_total,
+            m.connections_missing,
+            failed.join(", ")
+        ));
+    }
+    if !seed_table.is_empty() {
+        out(&format!("seed portfolio ({} seeds), best seed {used_seed}:", seed_table.len()));
+        out("  seed  complete  completion  missing  drc  cost_mm");
+        for t in &seed_table {
+            let line = format!(
+                "  {:>4}  {:>8}  {:>9.1}%  {:>7}  {:>3}  {:>7.1}{}",
+                t.seed,
+                if t.complete { "yes" } else { "no" },
+                t.completion_pct(),
+                if t.ok { t.connections_missing.to_string() } else { "-".into() },
+                if t.ok { t.violations.to_string() } else { "-".into() },
+                t.cost_um as f64 / 1e3,
+                t.error.as_deref().map_or(String::new(), |e| format!("  error: {e}")),
+            );
+            out(&if t.seed == used_seed { format!("{line}  <- best") } else { line });
+        }
+    }
     let via_in_pad_count =
         res.edit.new_vias.iter().filter(|v| res.board_after.via_in_pad(v).is_some()).count();
     if via_in_pad_count > 0 {
@@ -395,9 +485,6 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
             "teardrops: enabled on {teardrop_nodes} pad(s)/via(s); KiCad creates the copper on refill"
         ));
     }
-    if !failed.is_empty() {
-        out(&format!("unrouted nets: {}", failed.join(", ")));
-    }
     for n in &res.rule_notes {
         out(&format!("rules: {n}"));
     }
@@ -415,6 +502,8 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
             "ferroute_version": env!("CARGO_PKG_VERSION"),
             "input": a.input, "output": a.output, "seed": a.seed,
             "metrics": m, "route": res.route, "place": res.place, "failed_nets": failed,
+            "complete": complete, "open_connections": m.connections_missing,
+            "open_nets": failed, "seeds": seed_table, "best_seed": used_seed,
             "lns_rounds_run": res.rounds, "via_in_pad": via_in_pad_count,
             "via_kinds": via_kinds_json(&kinds),
             "rule_notes": res.rule_notes, "rule_issues": issues,
@@ -437,8 +526,8 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
             &render_opts(&res.board_after, &res.drc, title),
         )?;
     }
-    Ok(if a.fail_on_incomplete && m.connections_missing > 0 {
-        ExitCode::from(1)
+    Ok(if !complete && !a.allow_incomplete {
+        ExitCode::from(EXIT_INCOMPLETE)
     } else if a.strict_rules && !issues.is_empty() {
         ExitCode::from(2)
     } else {

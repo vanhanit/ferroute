@@ -80,6 +80,12 @@ cargo build --release -p ferroute-cli          # add --features gpu for wgpu acc
 ./target/release/ferroute drc board.routed.kicad_pcb --fail-on-violation
 ```
 
+`route` exits with status **3** (and prints `INCOMPLETE: … open: <nets>`) when any connection
+is left unrouted; the partial board is still written. `--allow-incomplete` restores exit 0.
+`--seeds 4` (seeds SEED..SEED+3) or `--seeds 1,2,7` routes once per seed in parallel and keeps
+the best result (complete, fewer open connections, fewer DRC issues, lower wire+via cost,
+lowest seed); `--threads` is the total budget and the result does not depend on it.
+
 Re-route from scratch, or only some nets (existing copper is otherwise kept as-is):
 
 ```bash

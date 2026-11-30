@@ -162,6 +162,8 @@ pub fn run(c: &IpcCommand) -> Result<ExitCode> {
                 report: None,
                 svg: None,
                 fail_on_incomplete: false,
+                allow_incomplete: true,
+                seeds: super::route::SeedsSpec::Count(1),
                 rules: rules.clone(),
                 strict_rules: false,
                 allow_via_in_pad: *allow_via_in_pad,

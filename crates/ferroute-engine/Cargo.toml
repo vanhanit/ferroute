@@ -21,11 +21,11 @@ ferroute-router.workspace = true
 ferroute-place.workspace = true
 serde.workspace = true
 thiserror.workspace = true
+rayon.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true
-rayon.workspace = true
 
 [[bench]]
 name = "pipeline"

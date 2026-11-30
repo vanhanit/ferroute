@@ -16,6 +16,7 @@
 //! Also hosts the synthetic board generator ([`synth`]) and benchmark scoring
 //! ([`score`]) used by the CI regression gate.
 
+pub mod portfolio;
 pub mod score;
 pub mod synth;
 
