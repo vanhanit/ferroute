@@ -125,6 +125,11 @@ pub struct RouterConfig {
     /// Regions of pour layers to avoid (from a diagnosed pour split, see [`pour`]).
     #[serde(default)]
     pub pour_avoid: Vec<pour::PourAvoid>,
+    /// Re-stitch mode for refilled pours: for these nets only the *largest* fill component
+    /// counts as the plane; every other pad island (also one sitting in a small fill
+    /// fragment) gets a short link and via into it.
+    #[serde(default)]
+    pub stitch_nets: Vec<NetId>,
 }
 
 const fn default_pour_cost() -> f32 {
@@ -180,6 +185,7 @@ impl Default for RouterConfig {
             escape_rings: default_escape_rings(),
             pour_track_cost: default_pour_cost(),
             pour_avoid: Vec::new(),
+            stitch_nets: Vec::new(),
         }
     }
 }
@@ -298,6 +304,25 @@ pub fn pad_islands(board: &Board) -> Vec<Vec<Vec<PadId>>> {
 /// its net (a plane): such islands need no via to the pour.
 #[must_use]
 pub fn pad_islands_with_planes(board: &Board) -> (Vec<Vec<Vec<PadId>>>, Vec<Vec<bool>>) {
+    let d = island_detail(board, &[]);
+    (d.groups, d.on_plane)
+}
+
+/// Pad islands with plane contact and the fill structure behind it ([`island_detail`]).
+struct IslandDetail {
+    groups: Vec<Vec<Vec<PadId>>>,
+    on_plane: Vec<Vec<bool>>,
+    /// Union-find root of every island (parallel to `groups`).
+    group_root: Vec<Vec<u32>>,
+    /// Union-find root of every `fill_polys` entry.
+    fill_root: Vec<u32>,
+    /// Per net: root of the largest fill component (hub of a re-stitch), if any.
+    main_root: Vec<Option<u32>>,
+}
+
+/// Islands of `board`. For the nets in `stitch`, `on_plane` is true only for islands joined
+/// to the net's largest fill component (by fill area, then lowest root), not to any fill.
+fn island_detail(board: &Board, stitch: &[NetId]) -> IslandDetail {
     let items = copper_items(board);
     let boxes: Vec<Rect> = items.iter().map(|it| it.bbox.inflate(1)).collect();
     let grid = BucketGrid::new(&boxes, 2_000_000);
@@ -316,14 +341,33 @@ pub fn pad_islands_with_planes(board: &Board) -> (Vec<Vec<Vec<PadId>>>, Vec<Vec<
     for (a, b) in ferroute_drc::zones::fill_links(board, &items) {
         uf.union(a, b);
     }
+    let polys = ferroute_drc::zones::fill_polys(board);
+    let fill_root: Vec<u32> = (0..polys.len())
+        .map(|k| uf.find(u32::try_from(items.len() + k).unwrap_or(u32::MAX)))
+        .collect();
     let mut plane_roots: Vec<Vec<u32>> = vec![Vec::new(); board.nets.len()];
-    for (k, f) in ferroute_drc::zones::fill_polys(board).iter().enumerate() {
+    let mut main_root: Vec<Option<u32>> = vec![None; board.nets.len()];
+    for (f, &r) in polys.iter().zip(&fill_root) {
         if f.net != NetId::NONE {
-            let r = uf.find(u32::try_from(items.len() + k).unwrap_or(u32::MAX));
             plane_roots[f.net.idx()].push(r);
         }
     }
-    let mut out: Vec<Vec<Vec<PadId>>> = vec![Vec::new(); board.nets.len()];
+    for &net in stitch {
+        let mut area: std::collections::BTreeMap<u32, i128> = std::collections::BTreeMap::new();
+        for (f, &r) in polys.iter().zip(&fill_root).filter(|(f, _)| f.net == net) {
+            let (w, h) = (f.bbox.max.x - f.bbox.min.x, f.bbox.max.y - f.bbox.min.y);
+            *area.entry(r).or_insert(0) += i128::from(w) * i128::from(h);
+        }
+        // Largest area first; the BTreeMap order makes the lowest root win ties.
+        main_root[net.idx()] = area
+            .iter()
+            .fold(None, |best: Option<(u32, i128)>, (&r, &a)| match best {
+                Some((_, ba)) if ba >= a => best,
+                _ => Some((r, a)),
+            })
+            .map(|(r, _)| r);
+    }
+    let mut groups: Vec<Vec<Vec<PadId>>> = vec![Vec::new(); board.nets.len()];
     let mut root_of: Vec<Vec<u32>> = vec![Vec::new(); board.nets.len()];
     for (k, it) in items.iter().enumerate() {
         let ItemRef::Pad(p) = it.item else { continue };
@@ -333,19 +377,32 @@ pub fn pad_islands_with_planes(board: &Board) -> (Vec<Vec<Vec<PadId>>>, Vec<Vec<
         let r = uf.find(u32::try_from(k).unwrap_or(u32::MAX));
         let n = it.net.idx();
         match root_of[n].iter().position(|&x| x == r) {
-            Some(pos) => out[n][pos].push(p),
+            Some(pos) => groups[n][pos].push(p),
             None => {
                 root_of[n].push(r);
-                out[n].push(vec![p]);
+                groups[n].push(vec![p]);
             }
         }
     }
-    let touches = root_of
-        .iter()
-        .zip(&plane_roots)
-        .map(|(roots, pr)| roots.iter().map(|r| pr.contains(r)).collect())
-        .collect();
-    (out, touches)
+    let on_plane =
+        root_of
+            .iter()
+            .enumerate()
+            .map(|(n, roots)| {
+                let stitching = stitch.iter().any(|s| s.idx() == n);
+                roots
+                    .iter()
+                    .map(|r| {
+                        if stitching {
+                            main_root[n] == Some(*r)
+                        } else {
+                            plane_roots[n].contains(r)
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+    IslandDetail { groups, on_plane, group_root: root_of, fill_root, main_root }
 }
 
 /// Routes `board` (pads at their current placements; existing copper is kept fixed).
@@ -575,7 +632,8 @@ pub fn route_prepared(prep: &Prepared, cfg: &RouterConfig) -> Result<RouteOutcom
         via_turn: cfg.via_turn_cost,
         kink: cfg.kink_cost,
     };
-    let (islands, island_on_plane) = pad_islands_with_planes(board);
+    let detail = island_detail(board, &cfg.stitch_nets);
+    let (islands, island_on_plane) = (&detail.groups, &detail.on_plane);
     let fills = ferroute_drc::zones::fill_polys(board);
     let mut stubs: Vec<Stub> = Vec::new();
     let mut jobs: Vec<NetJob> = Vec::new();
@@ -682,10 +740,24 @@ pub fn route_prepared(prep: &Prepared, cfg: &RouterConfig) -> Result<RouteOutcom
                 .collect()
         };
         let all_centres = centres_of(&groups.iter().flatten().copied().collect::<Vec<_>>());
+        // Re-stitch nets: only the hub fill component is a plane (see `stitch_nets`).
+        let stitching = cfg.stitch_nets.contains(&net);
+        let hub_fills: Vec<ferroute_drc::zones::FillPoly<'_>> = if stitching {
+            fills
+                .iter()
+                .zip(&detail.fill_root)
+                .filter(|(f, r)| f.net == net && detail.main_root[net.idx()] == Some(**r))
+                .map(|(f, _)| *f)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let net_fills: &[ferroute_drc::zones::FillPoly<'_>] =
+            if stitching { &hub_fills } else { &fills };
         let plane_terms = if groups.is_empty() {
             Vec::new()
         } else {
-            plane::plane_terminals(grid, &legal[class], &cp.geom, net, &fills, &all_centres)
+            plane::plane_terminals(grid, &legal[class], &cp.geom, net, net_fills, &all_centres)
         };
         if plane_terms.is_empty() {
             // No pour to reach: the pads of the net connect among themselves.
@@ -708,13 +780,36 @@ pub fn route_prepared(prep: &Prepared, cfg: &RouterConfig) -> Result<RouteOutcom
         let mut unreachable: Vec<(usize, Vec<Terminal>)> = Vec::new();
         let mut reachable: Vec<(usize, Vec<Terminal>)> = Vec::new();
         for (gi, g) in groups.iter().enumerate().filter(|&(gi, _)| !on_plane[gi]) {
-            let pad_terms = group_terms(&mut stubs, g);
+            let mut pad_terms = group_terms(&mut stubs, g);
             if pad_terms.is_empty() {
                 failed.push(net);
                 continue;
             }
-            let terms =
-                plane::plane_terminals(grid, &legal[class], &cp.geom, net, &fills, &centres_of(g));
+            if stitching {
+                // The island may also leave from via sites inside its own (small) fill.
+                let own: Vec<ferroute_drc::zones::FillPoly<'_>> = fills
+                    .iter()
+                    .zip(&detail.fill_root)
+                    .filter(|(f, r)| f.net == net && **r == detail.group_root[net.idx()][gi])
+                    .map(|(f, _)| *f)
+                    .collect();
+                pad_terms.extend(plane::plane_terminals(
+                    grid,
+                    &legal[class],
+                    &cp.geom,
+                    net,
+                    &own,
+                    &centres_of(g),
+                ));
+            }
+            let terms = plane::plane_terminals(
+                grid,
+                &legal[class],
+                &cp.geom,
+                net,
+                net_fills,
+                &centres_of(g),
+            );
             let from: Vec<_> = pad_terms.iter().map(|t| t.node).collect();
             if plane::reaches(grid, &legal[class], net, &from, &terms) {
                 reachable.push((gi, pad_terms.clone()));
@@ -722,6 +817,16 @@ pub fn route_prepared(prep: &Prepared, cfg: &RouterConfig) -> Result<RouteOutcom
             } else {
                 unreachable.push((gi, pad_terms));
             }
+        }
+        if stitching {
+            tracing::info!(
+                net = net.0,
+                islands = groups.len(),
+                hub_terminals = plane_terms.len(),
+                reachable = reachable.len(),
+                unreachable = unreachable.len(),
+                "re-stitch jobs"
+            );
         }
         // Each unreachable island links to the nearest islands that have a dog-bone (their
         // terminals pooled as alternatives of one target island), or to the plane if none.
@@ -819,7 +924,11 @@ pub fn route_prepared(prep: &Prepared, cfg: &RouterConfig) -> Result<RouteOutcom
         if bad.is_empty() {
             break;
         }
-        tracing::error!(?bad, "DRC gate removed routed nets (router/oracle disagreement)");
+        tracing::error!(
+            ?bad,
+            first = ?rep.introduced().take(4).collect::<Vec<_>>(),
+            "DRC gate removed routed nets (router/oracle disagreement)"
+        );
         let mut removed = false;
         for e in &mut per_net {
             if bad.contains(&e.0) && (e.3 || !e.1.is_empty() || !e.2.is_empty()) {

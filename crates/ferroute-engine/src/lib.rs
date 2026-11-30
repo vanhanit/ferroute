@@ -89,6 +89,9 @@ pub struct PipelineResult {
     pub refill_disconnects: bool,
     /// Diagnosis of the pours the refill split (empty when none).
     pub pour_splits: Vec<ferroute_drc::refill::PourSplit>,
+    /// Internal: pour nets that still have more unconnected pads after the refill (and
+    /// re-stitching) than before it, sorted.
+    pub disconnected_nets: Vec<NetId>,
     /// The input board with the movability policy applied (edit invariants are checked
     /// against this board).
     pub policy_board: Board,
@@ -272,6 +275,8 @@ fn run_repaired(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, R
             "pour repair"
         );
         splits.extend(next.pour_splits.iter().cloned());
+        let (next_disconnects, next_completion) =
+            (next.refill_disconnects, next.metrics.completion);
         let key = |r: &PipelineResult| (!r.refill_disconnects, r.metrics.completion);
         if key(&next).partial_cmp(&key(&best)) == Some(std::cmp::Ordering::Greater) {
             best = next;
@@ -279,12 +284,21 @@ fn run_repaired(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, R
         if !best.refill_disconnects && best.metrics.completion >= target {
             break;
         }
+        // An attempt that still splits a pour and is clearly less complete than the best
+        // pass shows the avoid regions are costing more than they gain: stop early (each
+        // pass costs minutes on dense boards).
+        if next_disconnects && next_completion + 0.005 < best.metrics.completion {
+            tracing::info!(attempt, "pour repair stopped early");
+            break;
+        }
     }
     Ok(best)
 }
 
 /// INV-CONN-1: when refilling around the new copper would split a pour and disconnect
-/// pads of its net, keep the pours intact (obstacle mode) instead, and say so.
+/// pads of its net (even after re-stitching, see `restitch`), keep that pour intact
+/// (obstacle mode) instead, and say so. Only the pours that still disconnect lose the
+/// refill; when that is not enough (or covers every pour), all pours are kept.
 fn finish_refill(
     board: &Board,
     cfg: &PipelineConfig,
@@ -292,6 +306,22 @@ fn finish_refill(
 ) -> Result<PipelineResult, RouteError> {
     if !first.refill_disconnects {
         return Ok(first);
+    }
+    let mut poured: Vec<NetId> =
+        board.zones.iter().filter(|z| !z.is_unfilled()).map(|z| z.net).collect();
+    poured.sort_unstable();
+    poured.dedup();
+    let nets = &first.disconnected_nets;
+    if !nets.is_empty() && nets.len() < poured.len() {
+        let mut res = run_once_with(board, cfg, nets)?;
+        if !res.refill_disconnects {
+            let names: Vec<&str> = nets.iter().map(|n| board.nets[n.idx()].name.as_str()).collect();
+            res.rule_notes.push(format!(
+                "copper pours of {} kept as obstacles: refill would disconnect them (INV-CONN-1)",
+                names.join(", ")
+            ));
+            return Ok(res);
+        }
     }
     let mut res = run_once(board, &PipelineConfig { refill_zones: false, ..cfg.clone() })?;
     res.rule_notes.push(
@@ -309,7 +339,44 @@ fn missing_per_net(c: &ferroute_drc::Connectivity) -> std::collections::BTreeMap
     m
 }
 
+/// Re-stitch rounds after a refill that disconnects pour pads.
+const RESTITCH_ROUNDS: u32 = 2;
+
+/// Nets whose unconnected-pad count grew from `before` to `after`, sorted.
+fn grown_nets(
+    before: &std::collections::BTreeMap<NetId, usize>,
+    after: &std::collections::BTreeMap<NetId, usize>,
+) -> Vec<NetId> {
+    after
+        .iter()
+        .filter(|&(n, &c)| c > before.get(n).copied().unwrap_or(0))
+        .map(|(&n, _)| n)
+        .collect()
+}
+
+/// Merges `new` fills into `into`, a later fill of the same zone replacing the earlier one.
+fn merge_fills(
+    into: &mut Vec<(u32, Vec<ferroute_board::ZoneFill>)>,
+    new: &[(u32, Vec<ferroute_board::ZoneFill>)],
+) {
+    for (zi, f) in new {
+        match into.iter_mut().find(|(i, _)| i == zi) {
+            Some(e) => e.1.clone_from(f),
+            None => into.push((*zi, f.clone())),
+        }
+    }
+}
+
 fn run_once(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteError> {
+    run_once_with(board, cfg, &[])
+}
+
+/// One full pass. Pours of `obstacle_nets` are never refilled (kept as obstacles).
+fn run_once_with(
+    board: &Board,
+    cfg: &PipelineConfig,
+    obstacle_nets: &[NetId],
+) -> Result<PipelineResult, RouteError> {
     let t0 = Instant::now();
     let mut policy_board = board.clone();
     if let Some((policy, _)) = &cfg.nudge {
@@ -324,7 +391,7 @@ fn run_once(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, Route
         }
     }
     for z in &mut policy_board.zones {
-        z.yields = cfg.refill_zones && !z.is_unfilled();
+        z.yields = cfg.refill_zones && !z.is_unfilled() && !obstacle_nets.contains(&z.net);
     }
     // Per-net electrical rules → derived widths, before anything routes (INV-RULE-1).
     let rule_notes = ferroute_board::constraints::resolve(&mut policy_board);
@@ -392,6 +459,8 @@ fn run_once(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, Route
     board_after.apply(&edit);
     let mut refill_disconnects = false;
     let mut pour_splits: Vec<ferroute_drc::refill::PourSplit> = Vec::new();
+    let mut disconnected_nets: Vec<NetId> = Vec::new();
+    let (mut via_delta, mut wl_delta_nm) = (0i64, 0.0f64);
     if cfg.refill_zones {
         let only_conn = DrcConfig {
             copper: false,
@@ -403,7 +472,12 @@ fn run_once(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, Route
             ..DrcConfig::default()
         };
         let before = missing_per_net(&ferroute_drc::check(&board_after, &only_conn).connectivity);
-        let refill = ferroute_drc::refill::refill_zones(&board_after);
+        let refill_of = |b: &Board| {
+            let mut r = ferroute_drc::refill::refill_zones(b);
+            r.fills.retain(|(zi, _)| !obstacle_nets.contains(&b.zones[*zi as usize].net));
+            r
+        };
+        let refill = refill_of(&board_after);
         rule_notes.extend(refill.notes.iter().cloned());
         let unfilled = board_after.clone();
         edit.zone_fills.clone_from(&refill.fills);
@@ -412,16 +486,132 @@ fn run_once(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, Route
         for z in &mut board_after.zones {
             z.yields = false;
         }
-        let after = missing_per_net(&ferroute_drc::check(&board_after, &only_conn).connectivity);
-        refill_disconnects = after.iter().any(|(n, &c)| c > before.get(n).copied().unwrap_or(0));
-        if refill_disconnects {
-            pour_splits = ferroute_drc::refill::pour_splits(&unfilled, &refill)
+        let mut after =
+            missing_per_net(&ferroute_drc::check(&board_after, &only_conn).connectivity);
+        disconnected_nets = grown_nets(&before, &after);
+        let first_splits = if disconnected_nets.is_empty() {
+            Vec::new()
+        } else {
+            ferroute_drc::refill::pour_splits(&unfilled, &refill)
                 .into_iter()
-                .filter(|s| {
-                    after.get(&s.net).copied().unwrap_or(0)
-                        > before.get(&s.net).copied().unwrap_or(0)
+                .filter(|s| disconnected_nets.contains(&s.net))
+                .collect()
+        };
+        // Re-stitch: pads the refill cut off from their pour get a short link and via into
+        // the net's main fill. Introduced copper that walls a pour (the diagnosed cutters)
+        // is ripped up and re-routed together with the stitch jobs, which go first; the pours
+        // are then refilled around the new copper. A round is kept only when the board has
+        // no more unconnected pads than before it.
+        let pair_nets: Vec<NetId> =
+            policy_board.diff_pairs.iter().flat_map(|p| [p.p, p.n]).collect();
+        for round in 0..RESTITCH_ROUNDS {
+            if disconnected_nets.is_empty() {
+                break;
+            }
+            let splits: Vec<_> = if round == 0 {
+                first_splits.clone()
+            } else {
+                // Cutters of the current state, diagnosed against the original fills.
+                let mut d = board_after.clone();
+                for (z, o) in d.zones.iter_mut().zip(&policy_board.zones) {
+                    z.fills.clone_from(&o.fills);
+                }
+                let r = refill_of(&d);
+                ferroute_drc::refill::pour_splits(&d, &r)
+                    .into_iter()
+                    .filter(|s| disconnected_nets.contains(&s.net))
+                    .collect()
+            };
+            let mut rip: Vec<NetId> = splits
+                .iter()
+                .flat_map(ferroute_drc::refill::PourSplit::movable)
+                .map(|c| c.net)
+                .filter(|n| {
+                    *n != NetId::NONE && !disconnected_nets.contains(n) && !pair_nets.contains(n)
                 })
                 .collect();
+            rip.sort_unstable();
+            rip.dedup();
+            let base_missing: usize = after.values().sum();
+            let snapshot = (board_after.clone(), edit.clone());
+            let (mut ripped_vias, mut ripped_nm) = (0usize, 0.0f64);
+            if !rip.is_empty() {
+                let gone = |n: NetId, o: ferroute_board::Origin| {
+                    o == ferroute_board::Origin::Routed && rip.contains(&n)
+                };
+                ripped_vias = board_after.vias.iter().filter(|v| gone(v.net, v.origin)).count();
+                ripped_nm = board_after
+                    .tracks
+                    .iter()
+                    .filter(|t| gone(t.net, t.origin))
+                    .map(|t| t.start.dist(t.end))
+                    .sum();
+                board_after.tracks.retain(|t| !gone(t.net, t.origin));
+                board_after.arcs.retain(|t| !gone(t.net, t.origin));
+                board_after.vias.retain(|v| !gone(v.net, v.origin));
+                edit.new_tracks.retain(|t| !rip.contains(&t.net));
+                edit.new_arcs.retain(|t| !rip.contains(&t.net));
+                edit.new_vias.retain(|v| !rip.contains(&v.net));
+            }
+            // The copper of this run is obstacle copper for the stitch pass (the router only
+            // treats `Existing` copper as fixed).
+            let mut b = board_after.clone();
+            b.tracks.iter_mut().for_each(|t| t.origin = ferroute_board::Origin::Existing);
+            b.arcs.iter_mut().for_each(|t| t.origin = ferroute_board::Origin::Existing);
+            b.vias.iter_mut().for_each(|v| v.origin = ferroute_board::Origin::Existing);
+            for z in &mut b.zones {
+                z.yields = !z.is_unfilled() && !obstacle_nets.contains(&z.net);
+            }
+            let mut nets = disconnected_nets.clone();
+            nets.extend(rip.iter().copied());
+            let rc = RouterConfig {
+                seed: cfg.seed.wrapping_add(0x5717 + u64::from(round)),
+                nets: Some(nets),
+                first: disconnected_nets.clone(),
+                stitch_nets: disconnected_nets.clone(),
+                ..router.clone()
+            };
+            let out = ferroute_router::route(&b, &rc)?;
+            edit.new_tracks.extend(out.edit.new_tracks.iter().cloned());
+            edit.new_arcs.extend(out.edit.new_arcs.iter().cloned());
+            edit.new_vias.extend(out.edit.new_vias.iter().cloned());
+            board_after.apply(&BoardEdit {
+                new_tracks: out.edit.new_tracks.clone(),
+                new_arcs: out.edit.new_arcs.clone(),
+                new_vias: out.edit.new_vias.clone(),
+                ..BoardEdit::default()
+            });
+            let again = refill_of(&board_after);
+            merge_fills(&mut edit.zone_fills, &again.fills);
+            board_after.apply(&BoardEdit { zone_fills: again.fills, ..BoardEdit::default() });
+            let next = missing_per_net(&ferroute_drc::check(&board_after, &only_conn).connectivity);
+            let missing: usize = next.values().sum();
+            tracing::info!(
+                round,
+                ripped_nets = rip.len(),
+                tracks = out.edit.new_tracks.len(),
+                vias = out.edit.new_vias.len(),
+                failed = out.failed.len(),
+                attempted = out.stats.nets_attempted,
+                gate_rips = out.stats.drc_gate_rips,
+                missing_before = base_missing,
+                missing_after = missing,
+                "pour re-stitch"
+            );
+            if missing > base_missing {
+                (board_after, edit) = snapshot;
+                break;
+            }
+            via_delta += i64::try_from(out.stats.vias).unwrap_or(0)
+                - i64::try_from(ripped_vias).unwrap_or(0);
+            wl_delta_nm += out.stats.wirelength_nm - ripped_nm;
+            after = next;
+            disconnected_nets = grown_nets(&before, &after);
+        }
+        refill_disconnects = !disconnected_nets.is_empty();
+        if refill_disconnects {
+            pour_splits =
+                first_splits.into_iter().filter(|s| disconnected_nets.contains(&s.net)).collect();
             for s in &pour_splits {
                 tracing::info!(
                     net = s.net.0,
@@ -447,8 +637,9 @@ fn run_once(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, Route
         completion: drc.connectivity.completion(),
         connections_total: drc.connectivity.connections_total,
         connections_missing: drc.connectivity.connections_missing,
-        wirelength_mm: best.out.stats.wirelength_nm / 1e6,
-        vias: best.out.stats.vias,
+        wirelength_mm: (best.out.stats.wirelength_nm + wl_delta_nm).max(0.0) / 1e6,
+        vias: usize::try_from(i64::try_from(best.out.stats.vias).unwrap_or(0) + via_delta)
+            .unwrap_or(0),
         moved_footprints: edit.moves.len(),
         displacement_mm: edit
             .moves
@@ -463,6 +654,7 @@ fn run_once(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, Route
     Ok(PipelineResult {
         refill_disconnects,
         pour_splits,
+        disconnected_nets,
         policy_board,
         edit,
         board_after,
