@@ -34,6 +34,9 @@ pub(crate) fn tiny_board() -> Board {
         )),
         has_courtyard: true,
         pads: vec![PadId(0), PadId(1)],
+        zone_connect: None,
+        thermal_gap: None,
+        thermal_bridge_width: None,
     });
     for (i, x) in [-800_000, 800_000].into_iter().enumerate() {
         b.pads.push(Pad {
@@ -45,6 +48,9 @@ pub(crate) fn tiny_board() -> Board {
             shape: PadShape::RoundRect { w: 800_000, h: 950_000, radius: 200_000 },
             layers: LayerSet::single(LayerId(0)),
             drill: None,
+            zone_connect: None,
+            thermal_gap: None,
+            thermal_bridge_width: None,
         });
     }
     b

@@ -220,6 +220,15 @@ pub struct Footprint {
     #[serde(default = "default_true")]
     pub has_courtyard: bool,
     pub pads: Vec<PadId>,
+    /// Footprint-level zone connection override (`(zone_connect N)`); pads inherit it.
+    #[serde(default)]
+    pub zone_connect: Option<PadConnection>,
+    /// Footprint-level thermal gap override (`(thermal_gap ..)`, nm).
+    #[serde(default)]
+    pub thermal_gap: Option<Coord>,
+    /// Footprint-level thermal spoke width override (`(thermal_width ..)`, nm).
+    #[serde(default)]
+    pub thermal_bridge_width: Option<Coord>,
 }
 
 const fn default_true() -> bool {
@@ -348,6 +357,15 @@ pub struct Pad {
     /// Copper layers this pad exists on.
     pub layers: LayerSet,
     pub drill: Option<Drill>,
+    /// Pad-level zone connection override (`(zone_connect N)`).
+    #[serde(default)]
+    pub zone_connect: Option<PadConnection>,
+    /// Pad-level thermal gap override (`(thermal_gap ..)`, nm).
+    #[serde(default)]
+    pub thermal_gap: Option<Coord>,
+    /// Pad-level thermal spoke width override (`(thermal_bridge_width ..)`, nm).
+    #[serde(default)]
+    pub thermal_bridge_width: Option<Coord>,
 }
 
 impl Pad {
@@ -606,6 +624,29 @@ impl PadConnection {
             Self::None => false,
         }
     }
+
+    /// Maps KiCad's `(zone_connect N)` code: 0 none, 1 thermal, 2 solid, 3 thermal for
+    /// through-hole pads only. Other codes (and "inherit") yield `None`.
+    #[must_use]
+    pub const fn from_zone_connect(code: i64) -> Option<Self> {
+        match code {
+            0 => Some(Self::None),
+            1 => Some(Self::ThermalRelief),
+            2 => Some(Self::Solid),
+            3 => Some(Self::ThruHoleOnly),
+            _ => None,
+        }
+    }
+}
+
+/// Thermal-relief parameters resolved for one pad in one zone.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct ThermalSpec {
+    pub connection: PadConnection,
+    /// Void width between pad and fill (nm).
+    pub gap: Coord,
+    /// Spoke width (nm).
+    pub bridge_width: Coord,
 }
 
 /// The copper KiCad stored for one zone on one layer (possibly non-convex polygons;
@@ -655,9 +696,50 @@ pub struct Zone {
     /// every net).
     #[serde(default)]
     pub fixed: bool,
+    /// Thermal-relief gap (`(fill (thermal_gap ..))`, nm); KiCad default 0.5 mm.
+    #[serde(default = "Zone::default_thermal_gap")]
+    pub thermal_gap: Coord,
+    /// Thermal spoke width (`(fill (thermal_bridge_width ..))`, nm); KiCad default 0.5 mm.
+    #[serde(default = "Zone::default_thermal_bridge_width")]
+    pub thermal_bridge_width: Coord,
 }
 
 impl Zone {
+    /// KiCad's default thermal gap (nm).
+    pub const DEFAULT_THERMAL_GAP: Coord = 500_000;
+    /// KiCad's default thermal spoke width (nm).
+    pub const DEFAULT_THERMAL_BRIDGE_WIDTH: Coord = 500_000;
+
+    const fn default_thermal_gap() -> Coord {
+        Self::DEFAULT_THERMAL_GAP
+    }
+
+    const fn default_thermal_bridge_width() -> Coord {
+        Self::DEFAULT_THERMAL_BRIDGE_WIDTH
+    }
+
+    /// Connection, gap and spoke width of `pad` in this zone. KiCad's resolution order:
+    /// pad override, then footprint override, then the zone.
+    #[must_use]
+    pub fn thermal_for(&self, board: &Board, pad: PadId) -> ThermalSpec {
+        let p = board.pad(pad);
+        let fp = &board.footprints[p.footprint.idx()];
+        ThermalSpec {
+            connection: p.zone_connect.or(fp.zone_connect).unwrap_or(self.pad_connection),
+            gap: p.thermal_gap.or(fp.thermal_gap).unwrap_or(self.thermal_gap),
+            bridge_width: p
+                .thermal_bridge_width
+                .or(fp.thermal_bridge_width)
+                .unwrap_or(self.thermal_bridge_width),
+        }
+    }
+
+    /// `true` when `pad` (of the zone's net) joins this zone's fill.
+    #[must_use]
+    pub fn joins_pad(&self, board: &Board, pad: PadId) -> bool {
+        self.thermal_for(board, pad).connection.joins(board.pad(pad).drill.is_some())
+    }
+
     /// `true` when the zone carries no stored copper (never filled).
     #[must_use]
     pub fn is_unfilled(&self) -> bool {

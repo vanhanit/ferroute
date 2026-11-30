@@ -43,6 +43,9 @@ fn test_board() -> Board {
         )),
         has_courtyard: true,
         pads: vec![PadId(0), PadId(1), PadId(2)],
+        zone_connect: None,
+        thermal_gap: None,
+        thermal_bridge_width: None,
     });
     let smd = |x: i64, net: NetId| Pad {
         footprint: FootprintId(0),
@@ -53,6 +56,9 @@ fn test_board() -> Board {
         shape: PadShape::RoundRect { w: 800_000, h: 950_000, radius: 200_000 },
         layers: LayerSet::single(LayerId(0)),
         drill: None,
+        zone_connect: None,
+        thermal_gap: None,
+        thermal_bridge_width: None,
     };
     b.pads.push(Pad { number: "1".into(), ..smd(-800_000, NetId(1)) });
     b.pads.push(Pad { number: "2".into(), ..smd(800_000, NetId::NONE) });
@@ -65,6 +71,9 @@ fn test_board() -> Board {
         shape: PadShape::Circle { diameter: 1_600_000 },
         layers: LayerSet::all(2),
         drill: Some(Drill::round(800_000, true)),
+        zone_connect: None,
+        thermal_gap: None,
+        thermal_bridge_width: None,
     });
     b.tracks.push(Track {
         start: Point::new(5_000_000, 5_000_000),
@@ -355,6 +364,8 @@ fn zone_with(fills: Vec<ZoneFill>) -> Zone {
         min_thickness: 250_000,
         priority: 0,
         pad_connection: PadConnection::Solid,
+        thermal_gap: Zone::DEFAULT_THERMAL_GAP,
+        thermal_bridge_width: Zone::DEFAULT_THERMAL_BRIDGE_WIDTH,
         islands: IslandRemoval::Always,
         yields: false,
         fixed: false,

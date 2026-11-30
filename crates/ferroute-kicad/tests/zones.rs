@@ -82,3 +82,27 @@ fn zones_do_not_change_untouched_output() {
     let again = read_board(&text, &ReadOptions::default()).unwrap();
     assert_eq!(again.doc.to_kicad_string(), text);
 }
+
+#[test]
+fn zone_connect_and_thermal_overrides_are_parsed() {
+    let fp = r#"(footprint "X:Y" (layer "F.Cu") (at 5 5) (zone_connect 3) (thermal_width 0.4) (thermal_gap 0.3)
+        (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net 1 "N1") (zone_connect 2) (thermal_bridge_width 0.25) (thermal_gap 0.2))
+        (pad "2" smd rect (at 2 0) (size 1 1) (layers "F.Cu") (net 1 "N1")))"#;
+    let zone = r#"(zone (net 1) (net_name "N1") (layer "F.Cu") (connect_pads (clearance 0.2)) (min_thickness 0.2)
+        (fill yes (thermal_gap 0.6) (thermal_bridge_width 0.7)) (polygon (pts (xy 1 1) (xy 9 1) (xy 9 9))))"#;
+    let b = read(&format!("{fp} {zone}")).board;
+    let (p1, p2) = (&b.pads[0], &b.pads[1]);
+    assert_eq!(p1.zone_connect, Some(P::Solid));
+    assert_eq!((p1.thermal_gap, p1.thermal_bridge_width), (Some(mm(0.2)), Some(mm(0.25))));
+    assert_eq!(p2.zone_connect, None);
+    let f = &b.footprints[0];
+    assert_eq!(f.zone_connect, Some(P::ThruHoleOnly));
+    assert_eq!((f.thermal_gap, f.thermal_bridge_width), (Some(mm(0.3)), Some(mm(0.4))));
+    let z = &b.zones[0];
+    assert_eq!((z.thermal_gap, z.thermal_bridge_width), (mm(0.6), mm(0.7)));
+    // Resolution: pad > footprint > zone.
+    let t1 = z.thermal_for(&b, ferroute_board::PadId(0));
+    let t2 = z.thermal_for(&b, ferroute_board::PadId(1));
+    assert_eq!((t1.connection, t1.gap, t1.bridge_width), (P::Solid, mm(0.2), mm(0.25)));
+    assert_eq!((t2.connection, t2.gap, t2.bridge_width), (P::ThruHoleOnly, mm(0.3), mm(0.4)));
+}

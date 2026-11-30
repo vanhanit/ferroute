@@ -30,6 +30,8 @@ fn board(connect: PadConnection) -> (Board, NetId, NetId, NetId) {
         min_thickness: 250_000,
         priority: 0,
         pad_connection: connect,
+        thermal_gap: Zone::DEFAULT_THERMAL_GAP,
+        thermal_bridge_width: Zone::DEFAULT_THERMAL_BRIDGE_WIDTH,
         islands: Default::default(),
         yields: false,
         fixed: false,

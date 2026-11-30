@@ -609,6 +609,8 @@ mod tests {
             min_thickness: 0,
             priority: 0,
             pad_connection: PadConnection::default(),
+            thermal_gap: Zone::DEFAULT_THERMAL_GAP,
+            thermal_bridge_width: Zone::DEFAULT_THERMAL_BRIDGE_WIDTH,
             islands: Default::default(),
             yields: false,
             fixed: false,

@@ -50,6 +50,8 @@ fn board(l: bool, r: bool) -> (Board, NetId) {
         min_thickness: 250_000,
         priority: 0,
         pad_connection: PadConnection::ThermalRelief,
+        thermal_gap: Zone::DEFAULT_THERMAL_GAP,
+        thermal_bridge_width: Zone::DEFAULT_THERMAL_BRIDGE_WIDTH,
         islands: IslandRemoval::Always,
         yields: false,
         fixed: false,
@@ -90,6 +92,45 @@ fn a_solid_connection_has_no_spokes_to_count() {
     let (mut board, _) = board(true, false);
     board.zones[0].pad_connection = PadConnection::Solid;
     assert_eq!(starved(&board), 0);
+}
+
+#[test]
+fn pad_and_footprint_overrides_beat_the_zone_connection() {
+    // Zone says thermal relief and the pad is starved (one spoke) ...
+    let (mut board, _) = board(true, false);
+    assert_eq!(starved(&board), 1);
+    // ... a solid pad override resolves the connection to solid: not checked.
+    board.pads[0].zone_connect = Some(PadConnection::Solid);
+    assert_eq!(starved(&board), 0);
+    board.pads[0].zone_connect = Some(PadConnection::None);
+    assert_eq!(starved(&board), 0);
+    // Footprint-level override applies to pads without their own; the pad wins over it.
+    board.pads[0].zone_connect = None;
+    board.footprints[0].zone_connect = Some(PadConnection::Solid);
+    assert_eq!(starved(&board), 0);
+    board.pads[0].zone_connect = Some(PadConnection::ThermalRelief);
+    assert_eq!(starved(&board), 1);
+    // A zone that is solid is overridden back to thermal by the pad.
+    board.footprints[0].zone_connect = None;
+    board.zones[0].pad_connection = PadConnection::Solid;
+    assert_eq!(starved(&board), 1);
+}
+
+#[test]
+fn thermal_parameters_resolve_pad_then_footprint_then_zone() {
+    let (mut board, _) = board(true, false);
+    let z = board.zones[0].clone();
+    let id = ferroute_board::PadId(0);
+    let t = z.thermal_for(&board, id);
+    assert_eq!(
+        (t.gap, t.bridge_width),
+        (Zone::DEFAULT_THERMAL_GAP, Zone::DEFAULT_THERMAL_BRIDGE_WIDTH)
+    );
+    board.footprints[0].thermal_gap = Some(300_000);
+    board.footprints[0].thermal_bridge_width = Some(400_000);
+    board.pads[0].thermal_gap = Some(250_000);
+    let t = z.thermal_for(&board, id);
+    assert_eq!((t.gap, t.bridge_width), (250_000, 400_000));
 }
 
 #[test]

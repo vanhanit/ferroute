@@ -9,7 +9,7 @@
 //! of the pad's net that leave the pad into the fill count as manual spokes, and a pad with
 //! no spoke at all is *not* reported (the connectivity check owns that case).
 //!
-//! The board model carries neither the thermal gap nor per-pad overrides, so the crossing
+//! The resolved connection (pad > footprint > zone) selects the pads checked; the crossing
 //! test is replaced by an equivalent that needs no gap: the fill is intersected with thin
 //! rings around the pad (offsets [`RINGS`]); inside the relief void every spoke contributes
 //! exactly one ring component. Rings that lie mostly in copper (gap narrower than the ring)
@@ -69,7 +69,8 @@ impl SpokeCount {
 #[must_use]
 pub fn is_thermal(board: &Board, zone: &Zone, item: &CopperItem) -> bool {
     let ItemRef::Pad(p) = item.item else { return false };
-    match zone.pad_connection {
+    // Resolved like KiCad: pad override, footprint override, zone.
+    match zone.thermal_for(board, p).connection {
         PadConnection::ThermalRelief => true,
         PadConnection::ThruHoleOnly => board.pad(p).drill.is_some(),
         PadConnection::Solid | PadConnection::None => false,
@@ -113,7 +114,7 @@ impl<'a> Lookup<'a> {
                 && it.net == zone.net
                 && it.layers.contains(layer)
                 && match it.item {
-                    ItemRef::Pad(p) => zone.pad_connection.joins(self.board.pad(p).drill.is_some()),
+                    ItemRef::Pad(p) => zone.joins_pad(self.board, p),
                     _ => true,
                 }
                 && touches(r, &it.hull)

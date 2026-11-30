@@ -76,6 +76,9 @@ fn rich_board() -> Board {
         shape: PadShape::Circle { diameter: mm(2.2) },
         layers: ferroute_board::LayerSet::EMPTY,
         drill: Some(Drill::round(mm(2.2), false)),
+        zone_connect: None,
+        thermal_gap: None,
+        thermal_bridge_width: None,
     });
     b.footprints[j1.idx()].pads.push(pid);
     b.keepouts.push(ferroute_board::Keepout {
@@ -273,6 +276,8 @@ fn copper_zones_with_fills_round_trip() {
         min_thickness: 250_000,
         priority: 0,
         pad_connection: PadConnection::ThermalRelief,
+        thermal_gap: Zone::DEFAULT_THERMAL_GAP,
+        thermal_bridge_width: Zone::DEFAULT_THERMAL_BRIDGE_WIDTH,
         islands: IslandRemoval::Always,
         yields: false,
         fixed: false,

@@ -403,6 +403,8 @@ pub fn bga_planes() -> Board {
             min_thickness: 150_000,
             priority: 0,
             pad_connection: PadConnection::ThermalRelief,
+            thermal_gap: Zone::DEFAULT_THERMAL_GAP,
+            thermal_bridge_width: Zone::DEFAULT_THERMAL_BRIDGE_WIDTH,
             islands: IslandRemoval::Always,
             yields: false,
             fixed: false,

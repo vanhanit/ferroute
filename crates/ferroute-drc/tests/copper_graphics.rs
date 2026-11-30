@@ -24,6 +24,8 @@ fn logo(net: NetId) -> Zone {
         min_thickness: 0,
         priority: 0,
         pad_connection: PadConnection::None,
+        thermal_gap: Zone::DEFAULT_THERMAL_GAP,
+        thermal_bridge_width: Zone::DEFAULT_THERMAL_BRIDGE_WIDTH,
         islands: IslandRemoval::Never,
         yields: false,
         fixed: true,

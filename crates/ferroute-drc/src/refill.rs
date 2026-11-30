@@ -241,7 +241,7 @@ impl Ctx<'_> {
                 return false;
             }
             if let ItemRef::Pad(p) = it.item
-                && !self.zone.pad_connection.joins(self.board.pad(p).drill.is_some())
+                && !self.zone.joins_pad(self.board, p)
             {
                 return false;
             }
@@ -309,7 +309,7 @@ fn components(
                 continue;
             }
             if let ItemRef::Pad(p) = it.item
-                && !zone.pad_connection.joins(board.pad(p).drill.is_some())
+                && !zone.joins_pad(board, p)
             {
                 continue;
             }

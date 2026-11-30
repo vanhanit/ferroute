@@ -69,6 +69,17 @@ fn num_at(node: &SExpr, i: usize) -> Result<Coord, KicadError> {
         .and_then(mm)
 }
 
+/// `(zone_connect N)` override of a pad or footprint node.
+fn zone_connect_of(node: &SExpr) -> Option<PadConnection> {
+    let code: i64 = node.child("zone_connect")?.atom(1)?.parse().ok()?;
+    PadConnection::from_zone_connect(code)
+}
+
+/// Optional `(<key> <mm>)` child value in nanometres.
+fn opt_mm(node: &SExpr, key: &str) -> Result<Option<Coord>, KicadError> {
+    node.child(key).and_then(|c| c.atom(1)).map(mm).transpose()
+}
+
 impl Reader {
     fn net_new(&mut self, name: &str) -> NetId {
         let id = NetId(u32::try_from(self.nets.len()).unwrap_or(u32::MAX));
@@ -161,7 +172,22 @@ impl Reader {
             None => None,
         };
         let net = self.net_of(node);
-        Ok(Pad { footprint: fp, number, net, local_pos, local_rot, shape, layers, drill })
+        let zone_connect = zone_connect_of(node);
+        let thermal_gap = opt_mm(node, "thermal_gap")?;
+        let thermal_bridge_width = opt_mm(node, "thermal_bridge_width")?;
+        Ok(Pad {
+            footprint: fp,
+            number,
+            net,
+            local_pos,
+            local_rot,
+            shape,
+            layers,
+            drill,
+            zone_connect,
+            thermal_gap,
+            thermal_bridge_width,
+        })
     }
 
     fn read_zone(
@@ -268,6 +294,17 @@ impl Reader {
             },
             None => IslandRemoval::Always,
         };
+        let fill_node = node.child("fill");
+        let thermal_gap = match fill_node {
+            Some(f) => opt_mm(f, "thermal_gap")?.unwrap_or(Zone::DEFAULT_THERMAL_GAP),
+            None => Zone::DEFAULT_THERMAL_GAP,
+        };
+        let thermal_bridge_width = match fill_node {
+            Some(f) => {
+                opt_mm(f, "thermal_bridge_width")?.unwrap_or(Zone::DEFAULT_THERMAL_BRIDGE_WIDTH)
+            }
+            None => Zone::DEFAULT_THERMAL_BRIDGE_WIDTH,
+        };
         let zone = Zone {
             net,
             layers,
@@ -277,6 +314,8 @@ impl Reader {
             min_thickness,
             priority,
             pad_connection,
+            thermal_gap,
+            thermal_bridge_width,
             islands,
             yields: false,
             fixed: false,
@@ -323,6 +362,8 @@ impl Reader {
             min_thickness: 0,
             priority: 0,
             pad_connection: PadConnection::None,
+            thermal_gap: Zone::DEFAULT_THERMAL_GAP,
+            thermal_bridge_width: Zone::DEFAULT_THERMAL_BRIDGE_WIDTH,
             islands: IslandRemoval::Never,
             yields: false,
             fixed: true,
@@ -422,6 +463,9 @@ impl Reader {
             courtyard_local,
             has_courtyard,
             pads: pad_ids,
+            zone_connect: zone_connect_of(node),
+            thermal_gap: opt_mm(node, "thermal_gap")?,
+            thermal_bridge_width: opt_mm(node, "thermal_width")?,
         });
         Ok(())
     }

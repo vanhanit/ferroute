@@ -77,6 +77,8 @@ fn a_pour_net_is_exempt_from_loops() {
         min_thickness: 200_000,
         priority: 0,
         pad_connection: ferroute_board::PadConnection::default(),
+        thermal_gap: ferroute_board::Zone::DEFAULT_THERMAL_GAP,
+        thermal_bridge_width: ferroute_board::Zone::DEFAULT_THERMAL_BRIDGE_WIDTH,
         islands: ferroute_board::IslandRemoval::default(),
         yields: false,
         fixed: false,

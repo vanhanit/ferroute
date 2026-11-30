@@ -169,7 +169,7 @@ pub fn fill_links(board: &Board, items: &[CopperItem]) -> Vec<(u32, u32)> {
                 continue;
             }
             if let ItemRef::Pad(p) = it.item
-                && !zone.pad_connection.joins(board.pad(p).drill.is_some())
+                && !zone.joins_pad(board, p)
             {
                 continue;
             }
