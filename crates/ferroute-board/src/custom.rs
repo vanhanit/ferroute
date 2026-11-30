@@ -668,6 +668,12 @@ impl crate::DesignRules {
         self.bound_for_net(board, ConstraintKind::DiffPairGap, net, None, true).unwrap_or(0)
     }
 
+    /// Tightest `.kicad_dru` `skew` maximum that may apply to a pair involving `net`.
+    #[must_use]
+    pub fn diff_pair_skew_for_net(&self, board: &Board, net: NetId) -> Option<Coord> {
+        self.max_limit_for_net(board, ConstraintKind::Skew, net, None, true)
+    }
+
     /// `(min, max)` routed-length limits that apply to `net` (definite matches only).
     #[must_use]
     pub fn length_limits_for_net(

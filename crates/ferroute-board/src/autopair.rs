@@ -113,10 +113,22 @@ pub fn resolve_auto_pairs(board: &mut Board) -> Vec<String> {
             continue;
         }
         let (width, gap, _) = pair_defaults(board, c.p, c.n);
-        found.push(DiffPair { p: c.p, n: c.n, gap, width, max_uncoupled: None, skew_max: None });
+        let skew_max = tighter(
+            board.rules.diff_pair_skew_for_net(board, c.p),
+            board.rules.diff_pair_skew_for_net(board, c.n),
+        );
+        found.push(DiffPair { p: c.p, n: c.n, gap, width, max_uncoupled: None, skew_max });
     }
     board.auto_pairs = found;
     auto_pair_notes(board)
+}
+
+/// The smaller of two optional limits (`None` = unlimited).
+pub(crate) fn tighter(a: Option<Coord>, b: Option<Coord>) -> Option<Coord> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x.min(y)),
+        (x, y) => x.or(y),
+    }
 }
 
 /// The footprints that carry pads of `net` (sorted, deduplicated).
@@ -259,5 +271,26 @@ mod tests {
         let mut board = b.build();
         resolve_auto_pairs(&mut board);
         assert_eq!(board.auto_pairs.len(), 1);
+    }
+
+    #[test]
+    fn dru_skew_rule_sets_the_auto_pair_skew_limit() {
+        use crate::custom::{Cond, ConstraintKind, CustomRule, Limits, Severity};
+        let mut b = board(&["X+", "X-"]);
+        resolve_auto_pairs(&mut b);
+        assert_eq!(b.auto_pairs[0].skew_max, None);
+        b.rules.custom.push(CustomRule {
+            name: "skew".into(),
+            condition: Cond::True,
+            layer: None,
+            constraints: vec![(
+                ConstraintKind::Skew,
+                Limits { max: Some(300_000), ..Limits::default() },
+            )],
+            severity: Severity::Error,
+        });
+        resolve_auto_pairs(&mut b);
+        assert_eq!(b.auto_pairs[0].skew_max, Some(300_000));
+        assert_eq!(b.auto_pairs[0].skew(), 300_000);
     }
 }

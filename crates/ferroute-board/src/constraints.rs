@@ -940,6 +940,11 @@ pub fn resolve(board: &mut Board) -> Vec<String> {
             .diff_pair_gap_for_net(board, p)
             .max(board.rules.diff_pair_gap_for_net(board, n));
         board.diff_pairs[k].gap = board.diff_pairs[k].gap.max(g);
+        let skew = crate::autopair::tighter(
+            board.rules.diff_pair_skew_for_net(board, p),
+            board.rules.diff_pair_skew_for_net(board, n),
+        );
+        board.diff_pairs[k].skew_max = crate::autopair::tighter(board.diff_pairs[k].skew_max, skew);
     }
     for i in 1..board.nets.len() {
         let net = NetId(u32::try_from(i).unwrap_or(u32::MAX));
