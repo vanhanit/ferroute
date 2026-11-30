@@ -275,6 +275,7 @@ fn copper_zones_with_fills_round_trip() {
         pad_connection: PadConnection::ThermalRelief,
         islands: IslandRemoval::Always,
         yields: false,
+        fixed: false,
     });
     let back = reread(&b, 5);
     assert_eq!(back.zones.len(), 1);

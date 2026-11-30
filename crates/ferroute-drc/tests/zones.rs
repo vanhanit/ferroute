@@ -32,6 +32,7 @@ fn board(connect: PadConnection) -> (Board, NetId, NetId, NetId) {
         pad_connection: connect,
         islands: Default::default(),
         yields: false,
+        fixed: false,
     });
     (board, gnd, a, bn)
 }

@@ -32,6 +32,7 @@ fn pour(net: NetId, layer: u8) -> Zone {
         pad_connection: PadConnection::Solid,
         islands: IslandRemoval::Always,
         yields: false,
+        fixed: false,
     }
 }
 

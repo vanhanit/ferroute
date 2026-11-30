@@ -646,6 +646,12 @@ pub struct Zone {
     /// final DRC). Never read from or written to a file.
     #[serde(default)]
     pub yields: bool,
+    /// A copper graphic (`gr_*`/`fp_*` shape or text on a copper layer) modelled as a zone:
+    /// outline = fill = the graphic's copper (a superset). Never refilled, never yields,
+    /// never written back to a file. Net `NONE` means copper of no net (an obstacle for
+    /// every net).
+    #[serde(default)]
+    pub fixed: bool,
 }
 
 impl Zone {

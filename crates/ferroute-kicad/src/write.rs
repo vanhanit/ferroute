@@ -394,7 +394,7 @@ fn build(board: &Board, seed: u64) -> SExpr {
     for (i, k) in board.keepouts.iter().enumerate() {
         root.push(keepout_node(board, k, i, &mut ids));
     }
-    for z in &board.zones {
+    for z in board.zones.iter().filter(|z| !z.fixed) {
         root.push(copper_zone_node(board, z, &mut ids));
     }
     root.push(kv("embedded_fonts", "no"));

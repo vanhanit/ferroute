@@ -271,7 +271,7 @@ fn apply_zone_fills(root: &mut SExpr, board: &Board, edit: &BoardEdit) -> Result
         .filter(|(_, c)| c.head() == Some("zone") && c.child("keepout").is_none())
         .map(|(i, _)| i)
         .collect();
-    if nodes.len() != board.zones.len() {
+    if nodes.len() != board.zones.iter().filter(|z| !z.fixed).count() {
         return Err(KicadError::Format(
             "board does not match this document (copper zone count differs)".into(),
         ));

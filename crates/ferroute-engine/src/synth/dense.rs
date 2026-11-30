@@ -161,6 +161,7 @@ fn add_plane(board: &mut Board, net: NetId, layer: u8) {
         pad_connection: PadConnection::ThermalRelief,
         islands: IslandRemoval::Always,
         yields: false,
+        fixed: false,
     });
 }
 

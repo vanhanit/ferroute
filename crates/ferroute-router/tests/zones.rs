@@ -33,6 +33,7 @@ fn board(layers: &[u8]) -> Board {
         pad_connection: PadConnection::ThermalRelief,
         islands: Default::default(),
         yields: false,
+        fixed: false,
     });
     board
 }
@@ -101,6 +102,7 @@ fn plane_nets_reach_their_pour_with_dog_bone_vias() {
         pad_connection: PadConnection::ThermalRelief,
         islands: Default::default(),
         yields: false,
+        fixed: false,
     });
     let out = route(&board, &cfg()).expect("route");
     assert!(out.failed.is_empty(), "{:?} {:?}", out.failed, out.stats);

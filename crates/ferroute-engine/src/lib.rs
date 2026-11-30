@@ -391,7 +391,8 @@ fn run_once_with(
         }
     }
     for z in &mut policy_board.zones {
-        z.yields = cfg.refill_zones && !z.is_unfilled() && !obstacle_nets.contains(&z.net);
+        z.yields =
+            cfg.refill_zones && !z.is_unfilled() && !z.fixed && !obstacle_nets.contains(&z.net);
     }
     // Per-net electrical rules → derived widths, before anything routes (INV-RULE-1).
     let rule_notes = ferroute_board::constraints::resolve(&mut policy_board);
@@ -933,6 +934,7 @@ mod refill_tests {
             pad_connection: PadConnection::Solid,
             islands: IslandRemoval::Always,
             yields: false,
+            fixed: false,
         });
         board
     }

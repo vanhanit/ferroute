@@ -199,6 +199,7 @@ mod tests {
             pad_connection: PadConnection::ThermalRelief,
             islands: IslandRemoval::Always,
             yields,
+            fixed: false,
         }
     }
 

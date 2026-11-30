@@ -357,6 +357,7 @@ fn zone_with(fills: Vec<ZoneFill>) -> Zone {
         pad_connection: PadConnection::Solid,
         islands: IslandRemoval::Always,
         yields: false,
+        fixed: false,
     }
 }
 

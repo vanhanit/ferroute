@@ -381,6 +381,7 @@ mod tests {
             pad_connection: PadConnection::Solid,
             islands: IslandRemoval::default(),
             yields: false,
+            fixed: false,
         });
         let r = ripup(&b, &RipupScope::All);
         assert_eq!(r.board.zones, b.zones);
@@ -448,6 +449,7 @@ mod tests {
             pad_connection: PadConnection::Solid,
             islands: IslandRemoval::default(),
             yields: false,
+            fixed: false,
         });
         b
     }

@@ -52,6 +52,7 @@ fn board(l: bool, r: bool) -> (Board, NetId) {
         pad_connection: PadConnection::ThermalRelief,
         islands: IslandRemoval::Always,
         yields: false,
+        fixed: false,
     });
     (board, a)
 }

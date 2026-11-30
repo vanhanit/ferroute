@@ -29,6 +29,7 @@ pub mod dru;
 pub mod project;
 pub mod sexpr;
 
+mod copper;
 mod doc;
 mod error;
 mod layers;

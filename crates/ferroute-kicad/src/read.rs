@@ -2,6 +2,7 @@
 //! `.kicad_pcb` S-expression tree to [`Board`].
 
 use crate::KicadError;
+use crate::copper::{copper_polygons, is_copper_graphic};
 use crate::layers::Layers;
 use crate::outline::{EdgeBuilder, Gfx, parse_gfx, point_child, poly_points};
 use crate::pad::{build_shape, offset_shape, shape_offset};
@@ -49,6 +50,9 @@ struct Reader {
     warnings: Vec<String>,
     board: Board,
     edge: EdgeBuilder,
+    /// Copper graphics as fixed zones; appended after the file's pours so zone indices
+    /// of `(zone ...)` nodes stay positional.
+    fixed_zones: Vec<Zone>,
 }
 
 fn is_locked(node: &SExpr) -> bool {
@@ -275,6 +279,7 @@ impl Reader {
             pad_connection,
             islands,
             yields: false,
+            fixed: false,
         };
         if zone.is_unfilled() {
             let name = self.nets.get(net.idx()).map_or("", |n| n.name.as_str());
@@ -282,6 +287,46 @@ impl Reader {
                 .push(format!("zone {name:?} has no fill; refill in KiCad before routing"));
         }
         self.board.zones.push(zone);
+        Ok(())
+    }
+
+    /// A `gr_*` / `fp_*` shape or text on a copper layer becomes a fixed zone (copper of
+    /// the graphic's net, or of no net). Footprint graphics stay at the original placement.
+    fn read_copper_graphic(
+        &mut self,
+        node: &SExpr,
+        pl: Option<Placement>,
+        owner: &str,
+    ) -> Result<(), KicadError> {
+        let layers = self.layers.mask_of(node);
+        if layers.is_empty() {
+            return Ok(());
+        }
+        let polys = copper_polygons(node, pl)?;
+        if polys.is_empty() {
+            return Ok(());
+        }
+        if pl.is_some() {
+            self.warnings.push(format!(
+                "copper graphic inside {owner} is treated as static at the footprint's original placement"
+            ));
+        }
+        let net = self.net_of(node);
+        let outline = polys.iter().max_by_key(|p| p.area2().abs()).cloned().unwrap_or_default();
+        let fills = layers.iter().map(|layer| ZoneFill { layer, polys: polys.clone() }).collect();
+        self.fixed_zones.push(Zone {
+            net,
+            layers,
+            outline,
+            fills,
+            clearance: 0,
+            min_thickness: 0,
+            priority: 0,
+            pad_connection: PadConnection::None,
+            islands: IslandRemoval::Never,
+            yields: false,
+            fixed: true,
+        });
         Ok(())
     }
 
@@ -338,6 +383,9 @@ impl Reader {
                     if let Some(gfx) = parse_gfx(g)? {
                         self.edge.add(&gfx, Some(placement));
                     }
+                }
+                _ if is_copper_graphic(h) => {
+                    self.read_copper_graphic(g, Some(placement), &reference)?;
                 }
                 _ => {}
             }
@@ -628,6 +676,7 @@ pub(crate) fn parse_board(root: &SExpr) -> Result<Parsed, KicadError> {
         warnings: Vec::new(),
         board: Board::default(),
         edge: EdgeBuilder::default(),
+        fixed_zones: Vec::new(),
     };
     // Net table (KiCad <= 9). Items reference it by code.
     let mut table: BTreeMap<i64, String> = BTreeMap::new();
@@ -673,10 +722,12 @@ pub(crate) fn parse_board(root: &SExpr) -> Result<Parsed, KicadError> {
             }
             Some("zone") => r.read_zone(child, None, "")?,
             Some(h) if h.starts_with("gr_") => {
-                if child.child("layer").and_then(|l| l.atom(1)) == Some("Edge.Cuts")
-                    && let Some(g) = parse_gfx(child)?
-                {
-                    r.edge.add(&g, None);
+                if child.child("layer").and_then(|l| l.atom(1)) == Some("Edge.Cuts") {
+                    if let Some(g) = parse_gfx(child)? {
+                        r.edge.add(&g, None);
+                    }
+                } else if is_copper_graphic(h) {
+                    r.read_copper_graphic(child, None, "")?;
                 }
             }
             _ => {}
@@ -686,6 +737,7 @@ pub(crate) fn parse_board(root: &SExpr) -> Result<Parsed, KicadError> {
     let (outline, edge_warn) = std::mem::take(&mut r.edge).finish()?;
     r.warnings.extend(edge_warn);
     let mut board = r.board;
+    board.zones.append(&mut r.fixed_zones);
     board.copper_layers = layers.copper;
     board.nets = r.nets;
     board.outline = outline;

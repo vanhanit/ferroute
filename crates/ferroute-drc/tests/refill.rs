@@ -35,6 +35,7 @@ fn board() -> (Board, NetId, NetId) {
         pad_connection: PadConnection::Solid,
         islands: IslandRemoval::Always,
         yields: true,
+        fixed: false,
     });
     (board, gnd, a)
 }

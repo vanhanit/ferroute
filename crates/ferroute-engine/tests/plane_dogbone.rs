@@ -65,6 +65,7 @@ fn small_bga() -> Board {
         pad_connection: PadConnection::ThermalRelief,
         islands: IslandRemoval::Always,
         yields: false,
+        fixed: false,
     });
     board
 }

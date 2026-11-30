@@ -611,6 +611,7 @@ mod tests {
             pad_connection: PadConnection::default(),
             islands: Default::default(),
             yields: false,
+            fixed: false,
         });
         let a = copper_balance(&board, &DfmConfig::default());
         assert_eq!(a.layers[1].fraction_ppm, 500_000);

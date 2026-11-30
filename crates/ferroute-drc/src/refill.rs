@@ -53,7 +53,7 @@ pub fn refill_zones(board: &Board) -> Refill {
     let grid = BucketGrid::new(&boxes, 2_000_000);
     let lk = crate::thermal::Lookup::new(board, &items);
     for (zi, zone) in board.zones.iter().enumerate() {
-        if zone.is_unfilled() {
+        if zone.is_unfilled() || zone.fixed {
             continue;
         }
         let ctx = Ctx { board, zone, items: &items, boxes: &boxes, grid: &grid, lk: &lk };
