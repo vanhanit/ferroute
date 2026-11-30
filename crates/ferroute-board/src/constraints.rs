@@ -7,7 +7,7 @@
 //! derived width is never narrower than the formula requires (INV-RULE-1).
 
 use crate::electrical::CoupledModel;
-use crate::{Board, LayerId, NetClass, NetId};
+use crate::{Board, LayerId, LayerSet, NetClass, NetId};
 use ferroute_geom::Coord;
 use ferroute_geom::detmath::{exp, ln, pow};
 use ferroute_geom::units::format_mm;
@@ -42,6 +42,15 @@ pub struct NetConstraints {
     pub skew_max: Option<Coord>,
     /// Maximum number of vias on the net.
     pub max_vias: Option<u32>,
+    /// Copper layers the net's tracks may use (`layers` in the rules file); `None` = every
+    /// routable layer minus the plane layers the board policy forbids
+    /// ([`crate::policy::allowed_layers`]).
+    #[serde(default)]
+    pub layers: Option<LayerSet>,
+    /// Routing priority override (`priority` in the rules file; lower routes first), see
+    /// [`crate::policy::criticality`].
+    #[serde(default)]
+    pub priority: Option<u8>,
 }
 
 impl NetConstraints {
@@ -814,6 +823,25 @@ fn impedance_widths(board: &Board, z_ohm: f64) -> (Coord, Coord) {
     (micro, strip)
 }
 
+/// Minimum width (nm) the net's `max_current_a` demands (0 without a current rule); the
+/// current component of [`required_width`].
+#[must_use]
+pub fn current_width(board: &Board, net: NetId) -> Coord {
+    let Some(c) = board.nets.get(net.idx()).map(|n| &n.constraints) else { return 0 };
+    let s = &board.stackup;
+    let thin = s.copper_thickness.iter().copied().filter(|&t| t > 0).min().unwrap_or(35_000);
+    let external_only = board.layer_count() <= 2;
+    c.max_current_ma.map_or(0, |i| {
+        crate::electrical::width_for_current_model(
+            c.current_model,
+            i,
+            thin,
+            external_only,
+            DEFAULT_DELTA_T_C,
+        )
+    })
+}
+
 /// Width (nm) net `net` must have on every layer: the widest of its net-class width, the
 /// current-derived width (internal-layer formula when the board has inner layers — the
 /// conservative case), the Hammerstad–Jensen microstrip width (outer layers) and, on
@@ -823,18 +851,7 @@ pub fn required_width(board: &Board, net: NetId) -> Coord {
     let class_w = board.rules.class_of(board, net).track_width;
     let Some(n) = board.nets.get(net.idx()) else { return class_w };
     let c = &n.constraints;
-    let s = &board.stackup;
-    let thin = s.copper_thickness.iter().copied().filter(|&t| t > 0).min().unwrap_or(35_000);
-    let external_only = board.layer_count() <= 2;
-    let current_w = c.max_current_ma.map_or(0, |i| {
-        crate::electrical::width_for_current_model(
-            c.current_model,
-            i,
-            thin,
-            external_only,
-            DEFAULT_DELTA_T_C,
-        )
-    });
+    let current_w = current_width(board, net);
     let z_ohm = c.impedance_mohm.map(|z| f64::from(z) / 1000.0);
     let (micro_w, strip_w) = z_ohm.map_or((0, 0), |z| impedance_widths(board, z));
     class_w.max(current_w).max(micro_w).max(strip_w).max(board.rules.min_width_for_net(board, net))

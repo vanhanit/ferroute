@@ -18,5 +18,8 @@ mod validation;
 
 pub use coupled::{CoupledMicrostrip, CoupledModel, coupled_microstrip_kj, microstrip_mask_z0};
 pub use cpw::{cpw_width, cpw_z0};
-pub use current::{CurrentModel, width_for_current_2152, width_for_current_model};
+pub use current::{
+    CurrentModel, current_for_area_2152, current_for_area_2221, width_for_current_2152,
+    width_for_current_model,
+};
 pub use stripline::{offset_stripline_z0, stripline_z0_narrow};

@@ -488,6 +488,7 @@ dependencies = [
  "ferroute-geom",
  "serde",
  "thiserror",
+ "toml",
 ]
 
 [[package]]

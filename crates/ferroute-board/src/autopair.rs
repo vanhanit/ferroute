@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Automatic differential-pair discovery by net name.
+//!
+//! Conventions, tried in this order (a net claimed by an earlier one is not reused):
+//! `X+`/`X-`, `X_P`/`X_N`, `X_DP`/`X_DN`, `XP`/`XN`. A pair needs a non-empty common
+//! stem and both nets with at least two pads. Pairs already covered by an explicit
+//! `[[pair]]` ([`Board::diff_pairs`]) are left alone; discovered pairs go to
+//! [`Board::auto_pairs`] so nothing changes until a consumer opts in. `[routing]
+//! auto_pairs = false` switches discovery off.
+//!
+//! Width and gap, first match wins: the KiCad netclass `diff_pair_width` / `diff_pair_gap`
+//! of the two nets (the larger when they differ), then a `.kicad_dru` `diff_pair_gap`, then
+//! the default (net-class clearance, no width), which is reported as such. The gap is
+//! never below the clearance or a `.kicad_dru` `diff_pair_gap`.
+
+use crate::pairs::DiffPair;
+use crate::{Board, NetId};
+use ferroute_geom::Coord;
+use ferroute_geom::units::nm_to_mm;
+
+/// `(positive, negative)` suffix conventions, in precedence order.
+const CONVENTIONS: [(&str, &str); 4] = [("+", "-"), ("_P", "_N"), ("_DP", "_DN"), ("P", "N")];
+
+/// A name-based pair candidate.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct PairCandidate {
+    pub p: NetId,
+    pub n: NetId,
+}
+
+/// Every same-stem `(positive, negative)` net pair by name alone, in positive-net order.
+#[must_use]
+pub fn pair_candidates(board: &Board) -> Vec<PairCandidate> {
+    let mut claimed = vec![false; board.nets.len()];
+    let mut out = Vec::new();
+    for (sp, sn) in CONVENTIONS {
+        for i in 1..board.nets.len() {
+            if claimed[i] {
+                continue;
+            }
+            let Some(stem) = board.nets[i].name.strip_suffix(sp).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let Some(j) = board.net_by_name(&format!("{stem}{sn}")) else { continue };
+            if claimed[j.idx()] {
+                continue;
+            }
+            claimed[i] = true;
+            claimed[j.idx()] = true;
+            out.push(PairCandidate { p: NetId(u32::try_from(i).unwrap_or(u32::MAX)), n: j });
+        }
+    }
+    out.sort_unstable_by_key(|c| c.p);
+    out
+}
+
+/// Explicit pairs followed by auto-discovered ones.
+pub fn all_pairs(board: &Board) -> impl Iterator<Item = &DiffPair> {
+    board.diff_pairs.iter().chain(board.auto_pairs.iter())
+}
+
+/// Where a pair's width/gap came from.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Source {
+    Netclass,
+    Dru,
+    Default,
+}
+
+fn class_pair_rules(board: &Board, net: NetId) -> Option<&crate::policy::ClassPairRules> {
+    let name = board.rules.class_of(board, net).name.as_str();
+    let find = |n: &str| board.policy.class_pairs.iter().find(|c| c.class == n);
+    find(name).or_else(|| name.rsplit_once('/').and_then(|(base, _)| find(base)))
+}
+
+fn pair_defaults(board: &Board, p: NetId, n: NetId) -> (Option<Coord>, Coord, Source) {
+    let clearance =
+        board.rules.class_of(board, p).clearance.max(board.rules.class_of(board, n).clearance);
+    let (cp, cn) = (class_pair_rules(board, p), class_pair_rules(board, n));
+    let width = cp.and_then(|c| c.width).max(cn.and_then(|c| c.width));
+    let class_gap = cp.and_then(|c| c.gap).max(cn.and_then(|c| c.gap)).filter(|&g| g > 0);
+    let dru = board
+        .rules
+        .diff_pair_gap_for_net(board, p)
+        .max(board.rules.diff_pair_gap_for_net(board, n));
+    let (base, source) = match (class_gap, dru) {
+        (Some(g), _) => (g, Source::Netclass),
+        (None, d) if d > 0 => (d, Source::Dru),
+        _ => (clearance, Source::Default),
+    };
+    (width.filter(|&w| w > 0), base.max(dru).max(clearance), source)
+}
+
+/// Discovers pairs by name and stores them in `board.auto_pairs` (replacing earlier
+/// results; idempotent). Returns one note per pair. Empty when `auto_pairs` is off.
+pub fn resolve_auto_pairs(board: &mut Board) -> Vec<String> {
+    board.auto_pairs.clear();
+    if !board.policy.auto_pairs {
+        return Vec::new();
+    }
+    let counts = crate::policy::pad_counts(board);
+    let mut found = Vec::new();
+    for c in pair_candidates(board) {
+        if board.diff_pairs.iter().any(|d| d.contains(c.p) || d.contains(c.n)) {
+            continue;
+        }
+        if counts[c.p.idx()] < 2 || counts[c.n.idx()] < 2 {
+            continue;
+        }
+        let (width, gap, _) = pair_defaults(board, c.p, c.n);
+        found.push(DiffPair { p: c.p, n: c.n, gap, width, max_uncoupled: None, skew_max: None });
+    }
+    board.auto_pairs = found;
+    auto_pair_notes(board)
+}
+
+/// One note per auto-discovered pair (name, width, gap and their source).
+#[must_use]
+pub fn auto_pair_notes(board: &Board) -> Vec<String> {
+    board
+        .auto_pairs
+        .iter()
+        .map(|d| {
+            let (_, _, src) = pair_defaults(board, d.p, d.n);
+            let how = match src {
+                Source::Netclass => "netclass diff_pair_gap",
+                Source::Dru => ".kicad_dru diff_pair_gap",
+                Source::Default => "default gap = clearance (no netclass or .kicad_dru pair gap)",
+            };
+            let w =
+                d.width.map_or_else(|| "net widths".to_owned(), |w| format!("{} mm", nm_to_mm(w)));
+            format!("auto pair {}: width {w}, gap {} mm ({how})", d.name(board), nm_to_mm(d.gap))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::builder::{BoardBuilder, mm};
+    use crate::policy::ClassPairRules;
+    use ferroute_geom::Point;
+
+    /// Board with two-pad nets named `names` (a `1:` prefix gives a single-pad net).
+    fn board(names: &[&str]) -> Board {
+        let mut b = BoardBuilder::new(mm(60), mm(40), 2);
+        for (i, n) in names.iter().enumerate() {
+            let (name, second) = n.strip_prefix("1:").map_or((*n, true), |r| (r, false));
+            let net = b.net(name);
+            let y = mm(2) + mm(2) * i64::try_from(i).unwrap();
+            b.smd2("R", Point::new(mm(10), y), 0.0, net, if second { net } else { NetId::NONE });
+        }
+        b.build()
+    }
+
+    #[test]
+    fn all_four_conventions_are_found_in_order() {
+        let mut b =
+            board(&["ETH+", "ETH-", "USB_P", "USB_N", "LVDS_DP", "LVDS_DN", "RXP", "RXN", "SIG"]);
+        let notes = resolve_auto_pairs(&mut b);
+        let names: Vec<String> = b.auto_pairs.iter().map(|p| p.name(&b)).collect();
+        assert_eq!(names, ["ETH+/ETH-", "USB_P/USB_N", "LVDS_DP/LVDS_DN", "RXP/RXN"]);
+        assert_eq!(notes.len(), 4);
+        assert!(notes[0].contains("default gap = clearance"), "{}", notes[0]);
+    }
+
+    #[test]
+    fn single_pad_members_unmatched_stems_and_explicit_pairs_are_skipped() {
+        let mut b = board(&["A+", "1:A-", "B+", "C+", "C-"]);
+        // C+ / C- already paired explicitly; A- has a single pad; B- does not exist.
+        let (c1, c2) = (b.net_by_name("C+").unwrap(), b.net_by_name("C-").unwrap());
+        let explicit =
+            DiffPair { p: c1, n: c2, gap: 1, width: None, max_uncoupled: None, skew_max: None };
+        b.diff_pairs.push(explicit);
+        resolve_auto_pairs(&mut b);
+        assert!(b.auto_pairs.is_empty());
+    }
+
+    #[test]
+    fn disabled_by_policy_and_idempotent() {
+        let mut b = board(&["X+", "X-"]);
+        resolve_auto_pairs(&mut b);
+        resolve_auto_pairs(&mut b);
+        assert_eq!(b.auto_pairs.len(), 1);
+        b.policy.auto_pairs = false;
+        assert!(resolve_auto_pairs(&mut b).is_empty());
+        assert!(b.auto_pairs.is_empty());
+    }
+
+    #[test]
+    fn netclass_pair_rules_win_over_dru_and_default() {
+        let mut b = board(&["X+", "X-"]);
+        b.policy.class_pairs.push(ClassPairRules {
+            class: "Default".into(),
+            width: Some(110_000),
+            gap: Some(250_000),
+            via_gap: None,
+        });
+        let notes = resolve_auto_pairs(&mut b);
+        let d = &b.auto_pairs[0];
+        assert_eq!((d.width, d.gap), (Some(110_000), 250_000));
+        assert!(notes[0].contains("netclass diff_pair_gap"), "{}", notes[0]);
+        assert_eq!(all_pairs(&b).count(), 1);
+    }
+
+    #[test]
+    fn gap_is_never_below_clearance() {
+        let mut b = board(&["X+", "X-"]);
+        let clr = b.rules.classes[0].clearance;
+        b.policy.class_pairs.push(ClassPairRules {
+            class: "Default".into(),
+            width: None,
+            gap: Some(clr / 2),
+            via_gap: None,
+        });
+        resolve_auto_pairs(&mut b);
+        assert_eq!(b.auto_pairs[0].gap, clr);
+    }
+
+    #[test]
+    fn candidates_ignore_pad_counts() {
+        let b = board(&["1:Q+", "1:Q-"]);
+        assert_eq!(pair_candidates(&b).len(), 1);
+    }
+}

@@ -7,7 +7,7 @@
 //! [`NetConstraints`](crate::constraints::NetConstraints).
 
 use crate::constraints::{MatchBy, MatchGroup, NetConstraints};
-use crate::text::{PatternError, PatternSet};
+use crate::text::{PatternError, PatternSet, glob};
 use crate::{Board, NetId};
 use ferroute_geom::Coord;
 use ferroute_geom::units::mm_to_nm;
@@ -50,6 +50,17 @@ pub struct RoutingSpec {
     /// Also rip up copper of nets that own a copper pour (default `false`: kept).
     /// `--ripup-pour-nets` overrides it.
     pub ripup_pour_nets: Option<bool>,
+    /// Discover differential pairs by net name (`X+/X-`, `X_P/X_N`, `X_DP/X_DN`, `XP/XN`)
+    /// where no `[[pair]]` covers them (default `true`; see [`crate::autopair`]).
+    pub auto_pairs: Option<bool>,
+    /// Signals on another net's ground plane: `"forbid"` (default), `"cost"` or `"allow"`
+    /// (see [`crate::policy`]).
+    pub signals_on_gnd_plane: Option<crate::policy::PlanePolicy>,
+    /// Signals on another net's power plane: `"forbid"`, `"cost"` (default) or `"allow"`.
+    pub signals_on_power_plane: Option<crate::policy::PlanePolicy>,
+    /// Treat nets named `*CLK*`, `*MHz*`, `RMII_*`, `ETH_*` or USB `D±` as high-speed
+    /// (criticality tier 1; default `false`).
+    pub name_hints: Option<bool>,
 }
 
 /// `[routing] ripup`: the keyword `"all"` (or `"none"`) or a list of net globs.
@@ -80,6 +91,11 @@ pub struct NetRule {
     pub match_group: Option<String>,
     pub skew_max_mm: Option<f64>,
     pub max_vias: Option<u32>,
+    /// Copper layers the net's tracks may use: globs over layer names
+    /// (`["F.Cu", "B.Cu"]`, `["In*.Cu"]`). Authoritative over the plane policy.
+    pub layers: Option<Vec<String>>,
+    /// Routing priority override, lower routes first (see [`crate::policy::criticality`]).
+    pub priority: Option<u8>,
 }
 
 /// A length-matching group. Members are the nets/classes it selects plus every member of
@@ -253,6 +269,8 @@ pub enum RuleError {
         "pair rule {index}: name exactly two nets (`nets = [p, n]` or `p`/`n`) or set auto = true"
     )]
     PairNets { index: usize },
+    #[error("rule {index}: layers must list at least one layer")]
+    LayersEmpty { index: usize },
     #[error("stackup: {field} must be a finite positive number")]
     Stackup { field: &'static str },
     #[error("[routing] via_types: unknown via kind {0:?} (through, blind, buried, micro)")]
@@ -288,6 +306,9 @@ impl NetRule {
         positive(self.length_min_mm, index, "length_min_mm")?;
         positive(self.length_max_mm, index, "length_max_mm")?;
         positive(self.skew_max_mm, index, "skew_max_mm")?;
+        if self.layers.as_ref().is_some_and(Vec::is_empty) {
+            return Err(RuleError::LayersEmpty { index });
+        }
         if let (Some(lo), Some(hi)) = (self.length_min_mm, self.length_max_mm)
             && lo > hi
         {
@@ -330,6 +351,9 @@ impl NetRule {
         }
         if let Some(v) = self.max_vias {
             c.max_vias = Some(v);
+        }
+        if let Some(p) = self.priority {
+            c.priority = Some(p);
         }
     }
 }
@@ -607,11 +631,30 @@ impl RuleSet {
         let mut warnings = Vec::new();
         for (i, rule) in self.rules.iter().enumerate() {
             let mut hits = 0usize;
+            let layers = rule.layers.as_ref().and_then(|globs| {
+                let set = board
+                    .copper_layers
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, l)| globs.iter().any(|g| glob(g, &l.name)))
+                    .fold(crate::LayerSet::EMPTY, |s, (i, _)| {
+                        s.with(crate::LayerId(u8::try_from(i).unwrap_or(63)))
+                    });
+                if set.is_empty() {
+                    warnings.push(format!("rule {i}: layers matched no copper layer (ignored)"));
+                    None
+                } else {
+                    Some(set)
+                }
+            });
             for n in 1..board.nets.len() {
                 let class = board.rules.classes.get(usize::from(board.nets[n].class));
                 let class = class.map_or("Default", |c| c.name.as_str()).to_owned();
                 if rule.matches(&board.nets[n].name, &class) {
                     rule.overlay(&mut board.nets[n].constraints);
+                    if let Some(l) = layers {
+                        board.nets[n].constraints.layers = Some(l);
+                    }
                     hits += 1;
                 }
             }
@@ -627,6 +670,16 @@ impl RuleSet {
         }
         self.apply_matches(board, &mut warnings);
         self.apply_pairs(board, &mut warnings);
+        if let Some(r) = &self.routing {
+            let p = &mut board.policy;
+            p.auto_pairs = r.auto_pairs.unwrap_or(p.auto_pairs);
+            p.gnd_plane = r.signals_on_gnd_plane.unwrap_or(p.gnd_plane);
+            p.power_plane = r.signals_on_power_plane.unwrap_or(p.power_plane);
+            p.name_hints = r.name_hints.unwrap_or(p.name_hints);
+        }
+        // Notes (auto pairs, hints, policy warnings) come from `policy::rule_notes`, which
+        // callers print; they are not warnings of the rule file itself.
+        crate::autopair::resolve_auto_pairs(board);
         Ok(warnings)
     }
 }

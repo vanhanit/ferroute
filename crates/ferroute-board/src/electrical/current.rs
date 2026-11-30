@@ -47,6 +47,29 @@ pub fn area_mil2_ipc2152(current_a: f64, delta_t_c: f64) -> Option<f64> {
     Some(a * pow(current_a, e))
 }
 
+/// Inverse of [`area_mil2_ipc2152`]: the current (A) a conductor of `area_mil2` carries at a
+/// `delta_t_c` °C rise (`I = (A / a)^(1/e)`). `None` for non-positive/non-finite inputs.
+#[must_use]
+pub fn current_for_area_2152(area_mil2: f64, delta_t_c: f64) -> Option<f64> {
+    if !(area_mil2.is_finite() && area_mil2 > 0.0 && delta_t_c.is_finite() && delta_t_c > 0.0) {
+        return None;
+    }
+    let a = 117.555 * pow(delta_t_c, -0.913) + 1.15;
+    let e = 0.84 * pow(delta_t_c, -0.108) + 1.159;
+    Some(pow(area_mil2 / a, 1.0 / e))
+}
+
+/// Current (A) a conductor of `area_mil2` carries at a `delta_t_c` °C rise per the IPC-2221
+/// power law `I = k·ΔT^0.44·A^0.725` (`k` = 0.048 external, 0.024 internal).
+#[must_use]
+pub fn current_for_area_2221(area_mil2: f64, delta_t_c: f64, external: bool) -> Option<f64> {
+    if !(area_mil2.is_finite() && area_mil2 > 0.0 && delta_t_c.is_finite() && delta_t_c > 0.0) {
+        return None;
+    }
+    let k = if external { 0.048 } else { 0.024 };
+    Some(k * pow(delta_t_c, 0.44) * pow(area_mil2, 0.725))
+}
+
 /// Minimum trace width (nm, rounded up to [`WIDTH_STEP`]) for `current_ma` at `delta_t_c`
 /// on copper of `copper_thickness` nm, per the IPC-2152 fit.
 #[must_use]

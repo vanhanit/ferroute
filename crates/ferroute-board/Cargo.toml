@@ -17,3 +17,6 @@ workspace = true
 ferroute-geom.workspace = true
 serde.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+toml.workspace = true

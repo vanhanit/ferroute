@@ -13,14 +13,17 @@
 use ferroute_geom::{Angle, Coord, Hull, Point, Polygon, Rect};
 use serde::{Deserialize, Serialize};
 
+pub mod autopair;
 pub mod builder;
 pub mod constraints;
 pub mod custom;
 pub mod electrical;
 pub mod netrules;
 pub mod pairs;
+pub mod policy;
 pub mod ripup;
 pub mod rules;
+pub mod stitch;
 pub mod text;
 pub use pairs::DiffPair;
 pub use ripup::{PourNetPolicy, RemovedItems, Ripup, RipupReport, RipupScope, ripup, ripup_with};
@@ -738,6 +741,14 @@ pub struct Board {
     /// Solder-mask settings (DFM only).
     #[serde(default)]
     pub mask: MaskRules,
+    /// Pairs discovered by name ([`autopair::resolve_auto_pairs`]); kept apart from
+    /// [`Board::diff_pairs`] (explicit rules) until a consumer opts in.
+    #[serde(default)]
+    pub auto_pairs: Vec<pairs::DiffPair>,
+    /// Board-level routing policy (plane use, auto pairs, name hints) and per-class pair
+    /// defaults from the project file.
+    #[serde(default)]
+    pub policy: policy::RoutingPolicy,
 }
 
 /// Errors from [`Board::validate`].

@@ -5,6 +5,9 @@
 //! `pcbnew/board_design_settings.cpp`):
 //! * `net_settings.classes[]`: `name`, `priority`, `clearance`, `track_width`,
 //!   `via_diameter`, `via_drill` (mm as JSON numbers; absent = inherited from `Default`);
+//! * per class `diff_pair_width`, `diff_pair_gap`, `diff_pair_via_gap` (mm; values <= 0 are
+//!   unset; inherited from `Default`) go to `board.policy.class_pairs` and feed the
+//!   auto-pair discovery of `ferroute_board::autopair`;
 //! * `net_settings.netclass_assignments`: net name to an *array* of class names (older
 //!   files: a single string);
 //! * `net_settings.netclass_patterns[]`: `{ "pattern", "netclass" }` with `*`/`?` globs;
@@ -13,6 +16,7 @@
 //!   `min_through_hole_diameter`.
 
 use crate::KicadError;
+use ferroute_board::policy::ClassPairRules;
 use ferroute_board::rules::{DEFAULT_MICROVIA_DIAMETER, DEFAULT_MICROVIA_DRILL};
 use ferroute_board::{Board, NetClass};
 use ferroute_geom::Coord;
@@ -21,6 +25,25 @@ use serde_json::{Map, Value, json};
 
 fn mm_field(o: &Map<String, Value>, key: &str) -> Option<Coord> {
     o.get(key).and_then(Value::as_f64).map(mm_to_nm)
+}
+
+/// A strictly positive millimetre field (KiCad writes 0 for "unset" pair values).
+fn pos_mm_field(o: &Map<String, Value>, key: &str) -> Option<Coord> {
+    mm_field(o, key).filter(|&v| v > 0)
+}
+
+fn class_pair_rules(
+    name: &str,
+    e: &Map<String, Value>,
+    default: Option<&ClassPairRules>,
+) -> ClassPairRules {
+    let pick = |key: &str, d: Option<Option<Coord>>| pos_mm_field(e, key).or(d.flatten());
+    ClassPairRules {
+        class: name.to_owned(),
+        width: pick("diff_pair_width", default.map(|d| d.width)),
+        gap: pick("diff_pair_gap", default.map(|d| d.gap)),
+        via_gap: pick("diff_pair_via_gap", default.map(|d| d.via_gap)),
+    }
 }
 
 use ferroute_board::glob;
@@ -94,6 +117,8 @@ pub fn read_project_rules(json: &str, board: &mut Board) -> Result<(), KicadErro
     }
     let mut classes = vec![default.clone()];
     let mut priority: Vec<i64> = vec![i64::MAX];
+    let default_pairs = default_entry.map(|e| class_pair_rules("Default", e, None));
+    let mut class_pairs: Vec<ClassPairRules> = default_pairs.iter().cloned().collect();
     for e in &entries {
         let Some(name) = e.get("name").and_then(Value::as_str) else { continue };
         if name == "Default" {
@@ -109,6 +134,7 @@ pub fn read_project_rules(json: &str, board: &mut Board) -> Result<(), KicadErro
                 .unwrap_or(default.microvia_diameter),
             microvia_drill: mm_field(e, "microvia_drill").unwrap_or(default.microvia_drill),
         });
+        class_pairs.push(class_pair_rules(name, e, default_pairs.as_ref()));
         priority.push(e.get("priority").and_then(Value::as_i64).unwrap_or(i64::MAX - 1));
     }
     let class_index = |name: &str| classes.iter().position(|c| c.name == name);
@@ -146,6 +172,8 @@ pub fn read_project_rules(json: &str, board: &mut Board) -> Result<(), KicadErro
         net.class = u16::try_from(best).unwrap_or(0);
     }
     board.rules.classes = classes;
+    class_pairs.retain(|c| c.width.is_some() || c.gap.is_some() || c.via_gap.is_some());
+    board.policy.class_pairs = class_pairs;
     Ok(())
 }
 
@@ -173,6 +201,15 @@ pub fn write_project_json(board: &Board) -> String {
             }
             if c.microvia_drill != DEFAULT_MICROVIA_DRILL {
                 j["microvia_drill"] = json!(nm_to_mm(c.microvia_drill));
+            }
+            if let Some(p) = board.policy.class_pairs.iter().find(|p| p.class == c.name) {
+                for (key, v) in
+                    [("diff_pair_width", p.width), ("diff_pair_gap", p.gap), ("diff_pair_via_gap", p.via_gap)]
+                {
+                    if let Some(v) = v {
+                        j[key] = json!(nm_to_mm(v));
+                    }
+                }
             }
             j
         })
