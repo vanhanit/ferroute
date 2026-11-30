@@ -23,9 +23,10 @@ use serde::{Deserialize, Serialize};
 /// Which footprints may move and how far.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MovePolicy {
-    /// Reference glob patterns (`*`, `?`) of movable footprints, e.g. `R*`, `C*`.
+    /// Reference glob patterns (`*`, `?`) of movable footprints, e.g. `R*`, `C*`;
+    /// `!PATTERN` entries exclude (see [`PatternSet`]; empty = nothing moves).
     pub include: Vec<String>,
-    /// Patterns that are never moved (wins over `include`).
+    /// Patterns that are never moved (wins over `include`; same syntax).
     pub exclude: Vec<String>,
     pub max_displacement: Coord,
     pub allow_rotation: bool,
@@ -44,20 +45,47 @@ impl Default for MovePolicy {
 }
 
 pub use ferroute_board::glob;
+pub use ferroute_board::text::{PatternError, PatternSet};
+
+impl MovePolicy {
+    /// The include and exclude lists as pattern sets.
+    ///
+    /// # Errors
+    /// A malformed entry (a bare `!`).
+    pub fn pattern_sets(&self) -> Result<(PatternSet, PatternSet), PatternError> {
+        Ok((PatternSet::parse(&self.include)?, PatternSet::parse(&self.exclude)?))
+    }
+
+    /// Warnings for entries that select (include) or exclude no footprint reference.
+    #[must_use]
+    pub fn warnings(&self, board: &Board) -> Vec<String> {
+        let Ok((inc, exc)) = self.pattern_sets() else { return Vec::new() };
+        let refs: Vec<&str> = board.footprints.iter().map(|f| f.reference.as_str()).collect();
+        let mut w = Vec::new();
+        for (what, set) in [("movable", inc), ("exclude", exc)] {
+            for p in set.unmatched(&refs) {
+                let verb = if p.starts_with('!') { "excludes" } else { "matches" };
+                w.push(format!("--{what} pattern {p:?} {verb} no footprint"));
+            }
+        }
+        w
+    }
+}
 
 /// Applies `policy` to the board's footprint mobilities. Locked footprints stay
 /// `Locked`; footprints whose pads touch pre-existing copper are auto-`Fixed` so
 /// existing routing is never broken. Returns the number of movable footprints.
 pub fn apply_policy(board: &mut Board, policy: &MovePolicy) -> usize {
     let touched = footprints_with_existing_copper(board);
+    // An invalid list (reported by `pattern_sets`) moves nothing.
+    let (include, exclude) = policy.pattern_sets().unwrap_or_default();
     let mut n = 0;
     for (i, fp) in board.footprints.iter_mut().enumerate() {
         if fp.locked {
             fp.mobility = Mobility::Locked;
             continue;
         }
-        let want = policy.include.iter().any(|p| glob(p, &fp.reference))
-            && !policy.exclude.iter().any(|p| glob(p, &fp.reference));
+        let want = include.matches(&fp.reference) && !exclude.matches(&fp.reference);
         fp.mobility = if want && !touched[i] {
             n += 1;
             Mobility::Movable {

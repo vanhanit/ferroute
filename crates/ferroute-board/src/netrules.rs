@@ -7,7 +7,8 @@
 //! [`NetConstraints`](crate::constraints::NetConstraints).
 
 use crate::constraints::{MatchBy, MatchGroup, NetConstraints};
-use crate::{Board, NetId, glob};
+use crate::text::{PatternError, PatternSet};
+use crate::{Board, NetId};
 use ferroute_geom::Coord;
 use ferroute_geom::units::mm_to_nm;
 use serde::{Deserialize, Serialize};
@@ -196,10 +197,10 @@ const PAIR_SUFFIXES: [(&str, &str); 3] = [("_P", "_N"), ("+", "-"), ("P", "N")];
 
 /// Same-stem `(positive, negative)` net pairs of `board`, in net order; `filter` (globs
 /// over the positive net's name) limits them when non-empty.
-fn auto_pairs(board: &Board, filter: &[String]) -> Vec<(NetId, NetId)> {
+fn auto_pairs(board: &Board, filter: &PatternSet) -> Vec<(NetId, NetId)> {
     let mut out = Vec::new();
     for (i, net) in board.nets.iter().enumerate().skip(1) {
-        if !filter.is_empty() && !filter.iter().any(|g| glob(g, &net.name)) {
+        if !filter.is_empty() && !filter.matches(&net.name) {
             continue;
         }
         for (sp, sn) in PAIR_SUFFIXES {
@@ -232,6 +233,8 @@ pub struct RuleSet {
 /// Rejected rule value.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum RuleError {
+    #[error("{what}: {source}")]
+    Pattern { what: String, source: PatternError },
     #[error("rule {index}: {field} must be a finite positive number")]
     NotPositive { index: usize, field: &'static str },
     #[error("rule {index}: length_min_mm exceeds length_max_mm")]
@@ -258,6 +261,11 @@ pub enum RuleError {
     ViaTypesEmpty,
     #[error("[routing] ripup: expected \"all\", \"none\" or a list of net globs, got {0:?}")]
     RipupKeyword(String),
+}
+
+/// Parses a pattern list of rule `what`, naming the rule in the error.
+fn patterns(list: &[String], what: impl FnOnce() -> String) -> Result<PatternSet, RuleError> {
+    PatternSet::parse(list).map_err(|source| RuleError::Pattern { what: what(), source })
 }
 
 fn positive(v: Option<f64>, index: usize, field: &'static str) -> Result<(), RuleError> {
@@ -289,7 +297,9 @@ impl NetRule {
     }
 
     fn matches(&self, net: &str, class: &str) -> bool {
-        self.nets.iter().any(|p| glob(p, net)) || self.classes.iter().any(|p| glob(p, class))
+        // Entries were checked by `validate`; an invalid list selects nothing.
+        PatternSet::parse(&self.nets).is_ok_and(|s| s.matches(net))
+            || PatternSet::parse(&self.classes).is_ok_and(|s| s.matches(class))
     }
 
     /// Overlays the fields this rule sets onto `c`.
@@ -351,7 +361,9 @@ impl RuleSet {
     pub fn ripup_scope(&self) -> crate::RipupScope {
         match self.routing.as_ref().and_then(|r| r.ripup.as_ref()) {
             Some(RipupSpec::Keyword(k)) if k == "all" => crate::RipupScope::All,
-            Some(RipupSpec::Nets(p)) => crate::RipupScope::from_patterns(false, p),
+            Some(RipupSpec::Nets(p)) => {
+                crate::RipupScope::from_patterns(false, p).unwrap_or_default()
+            }
             _ => crate::RipupScope::None,
         }
     }
@@ -402,6 +414,24 @@ impl RuleSet {
         for (index, m) in self.matches.iter().enumerate() {
             m.skew(index)?;
         }
+        for (i, m) in self.matches.iter().enumerate() {
+            for (field, list) in [("nets", &m.nets), ("classes", &m.classes), ("groups", &m.groups)]
+            {
+                patterns(list, || format!("match rule {i}: {field}"))?;
+            }
+        }
+        for (i, r) in self.rules.iter().enumerate() {
+            patterns(&r.nets, || format!("rule {i}: nets"))?;
+            patterns(&r.classes, || format!("rule {i}: classes"))?;
+        }
+        for (i, r) in self.pairs.iter().enumerate() {
+            if r.auto {
+                patterns(&r.nets, || format!("pair rule {i}: nets"))?;
+            }
+        }
+        if let Some(RipupSpec::Nets(p)) = self.routing.as_ref().and_then(|r| r.ripup.as_ref()) {
+            patterns(p, || "[routing] ripup".to_owned())?;
+        }
         self.pairs.iter().enumerate().try_for_each(|(i, r)| r.validate(i))?;
         self.rules.iter().enumerate().try_for_each(|(i, r)| r.validate(i))
     }
@@ -416,26 +446,25 @@ impl RuleSet {
                 .get(usize::from(board.nets[n].class))
                 .map_or_else(|| "Default".to_owned(), |c| c.name.clone())
         };
+        let sets = |l: &[String]| PatternSet::parse(l).unwrap_or_default();
         let mut members: Vec<BTreeSet<usize>> = self
             .matches
             .iter()
             .map(|m| {
+                let (nets, classes) = (sets(&m.nets), sets(&m.classes));
                 (1..board.nets.len())
                     .filter(|&n| {
-                        let class = class_of(board, n);
-                        m.nets.iter().any(|p| glob(p, &board.nets[n].name))
-                            || m.classes.iter().any(|p| glob(p, &class))
+                        nets.matches(&board.nets[n].name) || classes.matches(&class_of(board, n))
                     })
                     .collect()
             })
             .collect();
+        let groups: Vec<PatternSet> = self.matches.iter().map(|m| sets(&m.groups)).collect();
         loop {
             let mut changed = false;
             for i in 0..self.matches.len() {
                 for j in 0..self.matches.len() {
-                    if i == j
-                        || !self.matches[i].groups.iter().any(|p| glob(p, &self.matches[j].name))
-                    {
+                    if i == j || !groups[i].matches(&self.matches[j].name) {
                         continue;
                     }
                     let add: Vec<usize> = members[j].difference(&members[i]).copied().collect();
@@ -471,11 +500,11 @@ impl RuleSet {
         use crate::pairs::{DEFAULT_PAIR_SKEW, DiffPair};
         for (index, r) in self.pairs.iter().enumerate() {
             let found: Vec<(NetId, NetId)> = if r.auto {
-                auto_pairs(board, &r.nets)
+                auto_pairs(board, &PatternSet::parse(&r.nets).unwrap_or_default())
             } else {
                 let find = |pat: &str| {
                     (1..board.nets.len())
-                        .find(|&n| glob(pat, &board.nets[n].name))
+                        .find(|&n| crate::glob(pat, &board.nets[n].name))
                         .map(|n| NetId(u32::try_from(n).unwrap_or(u32::MAX)))
                 };
                 match r.names().map(|(p, n)| (find(p), find(n))) {
@@ -588,6 +617,12 @@ impl RuleSet {
             }
             if hits == 0 {
                 warnings.push(format!("rule {i} matched no net"));
+            } else if let Ok(set) = PatternSet::parse(&rule.nets) {
+                let names: Vec<&str> = board.nets.iter().skip(1).map(|n| n.name.as_str()).collect();
+                for p in set.unmatched(&names) {
+                    let verb = if p.starts_with('!') { "excludes" } else { "matches" };
+                    warnings.push(format!("rule {i}: pattern {p:?} {verb} no net"));
+                }
             }
         }
         self.apply_matches(board, &mut warnings);
@@ -667,6 +702,34 @@ mod tests {
         assert_eq!(c(&b, "SIG").max_vias, Some(1));
         assert_eq!(c(&b, "SIG").max_current_ma, Some(100));
         assert_eq!(c(&b, "VBUS").max_vias, Some(4));
+    }
+
+    #[test]
+    fn negated_net_patterns_select_the_complement() {
+        let mut b = board();
+        let rs = RuleSet {
+            rules: vec![NetRule {
+                nets: vec!["!VBUS".into(), "!USB_*".into()],
+                max_vias: Some(2),
+                ..NetRule::default()
+            }],
+            ..RuleSet::default()
+        };
+        assert!(rs.apply(&mut b).expect("valid").is_empty());
+        assert_eq!(c(&b, "SIG").max_vias, Some(2));
+        assert_eq!(c(&b, "VBUS").max_vias, None);
+        assert_eq!(c(&b, "USB_D+").max_vias, None);
+        let silly = RuleSet {
+            rules: vec![NetRule { nets: vec!["*".into(), "!NOPE".into()], ..NetRule::default() }],
+            ..RuleSet::default()
+        };
+        let w = silly.apply(&mut board()).expect("valid");
+        assert_eq!(w, vec!["rule 0: pattern \"!NOPE\" excludes no net".to_owned()]);
+        let bare = RuleSet {
+            rules: vec![NetRule { nets: vec!["!".into()], ..NetRule::default() }],
+            ..RuleSet::default()
+        };
+        assert!(matches!(bare.validate(), Err(RuleError::Pattern { .. })));
     }
 
     #[test]

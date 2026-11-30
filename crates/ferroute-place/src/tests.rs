@@ -53,6 +53,29 @@ fn policy_respects_locks_and_existing_copper() {
 }
 
 #[test]
+fn negated_movable_patterns_select_the_complement() {
+    let policy = |inc: &[&str], exc: &[&str]| MovePolicy {
+        include: inc.iter().map(ToString::to_string).collect(),
+        exclude: exc.iter().map(ToString::to_string).collect(),
+        ..MovePolicy::default()
+    };
+    // R1 and R2 are unlocked; J1 is locked and stays locked.
+    let mut board = stretched();
+    assert_eq!(apply_policy(&mut board, &policy(&["!R2"], &[])), 1);
+    assert!(board.footprints[1].mobility.is_movable());
+    assert_eq!(board.footprints[2].mobility, Mobility::Fixed);
+    let mut board = stretched();
+    assert_eq!(apply_policy(&mut board, &policy(&["*"], &["!R1"])), 1);
+    assert!(board.footprints[1].mobility.is_movable());
+    let mut board = stretched();
+    assert_eq!(apply_policy(&mut board, &policy(&[], &[])), 0, "empty include moves nothing");
+    let w = policy(&["R*", "NOPE*", "!ZZ"], &[]).warnings(&board);
+    assert_eq!(w.len(), 2);
+    assert!(w[0].contains("NOPE*") && w[1].contains("excludes no footprint"));
+    assert!(policy(&["!"], &[]).pattern_sets().is_err());
+}
+
+#[test]
 fn nudger_shortens_wires_legally_and_deterministically() {
     let mut board = stretched();
     apply_policy(&mut board, &MovePolicy { max_displacement: mm(10), ..MovePolicy::default() });

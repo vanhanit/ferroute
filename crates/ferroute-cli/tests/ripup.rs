@@ -182,3 +182,59 @@ fn ripup_pour_nets_flag_rips_them_and_needs_a_scope() {
     let o = ferroute(&["route", POUR, "-o", s(&second), "--ripup-pour-nets"]);
     assert!(!o.status.success(), "--ripup-pour-nets alone is invalid");
 }
+
+#[test]
+fn negated_ripup_pattern_rips_everything_but_the_named_net() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let first = dir.path().join("first.kicad_pcb");
+    let second = dir.path().join("second.kicad_pcb");
+    let report = dir.path().join("r.json");
+    route(DEMO, &first, &[]);
+    let before = copper(&first);
+    route(s(&first), &second, &["--ripup-nets", "!SDA", "--report", s(&report)]);
+    assert_drc_clean(&second);
+    let json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&report).expect("report")).expect("json");
+    let ripped: Vec<String> = json["ripup"]["nets"]
+        .as_array()
+        .expect("nets")
+        .iter()
+        .map(|n| n.as_str().expect("name").to_owned())
+        .collect();
+    assert!(!ripped.is_empty() && !ripped.contains(&"SDA".to_owned()), "{ripped:?}");
+    let all_nets: std::collections::BTreeSet<&str> = before.keys().map(|k| net_of(k)).collect();
+    assert_eq!(ripped.len(), all_nets.len() - 1, "every routed net but SDA: {ripped:?}");
+    let after = copper(&second);
+    for (k, n) in before.iter().filter(|(k, _)| net_of(k) == "SDA") {
+        assert_eq!(after.get(k), Some(n), "SDA copper must be untouched: {k}");
+    }
+    assert_eq!(json["metrics"]["completion"], 1.0);
+}
+
+#[test]
+fn negated_ripup_pattern_still_keeps_pour_nets() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let first = dir.path().join("first.kicad_pcb");
+    let second = dir.path().join("second.kicad_pcb");
+    route(POUR, &first, &[]);
+    let said = route(s(&first), &second, &["--ripup-nets", "!NOPE"]);
+    assert!(said.contains("kept 1 pour net(s) (GND)"), "{said}");
+    assert!(said.contains("excludes no net"), "{said}");
+    assert!(!said.contains("--ripup-nets names pour net"), "GND was not named: {said}");
+    let (before, after) = (copper(&first), copper(&second));
+    for (k, n) in before.iter().filter(|(k, _)| net_of(k) == "GND") {
+        assert_eq!(after.get(k), Some(n), "lost pour-net copper {k}");
+    }
+}
+
+#[test]
+fn bare_negation_is_a_clear_error() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let out = dir.path().join("o.kicad_pcb");
+    let o = ferroute(&["route", DEMO, "-o", s(&out), "--ripup-nets", "!"]);
+    assert!(!o.status.success());
+    assert!(text(&o).contains("needs a pattern to negate"), "{}", text(&o));
+    let o = ferroute(&["route", DEMO, "-o", s(&out), "--allow-move", "--movable", "!"]);
+    assert!(!o.status.success());
+    assert!(text(&o).contains("needs a pattern to negate"), "{}", text(&o));
+}

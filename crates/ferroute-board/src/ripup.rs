@@ -5,7 +5,8 @@
 //! Pure and deterministic: the result depends only on `(board, scope)`. Locked copper,
 //! zones/pours, pads, footprints, graphics and no-net copper are never touched.
 
-use crate::{Board, NetId, Origin, TrackId, ViaId, glob};
+use crate::text::{PatternError, PatternSet};
+use crate::{Board, NetId, Origin, TrackId, ViaId};
 use serde::{Deserialize, Serialize};
 
 /// Which existing copper to rip up.
@@ -16,7 +17,8 @@ pub enum RipupScope {
     None,
     /// Every net with a name.
     All,
-    /// Nets whose name matches any of these globs (`*`, `?`; case-sensitive).
+    /// Nets selected by these globs (`*`, `?`; case-sensitive; `!PATTERN` excludes, see
+    /// [`PatternSet`]).
     Nets(Vec<String>),
 }
 
@@ -27,21 +29,27 @@ impl RipupScope {
         matches!(self, Self::None)
     }
 
-    /// Builds a scope from user patterns (entries may be comma separated; blanks ignored).
-    /// `all` wins over patterns; no patterns and not `all` is [`RipupScope::None`].
-    #[must_use]
-    pub fn from_patterns<S: AsRef<str>>(all: bool, patterns: &[S]) -> Self {
+    /// Builds a scope from user patterns (entries may be comma separated; blanks ignored;
+    /// `!PATTERN` negates, see [`PatternSet`]). `all` wins over patterns; no patterns and
+    /// not `all` is [`RipupScope::None`].
+    ///
+    /// # Errors
+    /// A malformed pattern (a bare `!`).
+    pub fn from_patterns<S: AsRef<str>>(all: bool, patterns: &[S]) -> Result<Self, PatternError> {
         if all {
-            return Self::All;
+            return Ok(Self::All);
         }
-        let pats: Vec<String> = patterns
-            .iter()
-            .flat_map(|p| p.as_ref().split(','))
-            .map(str::trim)
-            .filter(|p| !p.is_empty())
-            .map(str::to_owned)
-            .collect();
-        if pats.is_empty() { Self::None } else { Self::Nets(pats) }
+        let set = PatternSet::parse(patterns)?;
+        Ok(if set.is_empty() { Self::None } else { Self::Nets(set.entries()) })
+    }
+
+    /// The net patterns as a set (`None` unless [`RipupScope::Nets`] with valid entries).
+    #[must_use]
+    pub fn pattern_set(&self) -> Option<PatternSet> {
+        match self {
+            Self::Nets(p) => PatternSet::parse(p).ok(),
+            _ => None,
+        }
     }
 
     /// Whether copper of `net` is selected. The no-net net is never selected.
@@ -53,10 +61,12 @@ impl RipupScope {
         match self {
             Self::None => false,
             Self::All => true,
-            Self::Nets(pats) => board
-                .nets
-                .get(net.idx())
-                .is_some_and(|n| !n.name.is_empty() && pats.iter().any(|p| glob(p, &n.name))),
+            Self::Nets(_) => self.pattern_set().is_some_and(|set| {
+                board
+                    .nets
+                    .get(net.idx())
+                    .is_some_and(|n| !n.name.is_empty() && set.matches(&n.name))
+            }),
         }
     }
 }
@@ -156,7 +166,7 @@ pub struct RipupReport {
     pub nets: Vec<String>,
     /// Selected-net items kept because they are locked.
     pub skipped_locked: usize,
-    /// Patterns that matched no net.
+    /// Patterns that matched no net (negations: that excluded no net).
     pub unmatched_patterns: Vec<String>,
     /// Selected nets whose copper was kept because they own a copper pour.
     #[serde(default)]
@@ -173,7 +183,13 @@ impl RipupReport {
         let mut w: Vec<String> = self
             .unmatched_patterns
             .iter()
-            .map(|p| format!("rip-up pattern {p:?} matches no net"))
+            .map(|p| {
+                if p.starts_with('!') {
+                    format!("rip-up pattern {p:?} excludes no net")
+                } else {
+                    format!("rip-up pattern {p:?} matches no net")
+                }
+            })
             .collect();
         if self.skipped_locked > 0 {
             w.push(format!("{} locked track/via item(s) kept", self.skipped_locked));
@@ -232,15 +248,25 @@ pub fn ripup_with(board: &Board, scope: &RipupScope, pours: PourNetPolicy) -> Ri
     let mut removed = RemovedItems::default();
     let mut skipped = 0usize;
     let mut touched = vec![false; board.nets.len()];
-    let mut selected: Vec<bool> =
-        (0..board.nets.len()).map(|i| scope.selects(board, NetId(id32(i)))).collect();
+    let set = scope.pattern_set();
+    let mut selected: Vec<bool> = match (scope, &set) {
+        (RipupScope::Nets(_), Some(set)) => board
+            .nets
+            .iter()
+            .enumerate()
+            .map(|(i, n)| i != 0 && !n.name.is_empty() && set.matches(&n.name))
+            .collect(),
+        (RipupScope::Nets(_), None) => vec![false; board.nets.len()],
+        _ => (0..board.nets.len()).map(|i| scope.selects(board, NetId(id32(i)))).collect(),
+    };
     let (mut kept_pour_nets, mut named_pour_nets) = (Vec::new(), Vec::new());
     if pours == PourNetPolicy::Keep {
         for (i, is_pour) in pour_nets(board).into_iter().enumerate() {
             if is_pour && selected[i] {
                 selected[i] = false;
                 kept_pour_nets.push(board.nets[i].name.clone());
-                if matches!(scope, RipupScope::Nets(_)) {
+                if set.as_ref().is_some_and(|s| s.has_positive() && s.matches(&board.nets[i].name))
+                {
                     named_pour_nets.push(board.nets[i].name.clone());
                 }
             }
@@ -272,14 +298,16 @@ pub fn ripup_with(board: &Board, scope: &RipupScope, pours: PourNetPolicy) -> Ri
             removed.vias.push(ViaId(id32(i)));
         }
     }
-    let unmatched_patterns = match scope {
-        RipupScope::Nets(pats) => pats
-            .iter()
-            .filter(|p| !board.nets.iter().any(|n| !n.name.is_empty() && glob(p, &n.name)))
-            .cloned()
-            .collect(),
-        _ => Vec::new(),
-    };
+    let unmatched_patterns = set.map_or_else(Vec::new, |set| {
+        set.unmatched(
+            &board
+                .nets
+                .iter()
+                .filter(|n| !n.name.is_empty())
+                .map(|n| n.name.as_str())
+                .collect::<Vec<_>>(),
+        )
+    });
     let report = RipupReport {
         tracks: removed.tracks.len(),
         arcs: removed.arcs.len(),
@@ -422,12 +450,28 @@ mod tests {
 
     #[test]
     fn scope_from_patterns_splits_commas_and_all_wins() {
-        assert_eq!(RipupScope::from_patterns::<&str>(false, &[]), RipupScope::None);
-        assert_eq!(RipupScope::from_patterns(true, &["X"]), RipupScope::All);
+        assert_eq!(RipupScope::from_patterns::<&str>(false, &[]), Ok(RipupScope::None));
+        assert_eq!(RipupScope::from_patterns(true, &["X"]), Ok(RipupScope::All));
         assert_eq!(
             RipupScope::from_patterns(false, &["USB_*, GND", " ", "A"]),
-            RipupScope::Nets(vec!["USB_*".into(), "GND".into(), "A".into()])
+            Ok(RipupScope::Nets(vec!["USB_*".into(), "GND".into(), "A".into()]))
         );
+        assert!(RipupScope::from_patterns(false, &["A", "!"]).is_err());
+    }
+
+    #[test]
+    fn negated_patterns_rip_everything_else() {
+        let b = sample();
+        let scope = RipupScope::from_patterns(false, &["!USB_*"]).expect("valid");
+        let r = ripup(&b, &scope);
+        assert_eq!(r.report.nets, ["A", "B"]);
+        assert!(r.report.unmatched_patterns.is_empty());
+        let scope = RipupScope::from_patterns(false, &["USB_*", "!USB_N", "!NOPE"]).expect("valid");
+        let r = ripup(&b, &scope);
+        assert_eq!(r.report.nets, ["USB_P"]);
+        assert_eq!(r.report.unmatched_patterns, ["!NOPE"]);
+        assert!(r.report.warnings()[0].contains("excludes no net"));
+        assert!(r.removed.check_invariants(&b, &r.scope).is_ok());
     }
 
     /// GND (zone + stitching via + track) and SIG (track).

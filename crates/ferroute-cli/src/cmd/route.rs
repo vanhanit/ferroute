@@ -47,10 +47,14 @@ pub struct RouteArgs {
     /// Allow nudging unlocked footprints that match --movable.
     #[arg(long)]
     pub allow_move: bool,
-    /// Reference globs of movable footprints (default: R*,C*,L*,FB*).
+    /// Reference globs of movable footprints (default: R*,C*,L*,FB*). `*`, `?`; a leading
+    /// `!` excludes, e.g. `--movable '!U*'` = everything but U*; `\!` is a literal `!`.
+    ///
+    /// A name matches iff it matches at least one positive pattern (none given = `*`) and no
+    /// `!` pattern.
     #[arg(long, value_delimiter = ',')]
     pub movable: Vec<String>,
-    /// Reference globs that must never move.
+    /// Reference globs that must never move (same syntax as --movable, `!` allowed).
     #[arg(long, value_delimiter = ',')]
     pub exclude: Vec<String>,
     /// Maximum displacement of a movable footprint.
@@ -122,6 +126,8 @@ pub struct RouteArgs {
     /// Delete unlocked existing copper of the nets matching these globs (`*`, `?`,
     /// case-sensitive) before routing; repeatable and/or comma separated, e.g.
     /// `--ripup-nets 'USB_*' --ripup-nets GND` (also `[routing] ripup = ["USB_*"]`).
+    /// A leading `!` negates: `--ripup-nets '!USB_*'` rips every net except USB_*;
+    /// `SPI_*,!SPI_CS*` rips SPI nets but not chip selects (`\!` = literal `!`).
     #[arg(long, value_delimiter = ',', value_name = "PATTERN", conflicts_with = "ripup_all")]
     pub ripup_nets: Vec<String>,
     /// With `--ripup-all` / `--ripup-nets`: also rip up nets that own a copper pour (their
@@ -132,11 +138,15 @@ pub struct RouteArgs {
 }
 
 /// The rip-up scope: command-line flags win over the rules file.
-fn resolve_ripup<S: AsRef<str>>(all: bool, nets: &[S], from_rules: &RipupScope) -> RipupScope {
-    match RipupScope::from_patterns(all, nets) {
+fn resolve_ripup<S: AsRef<str>>(
+    all: bool,
+    nets: &[S],
+    from_rules: &RipupScope,
+) -> Result<RipupScope, ferroute_board::text::PatternError> {
+    Ok(match RipupScope::from_patterns(all, nets)? {
         RipupScope::None => from_rules.clone(),
         cli => cli,
-    }
+    })
 }
 
 /// The pour-net policy: the flag or the rules file switches to [`PourNetPolicy::Rip`].
@@ -237,7 +247,8 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
         anyhow::bail!("--ripup-pour-nets requires --ripup-all or --ripup-nets");
     }
     let policy = resolve_pour_policy(a.ripup_pour_nets, rules_pour_nets);
-    let rip = ripup_with(&board, &resolve_ripup(a.ripup_all, &a.ripup_nets, &rules_ripup), policy);
+    let scope = resolve_ripup(a.ripup_all, &a.ripup_nets, &rules_ripup).context("--ripup-nets")?;
+    let rip = ripup_with(&board, &scope, policy);
     if !rip.scope.is_none() {
         out(&format!(
             "rip-up: removed {} track segment(s), {} arc(s), {} via(s) on {} net(s){}; kept {} pour net(s){}",
@@ -291,6 +302,12 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
         max_displacement: a.max_move,
         allow_rotation: !a.no_rotate,
     };
+    policy.pattern_sets().context("--movable / --exclude")?;
+    if a.allow_move {
+        for w in policy.warnings(&board) {
+            out(&format!("warning: {w}"));
+        }
+    }
     let cfg = PipelineConfig {
         seed: a.seed,
         router: RouterConfig {
@@ -476,7 +493,7 @@ mod tests {
     fn cli_ripup_wins_over_the_rules_file() {
         use ferroute_board::RipupScope;
         let rules = RipupScope::Nets(vec!["A".into()]);
-        let pick = |all, nets: &[&str]| super::resolve_ripup(all, nets, &rules);
+        let pick = |all, nets: &[&str]| super::resolve_ripup(all, nets, &rules).expect("valid");
         assert_eq!(pick(false, &[]), rules, "rules file applies without flags");
         assert_eq!(pick(true, &[]), RipupScope::All);
         assert_eq!(pick(false, &["B, C"]), RipupScope::Nets(vec!["B".into(), "C".into()]));

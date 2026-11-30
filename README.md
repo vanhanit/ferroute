@@ -158,6 +158,10 @@ are slower, vias add barrel delay): give its spread as `skew_ps` (not `skew_mm`)
 `[stackup] board_thickness_mm` (default 1.6) sets the via barrel length.
 
 Selectors are `nets` / `classes` globs. Later rules override only the fields they set.
+Every net/reference pattern list (rules `nets`/`classes`, `--ripup-nets`, `[routing] ripup`,
+`--movable`, `--exclude`) supports `*`, `?` and negation: a leading `!` excludes. A name matches
+iff it matches at least one positive pattern (none given = `*`) and no `!` pattern, e.g.
+`["!USB_*"]` = everything but USB_*, `["SPI_*", "I2C_*", "!SPI_CS*"]`; `\!` is a literal `!`.
 Nets below `length_min_mm` or outside their group's skew are length-tuned with accordion
 meanders (rounded corners as true arcs, uniform, verified by the DRC oracle). Rules that are still not met
 are reported, and `--strict-rules` turns them into exit code 2.

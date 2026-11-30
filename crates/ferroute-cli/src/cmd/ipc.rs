@@ -59,7 +59,8 @@ pub enum IpcCommand {
         /// Delete every unlocked existing track/arc/via before routing (see `ferroute route`).
         #[arg(long, conflicts_with = "ripup_nets")]
         ripup_all: bool,
-        /// Delete unlocked existing copper of nets matching these globs before routing.
+        /// Delete unlocked existing copper of nets matching these globs before routing
+        /// (`!PATTERN` excludes, see `ferroute route --ripup-nets`).
         #[arg(long, value_delimiter = ',', value_name = "PATTERN", conflicts_with = "ripup_all")]
         ripup_nets: Vec<String>,
         /// Also rip up nets that own a copper pour (see `ferroute route --ripup-pour-nets`).
