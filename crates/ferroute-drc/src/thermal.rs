@@ -16,6 +16,12 @@
 //! are discarded and the smallest count over the valid rings is used, so a spoke is counted
 //! only when it certainly reaches the fill (INV-DRC-1: pad hulls are circumscribed supersets,
 //! components must have a minimum area, and the fill region must touch the pad).
+//!
+//! A spoke only counts when it is attached to the pour *outside the pad*: the fill is
+//! cut [`PAD_CORE`] around the pad outline before connectivity is judged, so a fill blob
+//! under the pad that joins the stubs of several spokes (a spoke whose outer end meets a
+//! keep-out wall is then a sliver attached to nothing but the pad) cannot make
+//! them look connected. KiCad's refill drops such spokes; its DRC reports the pad starved.
 
 use crate::connectivity::CONTACT_TOLERANCE;
 use crate::{BucketGrid, CopperItem, ItemRef, Severity, Violation, ViolationKind};
@@ -29,6 +35,9 @@ pub const MIN_RESOLVED_SPOKES: usize = 2;
 pub const RINGS: [Coord; 4] = [40_000, 80_000, 120_000, 160_000];
 /// Half width of a probe ring (nm).
 pub const HALF_BAND: Coord = 12_000;
+/// Fill within this distance of a pad outline is ignored when judging whether a spoke is
+/// attached to the pour (nm).
+pub const PAD_CORE: Coord = 20_000;
 /// Fill within this distance of a pad is cut when a refill would leave it starved.
 pub const CUT_RADIUS: Coord = RINGS[3] + HALF_BAND + 3_000;
 
@@ -156,6 +165,8 @@ impl<'a> Lookup<'a> {
             return None;
         }
         let min_area2 = 2 * i128::from(HALF_BAND) * i128::from(zone.min_thickness);
+        // Connectivity is judged on the fill without its part under/at the pad.
+        let outside = difference(&near, &[circumscribed(&pad.hull, PAD_CORE)]);
         let mut best: Option<(usize, usize)> = None;
         for d in RINGS {
             let outer = regions_of(&[circumscribed(&pad.hull, d + HALF_BAND)]);
@@ -174,7 +185,8 @@ impl<'a> Lookup<'a> {
                 if !pad_regions[pi] {
                     continue;
                 }
-                if self.touches_other(zone, &near[pi], layer, pad) {
+                let Some(po) = outside.iter().position(|r| r.contains(p)) else { continue };
+                if self.touches_other(zone, &outside[po], layer, pad) {
                     spokes += 1;
                 } else {
                     ignored += 1;

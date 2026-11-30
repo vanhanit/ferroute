@@ -12,6 +12,9 @@ use ferroute_geom::{Coord, Hull, Point, Rect, Segment, orient, segment_segment_d
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+mod topology;
+pub use topology::*;
+
 /// An acute same-net copper junction.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AcidTrap {

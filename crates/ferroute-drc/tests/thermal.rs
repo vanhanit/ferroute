@@ -108,6 +108,34 @@ fn a_same_net_track_into_the_fill_counts_as_a_manual_spoke() {
     assert_eq!(starved(&board), 0);
 }
 
+/// The stored fill of [`board`] with a fill blob under the pad (it joins the inner ends of
+/// both spokes, as in fills that keep copper below a thermal pad) and, when `walled`, a
+/// keep-out wall that stops the *left* spoke at the edge of the relief void: the spoke is
+/// then a sliver attached to nothing but the pad. KiCad's refill drops it and reports the
+/// pad starved (field audit: C4.2 and U5 of a ferroute-routed board).
+fn blob_board(walled: bool) -> Board {
+    let (mut board, _) = board(true, true);
+    let mut polys = board.zones[0].fills[0].polys.clone();
+    polys.push(rect_nm(6_750_000, 14_525_000, 7_650_000, 15_475_000));
+    let mut regions = regions_of(&polys);
+    if walled {
+        regions = difference(&regions, &[rect_nm(5_900_000, 14_000_000, 6_450_000, 16_000_000)]);
+    }
+    board.zones[0].fills[0].polys = regions.iter().filter_map(bridge).collect();
+    board
+}
+
+#[test]
+fn a_blob_under_the_pad_does_not_connect_a_walled_in_spoke() {
+    assert_eq!(starved(&blob_board(false)), 0, "both spokes reach the pour");
+    let board = blob_board(true);
+    let rep = check(&board, &DrcConfig::default());
+    let v: Vec<_> =
+        rep.violations.iter().filter(|v| v.kind == ViolationKind::StarvedThermal).collect();
+    assert_eq!(v.len(), 1, "{:#?}", rep.violations);
+    assert!((v[0].actual - 1.0).abs() < 1e-9);
+}
+
 fn refilled(board: &Board) -> (Board, Vec<String>) {
     let mut b = board.clone();
     b.zones[0].yields = true;
