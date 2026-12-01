@@ -146,3 +146,56 @@ fn bga_planes_balls_are_never_chained() {
         assert_dogbones(&board, &r, net);
     }
 }
+
+/// GND pads P1 at (5, 10) mm, 4 mm left of a GND plane that covers x >= 9 mm on In1, and
+/// P2 at (20, 10) mm over the plane.
+fn pad_beside_a_cutout() -> Board {
+    let mut b = BoardBuilder::new(mm(30), mm(20), 4);
+    let gnd = b.net("GND");
+    let pad = |net| PadSpec {
+        number: "1".into(),
+        local_pos: Point::new(0, 0),
+        shape: PadShape::Rect { w: 800_000, h: 800_000 },
+        drill: None,
+        net,
+    };
+    for (r, x) in [("P1", 5), ("P2", 20)] {
+        let f = b.footprint(r, Point::new(mm(x), mm(10)), 0.0, Side::Front, &[pad(gnd)]);
+        b.mobility(f, Mobility::Locked);
+    }
+    let mut board = b.build();
+    let outline =
+        Polygon::from_rect(Rect::new(Point::new(mm(1), mm(1)), Point::new(mm(29), mm(19))));
+    // The isolation cut-out x < 9 mm: the stored fill already respects it.
+    let cut = Polygon::from_rect(Rect::new(Point::new(mm(1), mm(1)), Point::new(mm(9), mm(19))));
+    let fill = Polygon::from_rect(Rect::new(Point::new(mm(9), mm(1)), Point::new(mm(29), mm(19))));
+    board.zones.push(Zone {
+        net: gnd,
+        layers: LayerSet::single(LayerId(1)),
+        outline,
+        cutouts: vec![cut],
+        fills: vec![ZoneFill { layer: LayerId(1), polys: vec![fill] }],
+        clearance: 200_000,
+        min_thickness: 200_000,
+        priority: 0,
+        pad_connection: PadConnection::Solid,
+        thermal_gap: Zone::DEFAULT_THERMAL_GAP,
+        thermal_bridge_width: Zone::DEFAULT_THERMAL_BRIDGE_WIDTH,
+        islands: IslandRemoval::Never,
+        yields: false,
+        fixed: false,
+    });
+    board
+}
+
+#[test]
+fn a_pad_beside_a_pour_cutout_drops_to_the_plane_instead_of_linking_to_other_pads() {
+    let board = pad_beside_a_cutout();
+    let res = run(&board, &cfg()).expect("routes");
+    assert_eq!(res.metrics.completion, 1.0, "{:?}", res.metrics);
+    let len: f64 = res.edit.new_tracks.iter().map(|t| t.start.dist(t.end)).sum();
+    // Straight to the plane edge is ~4 mm (+ via); linking to P2 would be ~15 mm.
+    #[allow(clippy::cast_precision_loss)]
+    let limit = mm(7) as f64;
+    assert!(len < limit, "GND copper {:.2} mm: linked to the other pad", len / 1e6);
+}

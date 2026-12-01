@@ -16,6 +16,22 @@ use ferroute_geom::{Dir8, Point, Rect};
 /// Lattice steps around a pad searched for plane sites (covers the BGA interstices).
 pub const WINDOW: i64 = 8;
 
+/// Farthest a pad looks for its plane (nm): a pad inside a pour cut-out (isolation area)
+/// drops to the plane at the cut-out's edge instead of linking to other pads.
+pub const MAX_REACH_NM: i64 = 5_000_000;
+
+/// Search windows in lattice steps: [`WINDOW`], doubled up to [`MAX_REACH_NM`].
+#[must_use]
+pub fn windows(pitch: i64) -> Vec<i64> {
+    let max = (MAX_REACH_NM / pitch.max(1)).max(WINDOW);
+    let mut w = vec![WINDOW];
+    while *w.last().unwrap_or(&max) < max {
+        let next = (w.last().copied().unwrap_or(WINDOW) * 2).min(max);
+        w.push(next);
+    }
+    w
+}
+
 /// Plane terminals of `net` within [`WINDOW`] lattice steps of any of `centres`, in
 /// deterministic (layer, row, column) order. Only fills on layers of the lattice count.
 #[must_use]
@@ -26,6 +42,20 @@ pub fn plane_terminals(
     net: NetId,
     fills: &[FillPoly<'_>],
     centres: &[Point],
+) -> Vec<Terminal> {
+    plane_terminals_within(grid, legal, geom, net, fills, centres, WINDOW)
+}
+
+/// [`plane_terminals`] within `window` lattice steps.
+#[must_use]
+pub fn plane_terminals_within(
+    grid: &Grid,
+    legal: &ClassLegality,
+    geom: &ClassGeom,
+    net: NetId,
+    fills: &[FillPoly<'_>],
+    centres: &[Point],
+    window: i64,
 ) -> Vec<Terminal> {
     let mine: Vec<(u32, &FillPoly<'_>)> = fills
         .iter()
@@ -40,8 +70,8 @@ pub fn plane_terminals(
     for c in centres {
         let ci = (c.x - grid.origin.x).div_euclid(pitch);
         let cj = (c.y - grid.origin.y).div_euclid(pitch);
-        for j in (cj - WINDOW).max(0)..=(cj + WINDOW).min(i64::from(grid.ny) - 1) {
-            for i in (ci - WINDOW).max(0)..=(ci + WINDOW).min(i64::from(grid.nx) - 1) {
+        for j in (cj - window).max(0)..=(cj + window).min(i64::from(grid.ny) - 1) {
+            for i in (ci - window).max(0)..=(ci + window).min(i64::from(grid.nx) - 1) {
                 sites.push((u32::try_from(i).unwrap_or(0), u32::try_from(j).unwrap_or(0)));
             }
         }
@@ -89,6 +119,19 @@ pub fn reaches(
     from: &[NodeIdx],
     to: &[Terminal],
 ) -> bool {
+    reaches_within(grid, legal, net, from, to, WINDOW)
+}
+
+/// [`reaches`] with the flood fill bounded by `window` lattice steps (plus a margin).
+#[must_use]
+pub fn reaches_within(
+    grid: &Grid,
+    legal: &ClassLegality,
+    net: NetId,
+    from: &[NodeIdx],
+    to: &[Terminal],
+    window: i64,
+) -> bool {
     use rustc_hash::FxHashSet;
     let goal: FxHashSet<NodeIdx> = to.iter().map(|t| t.node).collect();
     let (mut i0, mut j0, mut i1, mut j1) = (u32::MAX, u32::MAX, 0, 0);
@@ -99,7 +142,7 @@ pub fn reaches(
         i1 = i1.max(i);
         j1 = j1.max(j);
     }
-    let m = u32::try_from(WINDOW).unwrap_or(8) + 4;
+    let m = u32::try_from(window).unwrap_or(8) + 4;
     let (i0, j0) = (i0.saturating_sub(m), j0.saturating_sub(m));
     let (i1, j1) = ((i1 + m).min(grid.nx - 1), (j1 + m).min(grid.ny - 1));
     let mut seen: FxHashSet<NodeIdx> = from.iter().copied().collect();
@@ -145,4 +188,18 @@ pub fn reaches(
         }
     }
     false
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+
+    #[test]
+    fn windows_double_up_to_the_maximum_reach() {
+        // 0.25 mm pitch: 8, 16 steps, then capped at 5 mm = 20 steps.
+        assert_eq!(windows(250_000), vec![8, 16, 20]);
+        // Coarse pitch: the base window already exceeds 5 mm.
+        assert_eq!(windows(1_000_000), vec![8]);
+        assert_eq!(windows(100_000), vec![8, 16, 32, 50]);
+    }
 }

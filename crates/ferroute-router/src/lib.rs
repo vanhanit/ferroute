@@ -895,7 +895,22 @@ pub fn route_prepared(prep: &Prepared, cfg: &RouterConfig) -> Result<RouteOutcom
         let plane_terms = if groups.is_empty() {
             Vec::new()
         } else {
-            plane::plane_terminals(grid, &legal[class], &cp.geom, net, net_fills, &all_centres)
+            // Grow the window until the pour is in sight (pads inside a cut-out).
+            plane::windows(grid.pitch)
+                .into_iter()
+                .map(|w| {
+                    plane::plane_terminals_within(
+                        grid,
+                        &legal[class],
+                        &cp.geom,
+                        net,
+                        net_fills,
+                        &all_centres,
+                        w,
+                    )
+                })
+                .find(|t| !t.is_empty())
+                .unwrap_or_default()
         };
         if plane_terms.is_empty() {
             // No pour to reach: the pads of the net connect among themselves.
@@ -940,16 +955,32 @@ pub fn route_prepared(prep: &Prepared, cfg: &RouterConfig) -> Result<RouteOutcom
                     &centres_of(g),
                 ));
             }
-            let terms = plane::plane_terminals(
-                grid,
-                &legal[class],
-                &cp.geom,
-                net,
-                net_fills,
-                &centres_of(g),
-            );
+            // The nearest plane sites the island can actually reach: the search window grows
+            // (a pad inside a pour cut-out reaches the plane at the cut-out's edge).
             let from: Vec<_> = pad_terms.iter().map(|t| t.node).collect();
-            if plane::reaches(grid, &legal[class], net, &from, &terms) {
+            let reach = plane::windows(grid.pitch).into_iter().find_map(|w| {
+                let terms = plane::plane_terminals_within(
+                    grid,
+                    &legal[class],
+                    &cp.geom,
+                    net,
+                    net_fills,
+                    &centres_of(g),
+                    w,
+                );
+                (!terms.is_empty()
+                    && plane::reaches_within(grid, &legal[class], net, &from, &terms, w))
+                .then_some(terms)
+            });
+            if reach.is_none() {
+                tracing::debug!(
+                    net = net.0,
+                    at = ?board.pad_position(g[0]),
+                    pad_terms = pad_terms.len(),
+                    "plane island cannot reach its pour"
+                );
+            }
+            if let Some(terms) = reach {
                 reachable.push((gi, pad_terms.clone()));
                 push_job(&mut jobs, vec![pad_terms, terms], vec![1]);
             } else {
