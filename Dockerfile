@@ -47,7 +47,7 @@ RUN python3 -m venv /opt/zig \
     && /opt/zig/bin/pip install --no-cache-dir "ziglang==${ZIG_VERSION}" \
     && ln -s /opt/zig/bin/python-zig /usr/local/bin/python-zig
 ENV PATH="/opt/zig/bin:${PATH}"
-RUN rustup target add aarch64-unknown-linux-musl x86_64-apple-darwin aarch64-apple-darwin x86_64-pc-windows-gnu
+RUN rustup target add aarch64-unknown-linux-musl x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-apple-darwin aarch64-apple-darwin x86_64-pc-windows-gnu
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/tmp/zb-target \
     CARGO_TARGET_DIR=/tmp/zb-target cargo install --locked cargo-zigbuild@${CARGO_ZIGBUILD_VERSION}

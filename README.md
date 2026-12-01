@@ -66,6 +66,18 @@ All images are produced by the commands shown (`--svg`), seed 1.
 
 Read the design in [`docs/ARCHITECTURE_RFC.md`](docs/ARCHITECTURE_RFC.md).
 
+## Install (release archives)
+
+| Archive | GPU | Notes |
+|---|---|---|
+| `ferroute-<tag>-x86_64-unknown-linux-gnu-gpu.tar.gz`, `…aarch64-unknown-linux-gnu-gpu.tar.gz` | yes | glibc >= 2.28; loads `libvulkan` at run time |
+| `ferroute-<tag>-x86_64-pc-windows-gnu.zip` | yes | DX12 / Vulkan loaded at run time |
+| `ferroute-<tag>-{x86_64,aarch64}-unknown-linux-musl.tar.gz` | no | fully static, portable fallback (a static binary cannot load Vulkan) |
+| `ferroute-<tag>-{x86_64,aarch64}-apple-darwin.tar.gz` | no | CPU only: Metal linking needs the Apple SDK, which the Linux cross build does not have (build from source with `--features gpu` on a Mac) |
+
+GPU builds need no GPU to run: `--accel auto` (the default) falls back to the CPU when no
+adapter is found. `ferroute info` shows whether GPU support is built in and which adapter was found.
+
 ## Quick start
 
 ```bash
