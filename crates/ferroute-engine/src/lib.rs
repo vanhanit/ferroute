@@ -614,7 +614,9 @@ fn run_once_with(
                 stitch_nets: disconnected_nets.clone(),
                 ..router.clone()
             };
+            let t_stitch = Instant::now();
             let out = ferroute_router::route(&b, &rc)?;
+            let route_ms = t_stitch.elapsed().as_secs_f64() * 1e3;
             edit.new_tracks.extend(out.edit.new_tracks.iter().cloned());
             edit.new_arcs.extend(out.edit.new_arcs.iter().cloned());
             edit.new_vias.extend(out.edit.new_vias.iter().cloned());
@@ -639,6 +641,11 @@ fn run_once_with(
                 gate_rips = out.stats.drc_gate_rips,
                 missing_before = base_missing,
                 missing_after = missing,
+                route_ms,
+                legality_ms = out.timings.legality_ms,
+                negotiation_ms = out.timings.negotiation_ms,
+                gate_ms = out.timings.gate_ms,
+                refill_ms = t_stitch.elapsed().as_secs_f64() * 1e3 - route_ms,
                 "pour re-stitch"
             );
             if missing > base_missing {

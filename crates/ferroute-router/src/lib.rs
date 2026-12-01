@@ -14,6 +14,7 @@
 //!   would introduce a violation is never emitted.
 
 pub mod access;
+pub mod batch;
 pub mod chamfer;
 pub mod crit;
 pub mod detour;
@@ -146,6 +147,11 @@ pub struct RouterConfig {
     /// fragment) gets a short link and via into it.
     #[serde(default)]
     pub stitch_nets: Vec<NetId>,
+    /// Batched negotiation ([`batch`]): nets searched in fixed-size batches against a
+    /// frozen congestion snapshot with the integer sweep search (the GPU-shaped path).
+    /// `None` (default) = the per-net A* negotiation.
+    #[serde(default)]
+    pub batch: Option<batch::BatchConfig>,
 }
 
 const fn default_pour_cost() -> f32 {
@@ -204,6 +210,7 @@ impl Default for RouterConfig {
             pour_track_cost: default_pour_cost(),
             pour_avoid: Vec::new(),
             stitch_nets: Vec::new(),
+            batch: None,
         }
     }
 }
@@ -486,8 +493,11 @@ pub fn route(board: &Board, cfg: &RouterConfig) -> Result<RouteOutcome, RouteErr
 
 fn route_passes(board: &Board, cfg: &RouterConfig) -> Result<RouteOutcome, RouteError> {
     // Lattice, links and legality do not depend on the net order: built once for all rounds.
+    let t0 = Instant::now();
     let prep = prepare(board, cfg)?;
+    let prepare_ms = t0.elapsed().as_secs_f64() * 1e3;
     let mut best = route_prepared(&prep, cfg)?;
+    let first_ms = t0.elapsed().as_secs_f64() * 1e3 - prepare_ms;
     let mut best_q = detour::quality(board, &best);
     let mut run = 0u32;
     for _ in 0..cfg.order_rounds {
@@ -509,10 +519,20 @@ fn route_passes(board: &Board, cfg: &RouterConfig) -> Result<RouteOutcome, Route
         }
     }
     best.stats.order_rounds_run = run;
+    let orders_ms = t0.elapsed().as_secs_f64() * 1e3 - prepare_ms - first_ms;
+    let t_lns = Instant::now();
     if cfg.lns.rounds > 0 {
         best = lns::improve(board, cfg, best)?;
         best_q = detour::quality(board, &best);
     }
+    tracing::debug!(
+        prepare_ms,
+        first_ms,
+        orders = run,
+        orders_ms,
+        lns_ms = t_lns.elapsed().as_secs_f64() * 1e3,
+        "route passes"
+    );
     #[allow(clippy::cast_precision_loss)]
     {
         best.stats.detour_excess_mm = best_q.excess_um as f64 / 1000.0;
@@ -988,6 +1008,7 @@ pub fn route_prepared(prep: &Prepared, cfg: &RouterConfig) -> Result<RouteOutcom
         margin: cfg.margin,
         vm: vm.clone(),
         pour: pour::build(grid, board, cfg.pour_track_cost, &cfg.pour_avoid),
+        batch: cfg.batch,
     };
     let t1 = Instant::now();
     let (routes, nstats) =
@@ -1080,17 +1101,40 @@ pub fn route_prepared(prep: &Prepared, cfg: &RouterConfig) -> Result<RouteOutcom
     }
     // Gridless clean-up of the emitted copper (guarded by the oracle inside).
     // Redundant same-net copper loops go first, so the passes below see a tree.
+    let lap = Instant::now();
+    let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
+    let gate_loop_ms = ms(t2);
     let edit = topology::repair(original, &assemble(&per_net, &links, &escapes));
+    let topology_ms = ms(lap);
+    let lap = Instant::now();
     let edit = straighten::straighten(original, &edit);
+    let straighten1_ms = ms(lap);
+    let lap = Instant::now();
     // Vias move onto the lines of their traces, then the traces are straightened again.
     let edit = vias::relocate_vias_for(original, &edit, &|n| {
         cfg.via_in_pad && cfg.via_in_pad_nets.as_ref().is_none_or(|v| v.contains(&n))
     });
+    let vias_ms = ms(lap);
+    let lap = Instant::now();
     let edit = straighten::straighten(original, &edit);
+    let straighten2_ms = ms(lap);
+    let lap = Instant::now();
     // Short zig-zags and S-jogs the lattice leaves next to pads.
     let edit = straighten::dejog(original, &edit);
+    let dejog_ms = ms(lap);
+    let lap = Instant::now();
     // No trace bends 90°: every right angle becomes two 45° bends where exactly legal.
     let mut edit = chamfer::chamfer(original, &edit);
+    tracing::debug!(
+        gate_loop_ms,
+        topology_ms,
+        straighten1_ms,
+        vias_ms,
+        straighten2_ms,
+        dejog_ms,
+        chamfer_ms = ms(lap),
+        "post-pass timings"
+    );
     let gate_ms = t2.elapsed().as_secs_f64() * 1e3;
     failed.extend(per_net.iter().filter(|e| !e.3).map(|e| e.0));
     failed.extend(link_rips.iter().copied());
@@ -1374,3 +1418,6 @@ mod custom_rule_tests;
 
 #[cfg(test)]
 mod policy_tests;
+
+#[cfg(test)]
+mod batch_tests;

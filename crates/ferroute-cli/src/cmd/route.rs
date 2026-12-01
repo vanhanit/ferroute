@@ -152,6 +152,10 @@ pub struct RouteArgs {
     /// pour connectivity survives the refill (also `[routing] ripup_pour_nets = true`).
     #[arg(long)]
     pub ripup_pour_nets: bool,
+    /// Batched negotiation (experimental, GPU-shaped): search this many nets at a time
+    /// against a frozen congestion snapshot with the integer sweep search. Off by default.
+    #[arg(long, value_name = "SIZE", value_parser = clap::value_parser!(u32).range(1..))]
+    pub batch: Option<u32>,
 }
 
 /// `--seeds` value: how many seeds from `--seed` upward, or an explicit list.
@@ -386,6 +390,10 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
             via_in_pad,
             via_in_pad_budget,
             via_policy,
+            batch: a.batch.map(|size| ferroute_router::batch::BatchConfig {
+                size,
+                ..ferroute_router::batch::BatchConfig::default()
+            }),
             ..RouterConfig::default()
         },
         nudge: a.allow_move.then(|| {

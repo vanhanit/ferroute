@@ -176,6 +176,7 @@ pub fn run(c: &IpcCommand) -> Result<ExitCode> {
                 ripup_all: *ripup_all,
                 ripup_nets: ripup_nets.clone(),
                 ripup_pour_nets: *ripup_pour_nets,
+                batch: None,
             };
             let code = route_run(&args)?;
             client.revert_document(doc).context("RevertDocument (reload)")?;

@@ -7,6 +7,10 @@
 //! snapshot at the start of the batch; results are committed in priority order. Because
 //! batch members can neither read nor write each other's lattice cells, the outcome is
 //! **identical to fully sequential routing** for any thread count (INV-DET-1).
+//!
+//! With `NegotiationConfig::batch` set, batches instead hold a fixed number of nets (in
+//! iteration order, overlapping or not) searched against one frozen snapshot with the
+//! integer sweep search of [`crate::batch`]; still independent of the thread count.
 
 use crate::access::{Stub, Terminal};
 use crate::grid::{Grid, NodeIdx};
@@ -83,6 +87,8 @@ pub struct NegotiationConfig {
     pub vm: ViaModel,
     /// Pour-continuity costs ([`crate::pour`]); `None` = no refillable pour.
     pub pour: Option<crate::pour::PourCosts>,
+    /// Batched frozen-snapshot mode ([`crate::batch`]); `None` = per-net A*.
+    pub batch: Option<crate::batch::BatchConfig>,
 }
 
 /// Negotiation statistics.
@@ -98,6 +104,9 @@ pub struct NegotiationStats {
     pub overused_sites: Vec<(u32, u32, u32)>,
     /// Nets whose route was shortened / straightened by the smoothing pass.
     pub smoothed_nets: usize,
+    /// Batched-search statistics (only in batched mode).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch: Option<crate::batch::BatchStats>,
 }
 
 struct State {
@@ -204,27 +213,38 @@ fn reserve(
     r.via_sites = sites;
 }
 
-fn commit(st: &mut State, grid: &Grid, plan: &Plan, r: &NetRoute, sign: i32) {
+fn bump(o: &mut u16, sign: i32) {
+    *o = if sign > 0 { o.saturating_add(1) } else { o.saturating_sub(1) };
+}
+
+/// Occupancy counts a route contributes to (everything but `stub_used`).
+struct Counts<'a> {
+    sextra: &'a mut [u16],
+    nb: &'a mut [u16],
+    occ: &'a mut [u16],
+    hole_occ: &'a mut [u16],
+}
+
+/// Adds (`sign > 0`) or removes the occupancy of route `r` to / from `c`.
+fn apply_counts(
+    c: &mut Counts<'_>,
+    sconf: &[Vec<u32>],
+    snode: &[NodeIdx],
+    grid: &Grid,
+    plan: &Plan,
+    r: &NetRoute,
+    sign: i32,
+) {
     for &s in &r.stubs {
-        let u = &mut st.stub_used[s as usize];
-        *u = if sign > 0 { u.saturating_add(1) } else { u.saturating_sub(1) };
-        for k in 0..st.sconf[s as usize].len() {
-            let t = st.sconf[s as usize][k];
-            let n = st.snode[t as usize] as usize;
-            st.sextra[n] = if sign > 0 {
-                st.sextra[n].saturating_add(1)
-            } else {
-                st.sextra[n].saturating_sub(1)
-            };
+        for &t in &sconf[s as usize] {
+            bump(&mut c.sextra[snode[t as usize] as usize], sign);
         }
     }
     for &n in &r.base {
-        let o = &mut st.nb[n as usize];
-        *o = if sign > 0 { o.saturating_add(1) } else { o.saturating_sub(1) };
+        bump(&mut c.nb[n as usize], sign);
     }
     for &n in &r.reserved {
-        let o = &mut st.occ[n as usize];
-        *o = if sign > 0 { o.saturating_add(1) } else { o.saturating_sub(1) };
+        bump(&mut c.occ[n as usize], sign);
     }
     let rh = ball(plan.rh);
     for &v in &r.vias {
@@ -233,11 +253,45 @@ fn commit(st: &mut State, grid: &Grid, plan: &Plan, r: &NetRoute, sign: i32) {
             let (x, y) = (i64::from(i) + i64::from(di), i64::from(j) + i64::from(dj));
             if x >= 0 && y >= 0 && x < i64::from(grid.nx) && y < i64::from(grid.ny) {
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let o = &mut st.hole_occ[(y as u32 * grid.nx + x as u32) as usize];
-                *o = if sign > 0 { o.saturating_add(1) } else { o.saturating_sub(1) };
+                bump(&mut c.hole_occ[(y as u32 * grid.nx + x as u32) as usize], sign);
             }
         }
     }
+}
+
+fn commit(st: &mut State, grid: &Grid, plan: &Plan, r: &NetRoute, sign: i32) {
+    for &s in &r.stubs {
+        bump(&mut st.stub_used[s as usize], sign);
+    }
+    let mut c = Counts {
+        sextra: &mut st.sextra,
+        nb: &mut st.nb,
+        occ: &mut st.occ,
+        hole_occ: &mut st.hole_occ,
+    };
+    apply_counts(&mut c, &st.sconf, &st.snode, grid, plan, r, sign);
+}
+
+/// Batched mode: the frozen snapshot as one net sees it -- the current occupancy without
+/// the net's own previous route (what sequential rip-up and re-route would show it).
+struct Snapshot {
+    sextra: Vec<u16>,
+    nb: Vec<u16>,
+    occ: Vec<u16>,
+    hole_occ: Vec<u16>,
+}
+
+fn snapshot_without(st: &State, grid: &Grid, plan: &Plan, own: &NetRoute) -> Snapshot {
+    let mut s = Snapshot {
+        sextra: st.sextra.clone(),
+        nb: st.nb.clone(),
+        occ: st.occ.clone(),
+        hole_occ: st.hole_occ.clone(),
+    };
+    let mut c =
+        Counts { sextra: &mut s.sextra, nb: &mut s.nb, occ: &mut s.occ, hole_occ: &mut s.hole_occ };
+    apply_counts(&mut c, &st.sconf, &st.snode, grid, plan, own, -1);
+    s
 }
 
 /// A node is overused when some net has a base node there and at least two nets
@@ -397,7 +451,15 @@ fn route_one(
     pres_fac: f32,
     vm: &ViaModel,
     pour: Option<&crate::pour::PourCosts>,
-) -> (NetRoute, u64) {
+    own_prev: Option<&NetRoute>,
+) -> (NetRoute, u64, crate::batch::BatchStats) {
+    // Batched mode (`own_prev` = the net's route in the frozen snapshot): search against
+    // the snapshot without the net's own previous copper.
+    let batched = own_prev.is_some();
+    let snap = own_prev.map(|r| snapshot_without(st, grid, plan, r));
+    let mut bstats = crate::batch::BatchStats::default();
+    // The net's step costs, shared by its searches (the snapshot is frozen meanwhile).
+    let mut tables: Option<crate::batch::Tables> = None;
     let cp = &plan.classes[job.class];
     let k_offs = ball(cp.k);
     let rv_offs = ball(cp.rv);
@@ -409,10 +471,10 @@ fn route_one(
         own_edges: &no_edges,
         grid,
         leg: &legal[job.class],
-        occ: &st.occ,
-        nb: &st.nb,
-        sextra: &st.sextra,
-        hole_occ: &st.hole_occ,
+        occ: snap.as_ref().map_or(&st.occ, |s| &s.occ),
+        nb: snap.as_ref().map_or(&st.nb, |s| &s.nb),
+        sextra: snap.as_ref().map_or(&st.sextra, |s| &s.sextra),
+        hole_occ: snap.as_ref().map_or(&st.hole_occ, |s| &s.hole_occ),
         hist: &st.hist,
         pres_fac: pres_fac * job.cong_scale.max(0.0),
         costs: job.costs,
@@ -552,7 +614,22 @@ fn route_one(
         let tmap: FxHashMap<NodeIdx, TargetInfo> =
             term_of.keys().filter_map(|&n| target(n).map(|t| (n, t))).collect();
         let target_now = |n: NodeIdx| tmap.get(&n).copied();
-        let Some(path) = astar(&ctx, &sources, &target_now, tbox) else {
+        let found = if batched {
+            let tlist: Vec<(NodeIdx, TargetInfo)> = tmap.iter().map(|(&n, &t)| (n, t)).collect();
+            let o = crate::batch::search(&ctx, &sources, &tlist, tbox, &mut tables);
+            if o.fallback {
+                bstats.fallbacks += 1;
+            } else {
+                bstats.searches += 1;
+                bstats.rounds_total += u64::from(o.rounds);
+                bstats.rounds_max = bstats.rounds_max.max(o.rounds);
+                bstats.peak_bytes = bstats.peak_bytes.max(o.bytes);
+            }
+            o.path
+        } else {
+            astar(&ctx, &sources, &target_now, tbox)
+        };
+        let Some(path) = found else {
             break;
         };
         let (start, end) = (path[0], path[path.len() - 1]);
@@ -579,7 +656,7 @@ fn route_one(
     used_stubs.dedup();
     route.stubs = used_stubs;
     reserve(grid, plan, vm, &legal[job.class], job.net, job.class, stubs, &mut route);
-    (route, searches)
+    (route, searches, bstats)
 }
 
 /// Runs PathFinder. Returns one route per job (empty and `complete = false` for nets
@@ -608,7 +685,8 @@ pub fn negotiate(
         hist: vec![0.0; grid.len()],
     };
     let mut routes: Vec<NetRoute> = vec![NetRoute::default(); jobs.len()];
-    let mut margins: Vec<u32> = vec![cfg.margin; jobs.len()];
+    let mut margins: Vec<u32> = vec![cfg.batch.map_or(cfg.margin, |b| b.margin); jobs.len()];
+    let mut bstats = cfg.batch.map(|_| crate::batch::BatchStats::default());
     let mut attempted: Vec<bool> = vec![false; jobs.len()];
     let mut stats = NegotiationStats::default();
     let rho = plan.max_radius() + 1;
@@ -639,6 +717,16 @@ pub fn negotiate(
             let mut boxes: Vec<IBox> = Vec::new();
             while k < todo.len() {
                 let j = todo[k];
+                if let Some(bc) = cfg.batch {
+                    // Batched mode: a fixed number of nets per frozen snapshot, overlapping
+                    // or not (conflicts are negotiated away in later iterations).
+                    if batch.len() >= bc.size.max(1) as usize {
+                        break;
+                    }
+                    batch.push(j);
+                    k += 1;
+                    continue;
+                }
                 let mut fb = inflate(jobs[j].tbox, margins[j] + rho, grid);
                 if let Some(b) = routes[j].bbox {
                     fb = union_box(fb, inflate(b, rho, grid));
@@ -653,11 +741,18 @@ pub fn negotiate(
             }
             stats.batches += 1;
             stats.max_batch = stats.max_batch.max(u32::try_from(batch.len()).unwrap_or(u32::MAX));
-            for &j in &batch {
-                let old = std::mem::take(&mut routes[j]);
-                commit(&mut st, grid, plan, &old, -1);
+            // Sequential batches rip their nets up before searching; batched mode keeps the
+            // snapshot frozen (each net excludes only its own previous route).
+            if cfg.batch.is_none() {
+                for &j in &batch {
+                    let old = std::mem::take(&mut routes[j]);
+                    commit(&mut st, grid, plan, &old, -1);
+                }
             }
-            let results: Vec<(NetRoute, u64)> = batch
+            if let Some(b) = bstats.as_mut() {
+                b.batches += 1;
+            }
+            let results: Vec<(NetRoute, u64, crate::batch::BatchStats)> = batch
                 .par_iter()
                 .map(|&j| {
                     route_one(
@@ -671,11 +766,17 @@ pub fn negotiate(
                         pres_fac,
                         &cfg.vm,
                         cfg.pour.as_ref(),
+                        cfg.batch.map(|_| &routes[j]),
                     )
                 })
                 .collect();
-            for (&j, (r, s)) in batch.iter().zip(results) {
+            for (&j, (r, s, bs)) in batch.iter().zip(results) {
                 stats.searches += s;
+                if let Some(b) = bstats.as_mut() {
+                    b.merge(&bs);
+                    let old = std::mem::take(&mut routes[j]);
+                    commit(&mut st, grid, plan, &old, -1);
+                }
                 commit(&mut st, grid, plan, &r, 1);
                 attempted[j] = true;
                 if !r.complete {
@@ -707,6 +808,7 @@ pub fn negotiate(
         }
         pres_fac *= cfg.pres_fac_mult;
     }
+    stats.batch = bstats;
     stats.overused_after_negotiation = (0..st.occ.len()).filter(|&n| overused(&st, n)).count()
         + (0..st.stub_used.len())
             .filter(|&k| {
