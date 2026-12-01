@@ -55,28 +55,57 @@ fn track_of_another_net_crossing_a_fill_is_a_violation() {
     assert!(v[0].introduced);
 }
 
+/// Fill edge at y = 12 mm; a routed track of net `net` whose copper edge is `gap` below it.
+fn track_below_fill(net: NetId, gap: i64) -> Track {
+    let y = 12_000_000 - gap - 125_000;
+    track(Point::new(15_000_000, y), Point::new(25_000_000, y), net, 0, Origin::Routed)
+}
+
 #[test]
-fn clearance_to_the_fill_edge_uses_the_rules_not_the_zone_local_clearance() {
-    // KiCad 10 never consults a zone's own `(connect_pads (clearance ..))` for other-net
-    // copper (neither DRC nor the filler do): only net class / custom rules apply.
+fn clearance_to_the_fill_edge_is_the_larger_of_rules_and_zone_local_clearance() {
+    // KiCad 10 (`DRC_ENGINE::EvalRules`): without an explicit custom rule, the zone's own
+    // `(connect_pads (clearance ..))` is max'ed with the net-class clearance.
     let (mut board, _, a, _) = board(PadConnection::ThermalRelief);
     board.rules.classes[0].clearance = 100_000;
-    // Fill edge at y = 12 mm; track copper edge (half width 0.125) at the given gap.
-    let y = |gap: i64| 12_000_000 - gap - 125_000;
-    let at = |gap: i64| {
-        track(Point::new(15_000_000, y(gap)), Point::new(25_000_000, y(gap)), a, 0, Origin::Routed)
-    };
-    board.tracks.push(at(300_000));
+    board.tracks.push(track_below_fill(a, 300_000));
     assert!(check(&board, &DrcConfig::default()).is_clean());
-    // Gap 0.15 mm: below the zone's own 0.2 mm but above the 0.1 mm rule: clean.
-    board.tracks[0] = at(150_000);
-    assert!(check(&board, &DrcConfig::default()).is_clean());
-    // Gap 0.05 mm: below the rule clearance.
-    board.tracks[0] = at(50_000);
+    // Gap 0.15 mm: above the 0.1 mm rule but below the zone's own 0.2 mm.
+    board.tracks[0] = track_below_fill(a, 150_000);
     let r = check(&board, &DrcConfig::default());
     assert_eq!(r.count(ViolationKind::Clearance), 1, "{:#?}", r.violations);
-    assert!((r.violations[0].actual - 50_000.0).abs() < 1.0);
-    assert_eq!(r.violations[0].required, 100_000);
+    assert!((r.violations[0].actual - 150_000.0).abs() < 1.0);
+    assert_eq!(r.violations[0].required, 200_000);
+    // A net class wider than the zone clearance wins.
+    board.rules.classes[0].clearance = 250_000;
+    board.tracks[0] = track_below_fill(a, 220_000);
+    let r = check(&board, &DrcConfig::default());
+    assert_eq!(r.count(ViolationKind::Clearance), 1, "{:#?}", r.violations);
+    assert_eq!(r.violations[0].required, 250_000);
+}
+
+#[test]
+fn a_matching_custom_clearance_rule_replaces_the_zone_local_clearance() {
+    use ferroute_board::custom::{Cond, ConstraintKind, CustomRule, Limits, Severity};
+    // KiCad: an explicit (non-implicit) rule wins outright; local clearances are not max'ed.
+    let (mut board, _, a, _) = board(PadConnection::ThermalRelief);
+    board.rules.classes[0].clearance = 100_000;
+    board.rules.custom.push(CustomRule {
+        name: "all".into(),
+        condition: Cond::True,
+        layer: None,
+        constraints: vec![(
+            ConstraintKind::Clearance,
+            Limits { min: Some(120_000), ..Limits::default() },
+        )],
+        severity: Severity::Error,
+    });
+    board.tracks.push(track_below_fill(a, 150_000));
+    let r = check(&board, &DrcConfig::default());
+    assert!(r.is_clean(), "{:#?}", r.violations);
+    board.tracks[0] = track_below_fill(a, 110_000);
+    let r = check(&board, &DrcConfig::default());
+    assert_eq!(r.count(ViolationKind::Clearance), 1, "{:#?}", r.violations);
+    assert_eq!(r.violations[0].required, 120_000);
 }
 
 #[test]
@@ -169,4 +198,44 @@ fn existing_copper_gets_a_micron_of_slack_but_new_copper_does_not() {
     assert!(check(&board, &DrcConfig::default()).is_clean());
     board.tracks[0] = t(Origin::Routed);
     assert_eq!(check(&board, &DrcConfig::default()).count(ViolationKind::Clearance), 1);
+}
+
+#[test]
+fn bare_npth_holes_use_the_rules_not_the_zone_local_clearance() {
+    use ferroute_board::builder::PadSpec;
+    use ferroute_board::{Drill, PadShape, Side};
+    // KiCad tests a hole without copper against a pour with the hole-clearance rule; the
+    // zone's own clearance is only max'ed into the copper clearance constraint.
+    let gap = 150_000; // between the 0.1 mm rule and the zone's own 0.2 mm
+    let d = 1_000_000;
+    let mut b = BoardBuilder::new(mm(30), mm(20), 2);
+    let gnd = b.net("GND");
+    // Hole edge `gap` below the fill edge at y = 12 mm.
+    let c = Point::new(10_000_000, 12_000_000 - gap - d / 2);
+    let spec = PadSpec {
+        number: "".into(),
+        local_pos: Point::new(0, 0),
+        shape: PadShape::Circle { diameter: d },
+        drill: Some(d),
+        net: NetId::NONE,
+    };
+    b.footprint("H1", c, 0.0, Side::Front, &[spec]);
+    let mut board = b.build();
+    board.rules.classes[0].clearance = 100_000;
+    board.rules.hole_clearance = 100_000;
+    let (fill_board, ..) = self::board(PadConnection::ThermalRelief);
+    board.zones = fill_board.zones;
+    board.zones[0].net = gnd;
+    let pad = board.footprints[0].pads[0];
+    board.pads[pad.idx()].drill = Some(Drill::round(d, false));
+    let r = check(&board, &DrcConfig::default());
+    assert_eq!(r.count(ViolationKind::Clearance), 0, "{:#?}", r.violations);
+    // The same pad plated (copper on every layer): the zone's 0.2 mm applies.
+    board.pads[pad.idx()].drill = Some(Drill::round(d, true));
+    let r = check(&board, &DrcConfig::default());
+    assert_eq!(r.count(ViolationKind::Clearance), 1, "{:#?}", r.violations);
+    assert_eq!(
+        r.violations.iter().find(|v| v.kind == ViolationKind::Clearance).unwrap().required,
+        200_000
+    );
 }

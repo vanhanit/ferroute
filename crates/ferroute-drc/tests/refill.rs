@@ -231,3 +231,39 @@ fn a_neck_between_two_vias_is_removed_from_the_fill() {
     assert!(at(10_500_000, 14_000_000), "open copper above the row stays");
     assert!(!at(10_500_000, 15_000_000), "the 0.15 mm neck must be opened away");
 }
+
+#[test]
+fn refilled_polygons_have_no_near_coincident_vertices() {
+    // Round obstacles (vias) leave boolean intersection vertices nanometres apart unless the
+    // refill thins them out; KiCad's fill triangulation misreads those as overlaps.
+    let (mut board, _, a) = board();
+    for (i, x) in [60, 95, 130, 165, 210, 245].into_iter().enumerate() {
+        let y = if i % 2 == 0 { 140 } else { 160 };
+        board.vias.push(ferroute_board::Via {
+            pos: pt10(x, y),
+            diameter: 600_000,
+            drill: 300_000,
+            layers: LayerSet::all(2),
+            kind: ferroute_board::ViaKind::Through,
+            net: a,
+            locked: false,
+            origin: Origin::Routed,
+        });
+    }
+    let after = refilled(&board);
+    let gap2 = u128::from(ferroute_drc::refill::VERTEX_GAP_NM.unsigned_abs()).pow(2);
+    let mut checked = 0;
+    for p in &after.zones[0].fills[0].polys {
+        let n = p.pts.len();
+        let edges: Vec<(Point, Point)> = (0..n).map(|i| (p.pts[i], p.pts[(i + 1) % n])).collect();
+        for &(u, v) in &edges {
+            // Hole bridges are zero-width double edges; everything else must be >= the gap.
+            let bridge = edges.contains(&(v, u));
+            assert!(bridge || (v - u).norm2() >= gap2, "vertices {u:?} {v:?} too close");
+            checked += 1;
+        }
+    }
+    assert!(checked > 6 * 8, "the vias must have cut holes into the pour");
+    let rep = check(&after, &DrcConfig::default());
+    assert!(rep.is_clean(), "{:#?}", rep.violations);
+}

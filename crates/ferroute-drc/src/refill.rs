@@ -27,10 +27,28 @@ use crate::connectivity::CONTACT_TOLERANCE;
 use crate::{BucketGrid, CopperItem, ItemRef, copper_items};
 use ferroute_board::{Board, IslandRemoval, LayerId, NetId, Zone, ZoneFill};
 use ferroute_geom::boolean::{
-    Region, SAFETY_NM, bridge, circumscribed, difference, intersection, offset, offset_bevel,
-    regions_of,
+    ANY_SWEEPS, Region, SAFETY_NM, bridge, circumscribed, difference, offset, offset_bevel,
+    regions_of, simplify,
 };
 use ferroute_geom::{Coord, Polygon, Rect};
+
+/// Smallest distance between consecutive vertices of a refilled polygon: KiCad 10
+/// triangulates stored fills for its DRC and misreads near-coincident vertices (a few nm
+/// apart) as overlaps. Below this gap a vertex goes whatever its turn.
+pub const VERTEX_GAP_NM: Coord = 20;
+
+/// Convex vertices (cutting them only removes copper) closer than this to a neighbour go.
+pub const CONVEX_GAP_NM: Coord = 1_000;
+
+/// Extra erosion of a refilled fill: covers the boundary drift of the turn-independent
+/// vertex drops (`ANY_SWEEPS * VERTEX_GAP_NM`), sliver holes filled up to an inradius of
+/// `VERTEX_GAP_NM` (boolean artefacts KiCad's triangulation mishandles) and vertex rounding.
+#[allow(clippy::cast_possible_wrap)]
+const THIN_MARGIN_NM: Coord = ANY_SWEEPS as Coord * VERTEX_GAP_NM + VERTEX_GAP_NM + SAFETY_NM + 7;
+
+/// Thin-out / thermal-relief rounds per fill polygon (each isolating round removes copper,
+/// so it converges; a pad isolated last is cut by a polygon, not a boolean sliver).
+const RELIEF_ROUNDS: usize = 4;
 
 /// Result of [`refill_zones`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -109,7 +127,13 @@ impl Ctx<'_> {
             .into_iter()
             .filter_map(|k| {
                 let it = &self.items[k];
-                let req = crate::zones::zone_clearance(self.board, self.zone.net, layer, it.net);
+                let req = crate::zones::zone_clearance(
+                    self.board,
+                    self.zone.net,
+                    crate::zones::zone_local_for(self.board, self.zone.clearance, it.item),
+                    layer,
+                    &crate::item_ctx(self.board, it.item, it.net),
+                );
                 let c = circumscribed(&it.hull, req);
                 (c.bbox()?.intersects(bb) && poly.intersects(&c)).then_some(c)
             })
@@ -131,7 +155,18 @@ impl Ctx<'_> {
             let old = regions_of(std::slice::from_ref(poly));
             let mut regions = difference(&old, &obs);
             regions = self.open(regions);
-            regions = self.relieve(&old, regions, &obs, fill.layer, notes);
+            // Thin out near-coincident vertices (they break KiCad's fill triangulation, which
+            // its DRC collides against; `simplify` only removes copper). The relief check
+            // judges the final geometry: an isolating cut adds boolean vertices, so thin out
+            // again and re-check until no pad needs isolating.
+            for _ in 0..RELIEF_ROUNDS {
+                regions = simplify(&regions, VERTEX_GAP_NM, CONVEX_GAP_NM, VERTEX_GAP_NM);
+                let isolated = notes.len();
+                regions = self.relieve(&old, regions, &obs, fill.layer, notes);
+                if notes.len() == isolated {
+                    break;
+                }
+            }
             for r in regions {
                 if !self.keeps(&r, fill.layer) {
                     continue;
@@ -207,14 +242,20 @@ impl Ctx<'_> {
     /// Morphological opening by the zone's `min_thickness` (never grows the copper).
     fn open(&self, regions: Vec<Region>) -> Vec<Region> {
         let t = self.zone.min_thickness;
-        if t <= 10 || regions.is_empty() {
+        if regions.is_empty() {
             return regions;
+        }
+        if t <= 10 {
+            return offset(&regions, -THIN_MARGIN_NM);
         }
         let r = (t - 10) / 2;
         // Bevelled grow: a mitred one would restore the acute tips of a neck between two
         // round obstacles and leave necks KiCad's own fill removes.
-        let opened = offset_bevel(&offset(&regions, -r), r);
-        intersection(&opened, &regions)
+        // The bevelled grow never passes the true (round) opening, and the extra erosion
+        // absorbs vertex rounding, so the result lies inside `regions` without a final
+        // intersection (which would put vertices nanometres apart along every edge).
+        // `THIN_MARGIN_NM` also leaves room for the vertex thinning of `simplify`.
+        offset_bevel(&offset(&regions, -(r + THIN_MARGIN_NM)), r)
     }
 
     /// Island policy: `true` when the region stays.
@@ -414,8 +455,13 @@ pub fn pour_splits(board: &Board, refill: &Refill) -> Vec<PourSplit> {
                     continue;
                 }
                 let zone = &board.zones[zi];
-                let reach =
-                    crate::zones::zone_clearance(board, net, layer, it.net) + zone.min_thickness;
+                let reach = crate::zones::zone_clearance(
+                    board,
+                    net,
+                    crate::zones::zone_local_for(board, zone.clearance, it.item),
+                    layer,
+                    &crate::item_ctx(board, it.item, it.net),
+                ) + zone.min_thickness;
                 if !it.bbox.intersects(bb.inflate(reach))
                     || !new_index[pi].hull_violates(&it.hull, reach)
                 {

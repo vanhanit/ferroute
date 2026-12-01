@@ -552,6 +552,17 @@ impl crate::DesignRules {
         self.resolve(board, ConstraintKind::Clearance, a, Some(b), base)
     }
 
+    /// `true` when an explicit custom clearance rule certainly applies to the pair. KiCad
+    /// then takes that rule's value outright; otherwise local clearances (a zone's own
+    /// clearance) are max'ed with the implicit net-class value.
+    #[must_use]
+    pub fn clearance_rule_decides(&self, board: &Board, a: &ItemCtx, b: &ItemCtx) -> bool {
+        self.custom.iter().any(|r| {
+            r.limits(ConstraintKind::Clearance).and_then(|l| l.min).is_some()
+                && r.matches(board, a, Some(b)) == Tri::True
+        })
+    }
+
     /// [`Self::clearance_for`], maximised over `layers` (each layer is tested separately by
     /// KiCad; the geometric distance is layer independent).
     #[must_use]

@@ -159,6 +159,109 @@ pub fn offset_bevel(regions: &[Region], d: Coord) -> Vec<Region> {
     shapes.outline(&style).map(regions_from).unwrap_or_default()
 }
 
+/// Thins out near-coincident ring vertices (they make KiCad's fill triangulation, which its
+/// DRC collides against, misreport overlaps). A vertex closer than `any` to a neighbour is
+/// dropped whatever its turn (the boundary moves by less than `any`, so the result stays
+/// inside `r ⊕ any`: erode first by more than that); one closer than `convex` is dropped
+/// only where it is convex on the copper side (or collinear), which just cuts a corner off
+/// the copper. An outer ring left with fewer than three vertices drops its region; holes
+/// are dropped only when every point of the hole is provably within `fill` of its boundary
+/// ([`thin_hole`]: boolean sliver artefacts), so the caller must erode by `fill` more.
+/// Turn-independent drops happen in at most
+/// [`ANY_SWEEPS`] sweeps, so the boundary moves by less than `ANY_SWEEPS * any` in total.
+#[must_use]
+pub fn simplify(regions: &[Region], any: Coord, convex: Coord, fill: Coord) -> Vec<Region> {
+    let a2 = u128::from(any.unsigned_abs()).pow(2);
+    let e2 = u128::from(convex.unsigned_abs()).pow(2);
+    // `copper_left`: the copper lies left of the ring's direction of travel.
+    let ring = |r: &[Point], copper_left: bool| -> Option<Vec<Point>> {
+        let mut pts = r.to_vec();
+        let mut sweep = 0usize;
+        loop {
+            let n = pts.len();
+            if n < 3 {
+                return None;
+            }
+            let mut keep = vec![true; n];
+            let mut dropped = false;
+            for i in 0..n {
+                let (p, q, nx) = (pts[(i + n - 1) % n], pts[i], pts[(i + 1) % n]);
+                // Never drop two neighbours in one sweep (the ring wraps: vertex n - 1 also
+                // checks vertex 0): each decision sees its true neighbours.
+                let (dp, dn) = ((q - p).norm2(), (nx - q).norm2());
+                if !keep[(i + n - 1) % n] || !keep[(i + 1) % n] || dp >= e2 && dn >= e2 {
+                    continue;
+                }
+                let o = orient(p, q, nx);
+                let convex = if copper_left { o >= 0 } else { o <= 0 };
+                // Turn-independent drops only in the first sweeps: within one sweep no two
+                // neighbours go, so the boundary moves by less than `any` per sweep.
+                if convex || sweep < ANY_SWEEPS && (dp < a2 || dn < a2) {
+                    keep[i] = false;
+                    dropped = true;
+                }
+            }
+            if !dropped {
+                return Some(pts);
+            }
+            let left = keep.iter().filter(|&&k| k).count();
+            if left < 3 {
+                return None;
+            }
+            pts = pts.into_iter().zip(keep).filter_map(|(p, k)| k.then_some(p)).collect();
+            sweep += 1;
+        }
+    };
+    regions
+        .iter()
+        .filter_map(|g| {
+            let outer_ccw = ring_area2(&g.outer) > 0;
+            let outer = ring(&g.outer, outer_ccw)?;
+            let holes = g
+                .holes
+                .iter()
+                .filter(|h| !thin_hole(h, fill))
+                .map(|h| {
+                    // Copper is outside a hole: left of travel when the hole runs clockwise.
+                    // Dropping a hole would add copper: a hole that cannot be thinned stays.
+                    let h_ccw = ring_area2(h) > 0;
+                    ring(h, !h_ccw).unwrap_or_else(|| h.clone())
+                })
+                .collect();
+            Some(Region { outer, holes })
+        })
+        .collect()
+}
+
+/// `true` when the inradius of hole ring `h` is provably at most `fill`, from exact integer
+/// bounds: a convex ring has inradius `r <= 2A / P`, and its perimeter `P` is at least the
+/// sum of the Chebyshev edge lengths; any simple ring contains its incircle, so
+/// `pi * r^2 <= A` and `A <= 3 * fill^2` suffices.
+fn thin_hole(h: &[Point], fill: Coord) -> bool {
+    let n = h.len();
+    if fill <= 0 || n < 3 {
+        return n < 3 && fill > 0;
+    }
+    let area2 = ring_area2(h).unsigned_abs();
+    let f = u128::from(fill.unsigned_abs());
+    if area2 <= 6 * f * f {
+        return true;
+    }
+    let turns = (0..n).map(|i| orient(h[i], h[(i + 1) % n], h[(i + 2) % n]));
+    let convex = turns.clone().all(|o| o >= 0) || turns.into_iter().all(|o| o <= 0);
+    let cheb: u128 = (0..n)
+        .map(|i| {
+            let d = h[(i + 1) % n] - h[i];
+            u128::from(d.x.unsigned_abs().max(d.y.unsigned_abs()))
+        })
+        .sum();
+    // 2A = area2 / 1 (ring_area2 is twice the area): r <= area2 / P <= area2 / cheb.
+    convex && area2 <= f * cheb
+}
+
+/// Sweeps of [`simplify`] that may drop a vertex whatever its turn.
+pub const ANY_SWEEPS: usize = 4;
+
 const SEC_PI_32: f64 = 1.004_838_572_376_311_4;
 
 #[rustfmt::skip]
@@ -301,6 +404,116 @@ mod tests {
 
     fn area2(rs: &[Region]) -> i128 {
         rs.iter().map(Region::area2).sum()
+    }
+
+    /// Consecutive vertex pairs (closing pair included) closer than `eps`.
+    fn near_pairs(rs: &[Region], eps: Coord) -> usize {
+        let e2 = u128::from(eps.unsigned_abs()).pow(2);
+        let count = |r: &[Point]| {
+            (0..r.len()).filter(|&i| (r[(i + 1) % r.len()] - r[i]).norm2() < e2).count()
+        };
+        rs.iter().map(|g| count(&g.outer) + g.holes.iter().map(|h| count(h)).sum::<usize>()).sum()
+    }
+
+    #[test]
+    fn simplify_cuts_near_coincident_convex_corners_and_keeps_dents_and_holes() {
+        // Counter-clockwise square (copper on the left) with a doubled convex corner at
+        // (1000, 0) and a near-coincident dent pair on the top edge.
+        let r = Region {
+            outer: vec![
+                Point::new(0, 0),
+                Point::new(998, 0),
+                Point::new(1000, 2),
+                Point::new(1000, 1000),
+                Point::new(600, 1000),
+                Point::new(599, 997),
+                Point::new(598, 1000),
+                Point::new(0, 1000),
+            ],
+            holes: vec![vec![Point::new(400, 400), Point::new(401, 400), Point::new(400, 401)]],
+        };
+        let s = simplify(std::slice::from_ref(&r), 0, 10, 0);
+        assert_eq!(s.len(), 1);
+        assert!(
+            !s[0].outer.contains(&Point::new(998, 0)) || !s[0].outer.contains(&Point::new(1000, 2))
+        );
+        // The dent (599, 997) is reflex on the copper side: removing it would add copper.
+        assert!(s[0].outer.contains(&Point::new(599, 997)));
+        // ... unless it is within `any` of a neighbour (the caller eroded by more first).
+        let t = simplify(std::slice::from_ref(&r), 5, 10, 0);
+        let outer = Region { outer: t[0].outer.clone(), holes: Vec::new() };
+        assert_eq!(near_pairs(&[outer], 5), 0, "{:?}", t[0].outer);
+        assert_eq!(s[0].holes.len(), 1, "a hole is never dropped");
+        assert_eq!(area2(&intersection(&s, &[r])), area2(&s), "never grows");
+    }
+
+    #[test]
+    fn simplify_fills_sliver_holes_whose_inradius_is_provably_small() {
+        let square = vec![
+            Point::new(0, 0),
+            Point::new(100_000, 0),
+            Point::new(100_000, 100_000),
+            Point::new(0, 100_000),
+        ];
+        // A 25 µm long, ~2 nm wide triangle (boolean artefact) and a real 10 µm hole.
+        let sliver = vec![
+            Point::new(20_000, 50_000),
+            Point::new(45_000, 50_002),
+            Point::new(20_001, 50_004),
+        ];
+        let real = vec![
+            Point::new(60_000, 60_000),
+            Point::new(70_000, 60_000),
+            Point::new(70_000, 70_000),
+            Point::new(60_000, 70_000),
+        ];
+        let r = Region { outer: square, holes: vec![sliver, real.clone()] };
+        let s = simplify(std::slice::from_ref(&r), 20, 1_000, 20);
+        assert_eq!(s[0].holes.len(), 1, "the sliver goes, the real hole stays");
+        assert_eq!(ring_area2(&s[0].holes[0]).abs(), ring_area2(&real).abs());
+        // Without hole filling both stay.
+        assert_eq!(simplify(std::slice::from_ref(&r), 20, 1_000, 0)[0].holes.len(), 2);
+    }
+
+    #[test]
+    fn opened_and_simplified_fill_stays_inside_the_region_with_few_near_vertices() {
+        // Fill-like regions: a square minus random circumscribed disks (round obstacles),
+        // opened like the refill does (bevelled grow, no final intersection).
+        let eps = 1_000;
+        let mut rng = Rng::new(0x51_4d_50);
+        let (mut before, mut after) = (0usize, 0usize);
+        for _ in 0..40 {
+            let base = regions_of(&[sq(0, 0, 2_000_000, 2_000_000)]);
+            let obs: Vec<Polygon> = (0..12)
+                .map(|_| {
+                    let c = Point::new(
+                        i64::try_from(rng.below(2_000_000)).unwrap(),
+                        i64::try_from(rng.below(2_000_000)).unwrap(),
+                    );
+                    let r = 50_000 + i64::try_from(rng.below(150_000)).unwrap();
+                    circumscribed(&Hull::disk(c, r), 0)
+                })
+                .collect();
+            let cut = difference(&base, &obs);
+            let any = 20;
+            #[allow(clippy::cast_possible_wrap)]
+            let margin = ANY_SWEEPS as Coord * any + any + SAFETY_NM;
+            let opened = offset_bevel(&offset(&cut, -(45_000 + margin)), 45_000);
+            // The opening alone already stays inside the cut region.
+            assert_eq!(area2(&intersection(&opened, &cut)), area2(&opened));
+            let s = simplify(&opened, any, eps, any);
+            // S ⊆ cut  ⇔  area(S ∩ cut) == area(S): the turn-independent drops move the
+            // boundary by < ANY_SWEEPS * any <= margin.
+            assert_eq!(area2(&intersection(&s, &cut)), area2(&s), "simplify left the region");
+            assert_eq!(near_pairs(&s, 1), 0, "no duplicate vertices");
+            assert!(area2(&s) > area2(&opened) * 999 / 1000, "simplify lost real copper");
+            before += near_pairs(&opened, eps);
+            after += near_pairs(&s, eps);
+        }
+        assert!(before > 0, "the test regions must contain near-coincident vertices");
+        // Convex near pairs go (about 70 %); reflex ones stay, as removing them would add
+        // copper.
+        assert!(after * 2 <= before, "near pairs {before} -> {after}");
     }
 
     #[test]

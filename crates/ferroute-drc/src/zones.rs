@@ -61,26 +61,41 @@ pub fn obstacle_fills(board: &Board) -> Vec<FillPoly<'_>> {
     f
 }
 
-/// Required gap between copper of net `zone_net` poured on `layer` and an item of net
-/// `other`: the rules engine value (net classes, pad/footprint overrides and `.kicad_dru`
-/// custom rules; the other item's kind is unknown, so kind-dependent rules apply
-/// conservatively). The zone's own `(connect_pads (clearance ..))` is deliberately *not*
-/// part of it: KiCad 10 consults it neither in DRC (`DRC_ENGINE::EvalRules` only reads
-/// `GetClearanceOverrides`, which a zone does not provide) nor in the filler
-/// (`ZONE_FILLER` knockouts use `EvalRules` only; the zone value matters just for
-/// unconnected same-net pads). The DRC and the refill both use this — one definition.
+/// Required gap between copper of net `zone_net` poured on `layer` by a zone whose own
+/// `(connect_pads (clearance ..))` is `zone_local`, and the item `other` (its kind may be
+/// unknown: kind-dependent rules then apply conservatively). As KiCad 10
+/// (`DRC_ENGINE::EvalRules`): a custom rule that certainly matches wins outright; otherwise
+/// the zone's own clearance is max'ed with the rules engine value (net classes, pad and
+/// footprint overrides, rules that may match). The DRC and the refill both use this.
 #[must_use]
-pub fn zone_clearance(board: &Board, zone_net: NetId, layer: LayerId, other: NetId) -> Coord {
+pub fn zone_clearance(
+    board: &Board,
+    zone_net: NetId,
+    zone_local: Coord,
+    layer: LayerId,
+    other: &ItemCtx,
+) -> Coord {
     let a =
         ItemCtx { net: Some(zone_net), kind: Some(ItemType::Zone), ..ItemCtx::UNKNOWN }.on(layer);
-    let b = ItemCtx { net: Some(other), ..ItemCtx::UNKNOWN }.on(layer);
-    board.rules.clearance_for(board, &a, &b)
+    let b = other.on(layer);
+    let r = board.rules.clearance_for(board, &a, &b);
+    if board.rules.clearance_rule_decides(board, &a, &b) { r } else { r.max(zone_local) }
+}
+
+/// The zone's own clearance as it applies to `item`: none for a bare NPTH hole (KiCad
+/// tests it with the hole-clearance rule, where local clearances are not max'ed).
+#[must_use]
+pub fn zone_local_for(board: &Board, zone_local: Coord, item: ItemRef) -> Coord {
+    match item {
+        ItemRef::Pad(p) if board.pad(p).is_bare_hole() => 0,
+        _ => zone_local,
+    }
 }
 
 /// Required gap between fill `f` and an item of net `other` (see [`zone_clearance`]).
 #[must_use]
-pub fn required_clearance(board: &Board, f: &FillPoly<'_>, other: NetId) -> Coord {
-    zone_clearance(board, f.net, f.layer, other)
+pub fn required_clearance(board: &Board, f: &FillPoly<'_>, other: &ItemCtx) -> Coord {
+    zone_clearance(board, f.net, f.clearance, f.layer, other)
 }
 
 /// Fill-vs-copper clearance and short violations (other-net copper only).
@@ -103,7 +118,13 @@ pub fn check_fills(board: &Board, items: &[CopperItem]) -> Vec<Violation> {
                 if (it.net == f.net && f.net != NetId::NONE) || !it.layers.contains(f.layer) {
                     continue;
                 }
-                let req = required_clearance(board, f, it.net);
+                let req = zone_clearance(
+                    board,
+                    f.net,
+                    zone_local_for(board, f.clearance, it.item),
+                    f.layer,
+                    &crate::item_ctx(board, it.item, it.net),
+                );
                 // KiCad's stored fill is a polygon approximation of the true pour (arc
                 // flattening, sub-micron rounding): pre-existing copper gets a small
                 // tolerance, anything ferroute adds is held to the exact value.
@@ -208,10 +229,13 @@ pub fn conflicts(
         return false;
     }
     let bb = hull.bbox();
+    // The item's kind is unknown here: kind-dependent rules apply conservatively.
+    let other = ItemCtx { net: Some(net), ..ItemCtx::UNKNOWN };
     fills.iter().any(|f| {
-        (f.net != net || net == NetId::NONE)
-            && layers.contains(f.layer)
-            && f.bbox.inflate(required_clearance(board, f, net)).intersects(bb)
-            && f.index.hull_violates(hull, required_clearance(board, f, net))
+        if (f.net == net && net != NetId::NONE) || !layers.contains(f.layer) {
+            return false;
+        }
+        let req = required_clearance(board, f, &other);
+        f.bbox.inflate(req).intersects(bb) && f.index.hull_violates(hull, req)
     })
 }

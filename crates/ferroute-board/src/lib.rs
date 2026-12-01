@@ -375,6 +375,25 @@ impl Pad {
         fp.apply(self.local_pos)
     }
 
+    /// `true` for an unplated hole whose pad shape fits inside the drill (no copper ring):
+    /// KiCad tests it against copper with the hole-clearance rule only. Round drills only;
+    /// slots and convex shapes count as copper (conservative).
+    #[must_use]
+    pub fn is_bare_hole(&self) -> bool {
+        let Some(d) = self.drill.filter(|d| !d.plated && d.slot.is_none()) else {
+            return false;
+        };
+        let dia = i128::from(d.diameter);
+        match self.shape {
+            PadShape::Circle { diameter } => diameter <= d.diameter,
+            PadShape::Oval { w, h } => w.max(h) <= d.diameter,
+            PadShape::Rect { w, h } | PadShape::RoundRect { w, h, .. } => {
+                i128::from(w) * i128::from(w) + i128::from(h) * i128::from(h) <= dia * dia
+            }
+            PadShape::Convex { .. } => false,
+        }
+    }
+
     /// Absolute hull of the drilled hole for the given footprint placement: a disk for round
     /// drills, the exact capsule for slots. `None` without a drill.
     #[must_use]
