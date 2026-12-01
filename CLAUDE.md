@@ -238,7 +238,7 @@ Completion and DRC come first; within that, every result must look hand-tuned:
 * GitHub web downloads, Debian mirrors and Launchpad may be blocked from sandboxes; crates.io,
   npm, PyPI, Docker Hub (rate-limited) and gitlab.com usually work. KiCad sources/protos:
   `https://gitlab.com/api/v4/projects/kicad%2Fcode%2Fkicad/repository/files/<path>/raw?ref=10.0`.
-* The KiCad 10 container `kicad/kicad:10.0.8` provides `kicad-cli` for DRC/export checks.
+* The KiCad 10 container `kicad/kicad:10.0.8` provides `kicad-cli` for DRC/export checks. When Docker Hub rate-limits (429), pull it through Google's public mirror: `docker pull mirror.gcr.io/kicad/kicad:10.0.8 && docker tag mirror.gcr.io/kicad/kicad:10.0.8 kicad/kicad:10.0.8`.
 * KiCad 10 live mode is a *file bridge* (save → route → reload): it loses undo history and
   GUI edits made during routing. Keep the warning (`FILE_BRIDGE_WARNING`) until task #6 lands.
 * Toolchain pins must agree (`scripts/check_toolchain.sh`): bump `rust-toolchain.toml`, the
