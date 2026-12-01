@@ -16,6 +16,13 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+/// `--fill` modes.
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FillArg {
+    Refill,
+    Generate,
+}
+
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccelArg {
     Auto,
@@ -134,6 +141,10 @@ pub struct RouteArgs {
     /// to routed copper and their stored fill is recomputed around it).
     #[arg(long)]
     pub no_refill_zones: bool,
+    /// How pours are recomputed: `refill` cuts the stored fill around new copper (default),
+    /// `generate` builds the fill from the board alone so removed copper heals.
+    #[arg(long, value_enum, default_value = "generate")]
+    pub fill: FillArg,
     /// Delete every unlocked existing track, arc and via before routing, then route the
     /// board from scratch. Locked copper, pours, pads and no-net copper are kept. The
     /// deleted copper is gone from the output file (also `[routing] ripup = "all"`).
@@ -404,6 +415,10 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
         }),
         lns_rounds: a.lns_rounds,
         refill_zones: !a.no_refill_zones,
+        fill: match a.fill {
+            FillArg::Refill => ferroute_engine::FillMode::Refill,
+            FillArg::Generate => ferroute_engine::FillMode::Generate,
+        },
         ..PipelineConfig::default()
     };
     let seeds = a.seeds.resolve(a.seed);

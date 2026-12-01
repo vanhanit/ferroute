@@ -30,6 +30,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod connectivity;
 pub mod dfm;
+pub mod fill;
 pub mod pairs;
 pub mod quality;
 pub mod refill;

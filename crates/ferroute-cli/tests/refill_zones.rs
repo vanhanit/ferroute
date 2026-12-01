@@ -52,6 +52,15 @@ fn pour_block_routes_only_when_the_pour_yields() {
 }
 
 #[test]
+fn pour_gnd_with_generated_fill_is_drc_clean() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let out = dir.path().join("g.kicad_pcb");
+    let said = route("pour_gnd", &out, &["--fill", "generate"]);
+    assert!(said.contains("completion 100.0%"), "{said}");
+    assert!(drc(&out).contains("0 violation(s)"));
+}
+
+#[test]
 fn pour_gnd_output_stays_clean_with_refill() {
     let dir = tempfile::tempdir().expect("tmp");
     let out = dir.path().join("o.kicad_pcb");

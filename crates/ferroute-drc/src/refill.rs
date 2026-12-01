@@ -48,7 +48,7 @@ const THIN_MARGIN_NM: Coord = ANY_SWEEPS as Coord * VERTEX_GAP_NM + VERTEX_GAP_N
 
 /// Thin-out / thermal-relief rounds per fill polygon (each isolating round removes copper,
 /// so it converges; a pad isolated last is cut by a polygon, not a boolean sliver).
-const RELIEF_ROUNDS: usize = 4;
+pub(crate) const RELIEF_ROUNDS: usize = 4;
 
 /// Result of [`refill_zones`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -89,24 +89,24 @@ pub fn refill_zones(board: &Board) -> Refill {
     out
 }
 
-struct Ctx<'a> {
-    board: &'a Board,
-    zone: &'a Zone,
-    items: &'a [CopperItem],
-    boxes: &'a [Rect],
-    grid: &'a BucketGrid,
-    lk: &'a crate::thermal::Lookup<'a>,
+pub(crate) struct Ctx<'a> {
+    pub(crate) board: &'a Board,
+    pub(crate) zone: &'a Zone,
+    pub(crate) items: &'a [CopperItem],
+    pub(crate) boxes: &'a [Rect],
+    pub(crate) grid: &'a BucketGrid,
+    pub(crate) lk: &'a crate::thermal::Lookup<'a>,
 }
 
 impl Ctx<'_> {
-    fn reach(&self) -> Coord {
+    pub(crate) fn reach(&self) -> Coord {
         self.zone.clearance.max(self.board.rules.max_clearance_for_net(self.board, self.zone.net))
             + 4 * SAFETY_NM
             + 1
     }
 
     /// Indices of items of other nets on `layer` whose box meets `bb` inflated by the reach.
-    fn nearby(&self, bb: Rect, layer: LayerId) -> Vec<usize> {
+    pub(crate) fn nearby(&self, bb: Rect, layer: LayerId) -> Vec<usize> {
         let mut v: Vec<usize> = self
             .grid
             .query(bb.inflate(self.reach()), self.boxes)
@@ -192,7 +192,7 @@ impl Ctx<'_> {
         for _ in 0..RELIEF_ROUNDS {
             regions = simplify(&regions, VERTEX_GAP_NM, CONVEX_GAP_NM, VERTEX_GAP_NM);
             let isolated = notes.len();
-            regions = self.relieve(old, regions, obs, layer, notes);
+            regions = self.relieve(Some(old), regions, obs, layer, notes);
             if notes.len() == isolated {
                 break;
             }
@@ -317,9 +317,11 @@ impl Ctx<'_> {
     }
 
     /// Isolates pads whose thermal relief the cut would leave starved (see the module doc).
-    fn relieve(
+    /// With `old`, only pads that had enough spokes there; without (a fill generated from
+    /// scratch has no "before"), every starved pad.
+    pub(crate) fn relieve(
         &self,
-        old: &[Region],
+        old: Option<&[Region]>,
         mut regions: Vec<Region>,
         obs: &[Polygon],
         layer: LayerId,
@@ -329,7 +331,9 @@ impl Ctx<'_> {
         if self.zone.net == NetId::NONE || obs.is_empty() {
             return regions;
         }
-        let Some(bb) = old.iter().filter_map(Region::bbox).reduce(|a, b| a.union(b)) else {
+        let Some(bb) =
+            old.unwrap_or(&regions).iter().filter_map(Region::bbox).reduce(|a, b| a.union(b))
+        else {
             return regions;
         };
         let obs_boxes: Vec<Rect> = obs.iter().filter_map(Polygon::bbox).collect();
@@ -350,11 +354,15 @@ impl Ctx<'_> {
         pads.sort_unstable();
         for k in pads {
             let pad = &self.items[k];
-            let was = self.lk.spokes(self.zone, layer, pad, old);
-            let now = self.lk.spokes(self.zone, layer, pad, &regions);
-            let (Some(was), Some(now)) = (was, now) else { continue };
-            if was.effective() < crate::thermal::MIN_RESOLVED_SPOKES || !now.starved() {
+            let Some(now) = self.lk.spokes(self.zone, layer, pad, &regions) else { continue };
+            if !now.starved() {
                 continue;
+            }
+            if let Some(old) = old {
+                let Some(was) = self.lk.spokes(self.zone, layer, pad, old) else { continue };
+                if was.effective() < crate::thermal::MIN_RESOLVED_SPOKES {
+                    continue;
+                }
             }
             regions = difference(&regions, &[circumscribed(&pad.hull, CUT_RADIUS)]);
             if let ItemRef::Pad(p) = pad.item {
@@ -373,7 +381,7 @@ impl Ctx<'_> {
     }
 
     /// Morphological opening by the zone's `min_thickness` (never grows the copper).
-    fn open(&self, regions: Vec<Region>) -> Vec<Region> {
+    pub(crate) fn open(&self, regions: Vec<Region>) -> Vec<Region> {
         let t = self.zone.min_thickness;
         if regions.is_empty() {
             return regions;
@@ -392,7 +400,7 @@ impl Ctx<'_> {
     }
 
     /// Island policy: `true` when the region stays.
-    fn keeps(&self, r: &Region, layer: LayerId) -> bool {
+    pub(crate) fn keeps(&self, r: &Region, layer: LayerId) -> bool {
         match self.zone.islands {
             IslandRemoval::Never => true,
             IslandRemoval::Always => self.connected(r, layer),

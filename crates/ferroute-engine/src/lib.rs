@@ -43,6 +43,20 @@ pub struct PipelineConfig {
     /// instead of being obstacles (`--no-refill-zones` keeps them as obstacles).
     #[serde(default = "default_true")]
     pub refill_zones: bool,
+    /// How pours are recomputed when `refill_zones` is on.
+    #[serde(default)]
+    pub fill: FillMode,
+}
+
+/// How copper pours are recomputed after routing.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FillMode {
+    /// Cut the stored fill around new copper (`ferroute_drc::refill`).
+    Refill,
+    /// Generate the fill from the board alone (`ferroute_drc::fill`): removed copper heals.
+    /// Matches KiCad's own filler to within a fraction of a percent on the fixtures.
+    #[default]
+    Generate,
 }
 
 const fn default_true() -> bool {
@@ -58,6 +72,7 @@ impl Default for PipelineConfig {
             lns_rounds: 2,
             failed_net_weight: 6.0,
             refill_zones: true,
+            fill: FillMode::Refill,
         }
     }
 }
@@ -517,7 +532,10 @@ fn run_once_with(
         };
         let before = missing_per_net(&ferroute_drc::check(&board_after, &only_conn).connectivity);
         let refill_of = |b: &Board| {
-            let mut r = ferroute_drc::refill::refill_zones(b);
+            let mut r = match cfg.fill {
+                FillMode::Refill => ferroute_drc::refill::refill_zones(b),
+                FillMode::Generate => ferroute_drc::fill::fill_zones(b),
+            };
             r.fills.retain(|(zi, _)| !obstacle_nets.contains(&b.zones[*zi as usize].net));
             r
         };
