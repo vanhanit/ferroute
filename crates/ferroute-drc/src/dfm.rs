@@ -604,6 +604,7 @@ mod tests {
             net: ferroute_board::NetId(1),
             layers: ferroute_board::LayerSet::single(ferroute_board::LayerId(1)),
             outline: fill.clone(),
+            cutouts: Vec::new(),
             fills: vec![ZoneFill { layer: ferroute_board::LayerId(1), polys: vec![fill] }],
             clearance: 0,
             min_thickness: 0,

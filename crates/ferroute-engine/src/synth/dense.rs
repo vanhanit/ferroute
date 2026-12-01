@@ -154,6 +154,7 @@ fn add_plane(board: &mut Board, net: NetId, layer: u8) {
         net,
         layers: LayerSet::single(l),
         outline: outline.clone(),
+        cutouts: Vec::new(),
         fills: vec![ZoneFill { layer: l, polys: vec![outline] }],
         clearance: board.rules.classes[0].clearance.max(200_000),
         min_thickness: 200_000,

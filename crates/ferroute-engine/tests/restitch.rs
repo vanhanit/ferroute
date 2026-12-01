@@ -25,6 +25,7 @@ fn pour(net: NetId, layer: u8) -> Zone {
         net,
         layers: LayerSet::single(LayerId(layer)),
         outline: poly.clone(),
+        cutouts: Vec::new(),
         fills: vec![ZoneFill { layer: LayerId(layer), polys: vec![poly] }],
         clearance: 200_000,
         min_thickness: 150_000,

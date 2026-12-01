@@ -182,9 +182,12 @@ fn keepouts_and_outline_features() {
            (footprint "L:Slot" (layer "F.Cu") (at 15 10 90) (fp_rect (start -1 -2) (end 1 2) (layer "Edge.Cuts") (width 0.1)))"#,
     );
     let b = &kb.board;
-    assert_eq!(b.keepouts.len(), 1, "pour-only rule areas are not obstacles for routing");
+    // The pour-only rule area is kept for the refill but blocks no tracks or vias.
+    assert_eq!(b.keepouts.len(), 2);
     let k = &b.keepouts[0];
-    assert!(!k.no_tracks && k.no_vias);
+    assert!(!k.no_tracks && k.no_vias && !k.no_pours);
+    let pour = &b.keepouts[1];
+    assert!(pour.no_pours && !pour.no_tracks && !pour.no_vias && !pour.no_pads);
     assert_eq!(k.layers, LayerSet::all(2));
     // circle hole: a superset of the true disc
     assert_eq!(b.outline.holes.len(), 2);

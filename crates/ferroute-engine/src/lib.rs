@@ -983,6 +983,7 @@ mod refill_tests {
             net: gnd,
             layers: LayerSet::single(LayerId(0)),
             outline: poly.clone(),
+            cutouts: Vec::new(),
             fills: vec![ZoneFill { layer: LayerId(0), polys: vec![poly] }],
             clearance: 300_000,
             min_thickness: 250_000,

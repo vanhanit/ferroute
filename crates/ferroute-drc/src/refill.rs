@@ -25,10 +25,10 @@
 
 use crate::connectivity::CONTACT_TOLERANCE;
 use crate::{BucketGrid, CopperItem, ItemRef, copper_items};
-use ferroute_board::{Board, IslandRemoval, LayerId, NetId, Zone, ZoneFill};
+use ferroute_board::{Board, IslandRemoval, LayerId, NetId, PadConnection, Zone, ZoneFill};
 use ferroute_geom::boolean::{
-    ANY_SWEEPS, Region, SAFETY_NM, bridge, circumscribed, difference, offset, offset_bevel,
-    regions_of, simplify,
+    ANY_SWEEPS, Region, SAFETY_NM, bridge, circumscribed, difference, intersection, offset,
+    offset_bevel, regions_of, simplify, union,
 };
 use ferroute_geom::{Coord, Polygon, Rect};
 
@@ -142,6 +142,20 @@ impl Ctx<'_> {
 
     /// New polygons of one fill layer and whether anything changed.
     fn refill_layer(&self, fill: &ZoneFill, notes: &mut Vec<String>) -> (Vec<Polygon>, bool) {
+        let grow = self.regrow(fill.layer);
+        if !grow.is_empty() {
+            // Ripped copper left stale cut-outs: the whole layer is recomputed from the old
+            // fill plus the regrowable area.
+            let old = regions_of(&fill.polys);
+            let base = union(&old, &grow);
+            let Some(bb) = base.iter().filter_map(Region::bbox).reduce(|a, b| a.union(b)) else {
+                return (Vec::new(), !fill.polys.is_empty());
+            };
+            let obs = self.obstacles_in(bb, fill.layer);
+            let mut out = Vec::new();
+            self.cut(&old, &base, &obs, fill.layer, notes, &mut out);
+            return (out, true);
+        }
         let mut out = Vec::with_capacity(fill.polys.len());
         let mut changed = false;
         for poly in &fill.polys {
@@ -153,34 +167,153 @@ impl Ctx<'_> {
             }
             changed = true;
             let old = regions_of(std::slice::from_ref(poly));
-            let mut regions = difference(&old, &obs);
-            regions = self.open(regions);
-            // Thin out near-coincident vertices (they break KiCad's fill triangulation, which
-            // its DRC collides against; `simplify` only removes copper). The relief check
-            // judges the final geometry: an isolating cut adds boolean vertices, so thin out
-            // again and re-check until no pad needs isolating.
-            for _ in 0..RELIEF_ROUNDS {
-                regions = simplify(&regions, VERTEX_GAP_NM, CONVEX_GAP_NM, VERTEX_GAP_NM);
-                let isolated = notes.len();
-                regions = self.relieve(&old, regions, &obs, fill.layer, notes);
-                if notes.len() == isolated {
-                    break;
-                }
-            }
-            for r in regions {
-                if !self.keeps(&r, fill.layer) {
-                    continue;
-                }
-                match bridge(&r) {
-                    Some(p) => out.push(p),
-                    None => notes.push(format!(
-                        "zone fill region dropped on layer {}: no hole bridge found",
-                        fill.layer.0
-                    )),
-                }
-            }
+            self.cut(&old, &old, &obs, fill.layer, notes, &mut out);
         }
         (out, changed)
+    }
+
+    /// `base` minus the obstacles, opened, thinned, relieved, island-filtered and bridged
+    /// into `out`. `old` is the fill before (the thermal relief reference).
+    fn cut(
+        &self,
+        old: &[Region],
+        base: &[Region],
+        obs: &[Polygon],
+        layer: LayerId,
+        notes: &mut Vec<String>,
+        out: &mut Vec<Polygon>,
+    ) {
+        let mut regions = difference(base, obs);
+        regions = self.open(regions);
+        // Thin out near-coincident vertices (they break KiCad's fill triangulation, which
+        // its DRC collides against; `simplify` only removes copper). The relief check
+        // judges the final geometry: an isolating cut adds boolean vertices, so thin out
+        // again and re-check until no pad needs isolating.
+        for _ in 0..RELIEF_ROUNDS {
+            regions = simplify(&regions, VERTEX_GAP_NM, CONVEX_GAP_NM, VERTEX_GAP_NM);
+            let isolated = notes.len();
+            regions = self.relieve(old, regions, obs, layer, notes);
+            if notes.len() == isolated {
+                break;
+            }
+        }
+        for r in regions {
+            if !self.keeps(&r, layer) {
+                continue;
+            }
+            match bridge(&r) {
+                Some(p) => out.push(p),
+                None => notes.push(format!(
+                    "zone fill region dropped on layer {}: no hole bridge found",
+                    layer.0
+                )),
+            }
+        }
+    }
+
+    /// Obstacles of other nets on `layer` whose clearance shape meets `bb`.
+    fn obstacles_in(&self, bb: Rect, layer: LayerId) -> Vec<Polygon> {
+        self.nearby(bb, layer)
+            .into_iter()
+            .filter_map(|k| {
+                let it = &self.items[k];
+                let req = crate::zones::zone_clearance(
+                    self.board,
+                    self.zone.net,
+                    crate::zones::zone_local_for(self.board, self.zone.clearance, it.item),
+                    layer,
+                    &crate::item_ctx(self.board, it.item, it.net),
+                );
+                let c = circumscribed(&it.hull, req);
+                c.bbox()?.intersects(bb).then_some(c)
+            })
+            .collect()
+    }
+
+    /// Area the fill on `layer` may grow back into: where other nets' copper was ripped
+    /// up (padded by the zone's reach, which covers every clearance cut-out it left),
+    /// inside the zone outline but outside its cut-outs, inside the board edge minus the
+    /// edge clearance, and never into no-pour rule areas, other nets' pours, the thermal
+    /// relief gaps of the zone's own pads, its unconnected pads or foreign holes.
+    fn regrow(&self, layer: LayerId) -> Vec<Region> {
+        let (b, z) = (self.board, self.zone);
+        let Some(zb) = z.outline.bbox() else { return Vec::new() };
+        let reach = self.reach();
+        let vacated: Vec<Polygon> = b
+            .vacated
+            .iter()
+            .filter(|v| v.layers.contains(layer) && !(v.net == z.net && z.net != NetId::NONE))
+            .map(|v| circumscribed(&v.hull, reach))
+            .filter(|p| p.bbox().is_some_and(|pb| pb.intersects(zb)))
+            .collect();
+        if vacated.is_empty() {
+            return Vec::new();
+        }
+        let zone_area = difference(&regions_of(std::slice::from_ref(&z.outline)), &z.cutouts);
+        let edge = b
+            .rules
+            .edge_clearance
+            .max(b.rules.max_custom_min(ferroute_board::custom::ConstraintKind::EdgeClearance));
+        let inside = offset(
+            &difference(&regions_of(std::slice::from_ref(&b.outline.outer)), &b.outline.holes),
+            -(edge + SAFETY_NM),
+        );
+        let allowed = intersection(&zone_area, &inside);
+        let grow = intersection(&regions_of(&vacated), &allowed);
+        if grow.is_empty() {
+            return grow;
+        }
+        difference(&grow, &self.no_grow(layer))
+    }
+
+    /// Shapes regrowth must stay out of on `layer` (see [`Self::regrow`]).
+    fn no_grow(&self, layer: LayerId) -> Vec<Polygon> {
+        let (b, z) = (self.board, self.zone);
+        let mut out: Vec<Polygon> = b
+            .keepouts
+            .iter()
+            .filter(|k| k.no_pours && k.layers.contains(layer))
+            .map(|k| k.area.clone())
+            .collect();
+        // Other nets' pours on this layer, grown by the largest clearance (mitred: a superset).
+        let clr = self.reach();
+        for other in b.zones.iter().filter(|o| o.net != z.net || z.net == NetId::NONE) {
+            for f in other.fills.iter().filter(|f| f.layer == layer) {
+                let grown = offset(&regions_of(&f.polys), clr);
+                out.extend(grown.into_iter().map(|r| Polygon::new(r.outer)));
+            }
+        }
+        for it in self.items.iter().filter(|it| it.layers.contains(layer)) {
+            let ItemRef::Pad(p) = it.item else { continue };
+            let pad = b.pad(p);
+            let fp = b.footprints[pad.footprint.idx()].placement;
+            if it.net == z.net && z.net != NetId::NONE {
+                // The zone's own pads keep their stored relief (or isolation) geometry.
+                let spec = z.thermal_for(b, p);
+                let keep = match spec.connection {
+                    PadConnection::Solid => None,
+                    PadConnection::None => Some(z.clearance.max(clr)),
+                    PadConnection::ThermalRelief | PadConnection::ThruHoleOnly => {
+                        Some(spec.gap.max(z.clearance) + 4 * SAFETY_NM)
+                    }
+                };
+                if let Some(d) = keep {
+                    out.push(circumscribed(&it.hull, d));
+                }
+            }
+            if let Some(h) = pad.hole_hull(fp)
+                && (!pad.drill.is_some_and(|d| d.plated) || it.net != z.net)
+            {
+                out.push(circumscribed(&h, b.rules.hole_clearance.max(clr)));
+            }
+        }
+        for v in b.vias.iter().filter(|v| v.layers.contains(layer) && v.net != z.net) {
+            out.push(circumscribed(
+                &ferroute_geom::Hull::disk(v.pos, v.drill / 2),
+                b.rules.hole_clearance.max(clr),
+            ));
+        }
+        out
     }
 
     /// Isolates pads whose thermal relief the cut would leave starved (see the module doc).

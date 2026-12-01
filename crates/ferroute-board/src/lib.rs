@@ -617,6 +617,9 @@ pub struct Keepout {
     pub no_vias: bool,
     pub no_pads: bool,
     pub no_footprints: bool,
+    /// Copper pours may not fill this area (`(copperpour not_allowed)`).
+    #[serde(default)]
+    pub no_pours: bool,
 }
 
 /// How a copper zone joins pads of its own net.
@@ -695,6 +698,9 @@ pub struct Zone {
     pub net: NetId,
     pub layers: LayerSet,
     pub outline: Polygon,
+    /// Holes in the outline (further `(polygon ...)` rings inside it): no fill may grow there.
+    #[serde(default)]
+    pub cutouts: Vec<Polygon>,
     pub fills: Vec<ZoneFill>,
     /// Zone clearance to other-net copper.
     pub clearance: Coord,
@@ -850,6 +856,18 @@ pub struct Board {
     /// defaults from the project file.
     #[serde(default)]
     pub policy: policy::RoutingPolicy,
+    /// Copper removed by an explicit rip-up ([`ripup::ripup`]): the stored fills still hold
+    /// its clearance cut-outs, which a refill may grow back into.
+    #[serde(default)]
+    pub vacated: Vec<Vacated>,
+}
+
+/// Copper removed by a rip-up (its conservative hull on its layers).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Vacated {
+    pub hull: Hull,
+    pub layers: LayerSet,
+    pub net: NetId,
 }
 
 /// Errors from [`Board::validate`].

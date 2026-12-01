@@ -19,6 +19,7 @@ fn logo(net: NetId) -> Zone {
         net,
         layers: LayerSet::single(LayerId(0)),
         outline: poly.clone(),
+        cutouts: Vec::new(),
         fills: vec![ZoneFill { layer: LayerId(0), polys: vec![poly] }],
         clearance: 0,
         min_thickness: 0,

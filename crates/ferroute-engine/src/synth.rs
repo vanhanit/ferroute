@@ -398,6 +398,7 @@ pub fn bga_planes() -> Board {
             net,
             layers: LayerSet::single(LayerId(layer)),
             outline: poly.clone(),
+            cutouts: Vec::new(),
             fills: vec![ZoneFill { layer: LayerId(layer), polys: vec![poly.clone()] }],
             clearance: 100_000,
             min_thickness: 150_000,

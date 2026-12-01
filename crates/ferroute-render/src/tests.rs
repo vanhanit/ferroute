@@ -113,6 +113,7 @@ fn test_board() -> Board {
         no_vias: true,
         no_pads: false,
         no_footprints: false,
+        no_pours: false,
     });
     b
 }
@@ -359,6 +360,7 @@ fn zone_with(fills: Vec<ZoneFill>) -> Zone {
             Point::new(0, 0),
             Point::new(20_000_000, 10_000_000),
         )),
+        cutouts: Vec::new(),
         fills,
         clearance: 200_000,
         min_thickness: 250_000,

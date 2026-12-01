@@ -25,6 +25,7 @@ fn board(connect: PadConnection) -> (Board, NetId, NetId, NetId) {
         net: gnd,
         layers: LayerSet::single(LayerId(0)),
         outline: rect(20, 120, 280, 180),
+        cutouts: Vec::new(),
         fills: vec![ZoneFill { layer: LayerId(0), polys: vec![rect(20, 120, 280, 180)] }],
         clearance: 200_000,
         min_thickness: 250_000,

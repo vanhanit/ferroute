@@ -244,6 +244,7 @@ impl BoardBuilder {
             no_vias,
             no_pads: false,
             no_footprints: false,
+            no_pours: false,
         });
         self
     }

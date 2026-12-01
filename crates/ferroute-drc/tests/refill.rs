@@ -28,6 +28,7 @@ fn board() -> (Board, NetId, NetId) {
         net: gnd,
         layers: LayerSet::single(LayerId(0)),
         outline: rect(20, 120, 280, 180),
+        cutouts: Vec::new(),
         fills: vec![ZoneFill { layer: LayerId(0), polys: vec![rect(20, 120, 280, 180)] }],
         clearance: 200_000,
         min_thickness: 250_000,
@@ -266,4 +267,50 @@ fn refilled_polygons_have_no_near_coincident_vertices() {
     assert!(checked > 6 * 8, "the vias must have cut holes into the pour");
     let rep = check(&after, &DrcConfig::default());
     assert!(rep.is_clean(), "{:#?}", rep.violations);
+}
+
+/// The pour with a stale 1 mm hole (left by ripped copper of net A at (14, 15) mm) and the
+/// ripped track recorded as vacated.
+fn stale_hole_board() -> (Board, NetId) {
+    let (mut board, _, a) = board();
+    let hole = rect(135, 145, 145, 155);
+    let regions = ferroute_geom::boolean::difference(
+        &regions_of(&[rect(20, 120, 280, 180)]),
+        std::slice::from_ref(&hole),
+    );
+    let polys: Vec<Polygon> = regions.iter().filter_map(ferroute_geom::boolean::bridge).collect();
+    board.zones[0].fills[0].polys = polys;
+    board.vacated.push(ferroute_board::Vacated {
+        hull: ferroute_geom::Hull::capsule(pt10(140, 140), pt10(140, 160), 125_000),
+        layers: LayerSet::single(LayerId(0)),
+        net: a,
+    });
+    (board, a)
+}
+
+#[test]
+fn the_pour_grows_back_where_ripped_copper_was() {
+    let (board, _) = stale_hole_board();
+    let full = area(&{
+        let mut b = board.clone();
+        b.zones[0].fills[0].polys = vec![rect(20, 120, 280, 180)];
+        b
+    });
+    let before = area(&board);
+    let after = refilled(&board);
+    let grown = area(&after);
+    assert!(grown > before, "the stale hole is filled: {before} -> {grown}");
+    // Everything but the pads' clearance and the min-thickness opening comes back.
+    assert!(grown * 100 > full * 97, "{grown} vs {full}");
+    let rep = check(&after, &DrcConfig::default());
+    assert!(rep.is_clean(), "{:#?}", rep.violations);
+}
+
+#[test]
+fn the_pour_never_grows_into_its_own_cutouts() {
+    let (mut board, _) = stale_hole_board();
+    board.zones[0].cutouts = vec![rect(130, 140, 150, 160)];
+    let before = area(&board);
+    let after = refilled(&board);
+    assert!(area(&after) <= before, "{} > {before}", area(&after));
 }

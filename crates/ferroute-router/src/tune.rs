@@ -480,6 +480,7 @@ mod tests {
                 no_vias: true,
                 no_pads: false,
                 no_footprints: false,
+                no_pours: false,
             });
         }
         let original = edit.clone();

@@ -213,6 +213,7 @@ mod tests {
             net: v,
             layers: LayerSet::single(crate::LayerId(1)),
             outline: Polygon::from_rect(Rect::new(Point::ORIGIN, Point::new(mm(40), mm(30)))),
+            cutouts: Vec::new(),
             fills: vec![],
             clearance: 200_000,
             min_thickness: 200_000,

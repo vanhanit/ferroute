@@ -58,6 +58,7 @@ fn small_bga() -> Board {
         net: gnd,
         layers: LayerSet::single(LayerId(1)),
         outline: poly.clone(),
+        cutouts: Vec::new(),
         fills: vec![ZoneFill { layer: LayerId(1), polys: vec![poly] }],
         clearance: 100_000,
         min_thickness: 150_000,

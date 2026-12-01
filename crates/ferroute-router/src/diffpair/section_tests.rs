@@ -122,6 +122,7 @@ fn via_board() -> Board {
         no_vias: false,
         no_pads: false,
         no_footprints: false,
+        no_pours: false,
     });
     board.diff_pairs.push(rule(p, n));
     board
@@ -178,6 +179,7 @@ fn dive_board() -> Board {
         no_vias: false,
         no_pads: false,
         no_footprints: false,
+        no_pours: false,
     });
     board.diff_pairs.push(rule(p, n));
     board

@@ -133,6 +133,14 @@ pub fn intersection(a: &[Region], b: &[Region]) -> Vec<Region> {
     run(&a, &b, OverlayRule::Intersect)
 }
 
+/// Union of two region sets.
+#[must_use]
+pub fn union(a: &[Region], b: &[Region]) -> Vec<Region> {
+    let (a, b): (Vec<Shape>, Vec<Shape>) =
+        (a.iter().map(shape_of).collect(), b.iter().map(shape_of).collect());
+    run(&a, &b, OverlayRule::Union)
+}
+
 /// Offsets every region by `d` nm (positive grows copper, negative shrinks it). Convex
 /// corners are mitred (clipped), so a grow after a shrink restores sharp corners.
 #[must_use]

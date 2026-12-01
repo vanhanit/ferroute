@@ -6,7 +6,7 @@
 //! zones/pours, pads, footprints, graphics and no-net copper are never touched.
 
 use crate::text::{PatternError, PatternSet};
-use crate::{Board, NetId, Origin, TrackId, ViaId};
+use crate::{Board, LayerSet, NetId, Origin, TrackId, Vacated, ViaId};
 use serde::{Deserialize, Serialize};
 
 /// Which existing copper to rip up.
@@ -325,6 +325,22 @@ pub fn ripup_with(board: &Board, scope: &RipupScope, pours: PourNetPolicy) -> Ri
         named_pour_nets,
     };
     let mut out = board.clone();
+    // Fills keep their clearance cut-outs around the removed copper: record it so a refill
+    // can grow back there.
+    for t in &removed.tracks {
+        let t = &board.tracks[t.idx()];
+        out.vacated.push(Vacated { hull: t.hull(), layers: LayerSet::single(t.layer), net: t.net });
+    }
+    for &a in &removed.arcs {
+        let a = &board.arcs[a as usize];
+        for hull in a.hulls() {
+            out.vacated.push(Vacated { hull, layers: LayerSet::single(a.layer), net: a.net });
+        }
+    }
+    for v in &removed.vias {
+        let v = &board.vias[v.idx()];
+        out.vacated.push(Vacated { hull: v.hull(), layers: v.layers, net: v.net });
+    }
     drop_indices(&mut out.tracks, &removed.tracks.iter().map(|t| t.idx()).collect::<Vec<_>>());
     drop_indices(&mut out.arcs, &removed.arcs.iter().map(|&a| a as usize).collect::<Vec<_>>());
     drop_indices(&mut out.vias, &removed.vias.iter().map(|v| v.idx()).collect::<Vec<_>>());
@@ -368,6 +384,18 @@ mod tests {
     }
 
     #[test]
+    fn removed_copper_is_recorded_as_vacated_for_the_refill() {
+        let b = sample();
+        assert!(b.vacated.is_empty());
+        let r = ripup(&b, &RipupScope::Nets(vec!["A".into()]));
+        let a = b.tracks[0].net;
+        assert_eq!(r.board.vacated.len(), 2, "one track and one via of A");
+        assert!(r.board.vacated.iter().all(|v| v.net == a));
+        assert_eq!(r.board.vacated[0].hull, b.tracks[0].hull());
+        assert_eq!(r.board.vacated[1].layers, b.vias[0].layers);
+    }
+
+    #[test]
     fn nets_scope_uses_globs_and_keeps_the_rest() {
         let b = sample();
         let r = ripup(&b, &RipupScope::Nets(vec!["USB_*".into(), "A".into()]));
@@ -402,6 +430,7 @@ mod tests {
             net: NetId(1),
             layers: LayerSet::single(crate::LayerId(0)),
             outline: Polygon::default(),
+            cutouts: Vec::new(),
             fills: vec![ZoneFill { layer: crate::LayerId(0), polys: vec![] }],
             clearance: 0,
             min_thickness: 0,
@@ -488,6 +517,7 @@ mod tests {
             net: gnd,
             layers: LayerSet::single(crate::LayerId(1)),
             outline: Polygon::default(),
+            cutouts: Vec::new(),
             fills: vec![],
             clearance: 0,
             min_thickness: 0,

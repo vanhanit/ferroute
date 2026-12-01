@@ -92,6 +92,7 @@ fn rich_board() -> Board {
         no_vias: false,
         no_pads: true,
         no_footprints: true,
+        no_pours: false,
     });
     // Slightly different classes
     b.rules.classes.push(ferroute_board::NetClass {
@@ -271,6 +272,7 @@ fn copper_zones_with_fills_round_trip() {
         net,
         layers: LayerSet::single(LayerId(1)),
         outline: outline.clone(),
+        cutouts: Vec::new(),
         fills: vec![ZoneFill { layer: LayerId(1), polys: vec![outline.clone()] }],
         clearance: 200_000,
         min_thickness: 250_000,

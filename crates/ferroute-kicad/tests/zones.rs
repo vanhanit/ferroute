@@ -106,3 +106,28 @@ fn zone_connect_and_thermal_overrides_are_parsed() {
     assert_eq!((t1.connection, t1.gap, t1.bridge_width), (P::Solid, mm(0.2), mm(0.25)));
     assert_eq!((t2.connection, t2.gap, t2.bridge_width), (P::ThruHoleOnly, mm(0.3), mm(0.4)));
 }
+
+#[test]
+fn further_polygons_inside_the_outline_are_cutouts() {
+    let z = read(
+        r#"(zone (net 1) (net_name "N1") (layer "F.Cu") (connect_pads (clearance 0.2))
+    (polygon (pts (xy 1 1) (xy 19 1) (xy 19 19) (xy 1 19)))
+    (polygon (pts (xy 5 5) (xy 9 5) (xy 9 9) (xy 5 9))))"#,
+    );
+    let zone = &z.board.zones[0];
+    assert_eq!(zone.outline.pts.len(), 4);
+    assert_eq!(zone.cutouts.len(), 1);
+    assert_eq!(zone.cutouts[0].pts[0], ferroute_geom::Point::new(mm(5.0), mm(5.0)));
+}
+
+#[test]
+fn a_no_pour_rule_area_is_kept_as_a_keepout() {
+    let z = read(
+        r#"(zone (net 0) (net_name "") (layer "F.Cu") (hatch edge 0.5)
+    (keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour not_allowed) (footprints allowed))
+    (polygon (pts (xy 2 2) (xy 6 2) (xy 6 6) (xy 2 6))))"#,
+    );
+    let k = &z.board.keepouts;
+    assert_eq!(k.len(), 1);
+    assert!(k[0].no_pours && !k[0].no_tracks && !k[0].no_vias);
+}

@@ -45,6 +45,7 @@ fn board(l: bool, r: bool) -> (Board, NetId) {
         net: gnd,
         layers: LayerSet::single(LayerId(0)),
         outline: rect_nm(2_000_000, 12_000_000, 28_000_000, 18_000_000),
+        cutouts: Vec::new(),
         fills: vec![ZoneFill { layer: LayerId(0), polys: fill }],
         clearance: 200_000,
         min_thickness: 250_000,

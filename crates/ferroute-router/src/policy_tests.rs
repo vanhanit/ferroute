@@ -23,6 +23,7 @@ fn zone(net: NetId, layer: u8, w: i64, h: i64, fill: bool) -> Zone {
         net,
         layers: LayerSet::single(LayerId(layer)),
         outline,
+        cutouts: Vec::new(),
         fills: if fill {
             vec![ZoneFill { layer: LayerId(layer), polys: vec![inner] }]
         } else {

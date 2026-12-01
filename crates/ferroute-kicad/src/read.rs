@@ -203,7 +203,8 @@ impl Reader {
         let denied = |k: &str| ko.child(k).and_then(|c| c.atom(1)) == Some("not_allowed");
         let (no_tracks, no_vias, no_pads, no_footprints) =
             (denied("tracks"), denied("vias"), denied("pads"), denied("footprints"));
-        if !(no_tracks || no_vias || no_pads || no_footprints) || layers.is_empty() {
+        let no_pours = denied("copperpour");
+        if !(no_tracks || no_vias || no_pads || no_footprints || no_pours) || layers.is_empty() {
             return Ok(());
         }
         let Some(poly) = node.child("polygon").and_then(|p| p.child("pts")) else {
@@ -224,6 +225,7 @@ impl Reader {
                 no_vias,
                 no_pads,
                 no_footprints,
+                no_pours,
             });
         }
         Ok(())
@@ -247,6 +249,15 @@ impl Reader {
             return Err(KicadError::Format("copper zone without (polygon (pts ...))".into()));
         };
         let outline = Polygon::new(poly_points(outline)?);
+        // Further (polygon ...) rings inside the outline are its cut-outs (holes).
+        let mut cutouts = Vec::new();
+        for p in node.children("polygon").skip(1) {
+            let Some(pts) = p.child("pts") else { continue };
+            let ring = Polygon::new(poly_points(pts)?);
+            if ring.pts.len() >= 3 && ring.pts.iter().all(|&q| outline.contains(q)) {
+                cutouts.push(ring);
+            }
+        }
         let net = self.net_of(node);
         let connect = node.child("connect_pads");
         let pad_connection = match connect.and_then(|c| c.atom(1)) {
@@ -309,6 +320,7 @@ impl Reader {
             net,
             layers,
             outline,
+            cutouts,
             fills,
             clearance,
             min_thickness,
@@ -357,6 +369,7 @@ impl Reader {
             net,
             layers,
             outline,
+            cutouts: Vec::new(),
             fills,
             clearance: 0,
             min_thickness: 0,
