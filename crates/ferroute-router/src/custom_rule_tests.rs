@@ -67,3 +67,30 @@ fn routed_vias_respect_a_larger_custom_hole_to_hole() {
     assert_eq!(rep.count(ViolationKind::HoleToHole), 0, "{:#?}", rep.violations);
     assert_eq!(out.stats.drc_gate_rips, 0, "gate had to intervene: {:?}", out.stats);
 }
+
+#[test]
+fn existing_arcs_are_obstacles() {
+    use crate::legality::{FREE, allows};
+    use ferroute_board::{ArcTrack, LayerId};
+    use ferroute_geom::Hull;
+    let mut b = BoardBuilder::new(mm(30), mm(20), 2);
+    let a = b.net("A");
+    let other = b.net("B");
+    let mut board = b.build();
+    let probe = Hull::capsule(Point::new(mm(15), mm(5)), Point::new(mm(15), mm(15)), 100_000);
+    let cg = plan::class_geoms(&board.rules)[0];
+    assert_eq!(Obstacles::from_board(&board).classify_track(&probe, LayerId(0), &cg), FREE);
+    board.arcs.push(ArcTrack {
+        start: Point::new(mm(10), mm(10)),
+        mid: Point::new(mm(15), mm(8)),
+        end: Point::new(mm(20), mm(10)),
+        width: 250_000,
+        layer: LayerId(0),
+        net: a,
+        locked: false,
+        origin: Origin::Existing,
+    });
+    let s = Obstacles::from_board(&board).classify_track(&probe, LayerId(0), &cg);
+    assert!(!allows(s, other), "another net must not cross an existing arc");
+    assert!(allows(s, a), "the arc's own net may connect to it");
+}

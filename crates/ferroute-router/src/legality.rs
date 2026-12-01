@@ -166,6 +166,17 @@ impl Obstacles {
                 kind: ObsKind::Copper { clearance: class_c(t.net), pad: false },
             });
         }
+        // Arcs as capsule covers (a convex superset of the arc's copper, INV-DRC-1).
+        for a in board.arcs.iter().filter(|a| a.origin == Origin::Existing) {
+            for hull in a.hulls() {
+                items.push(Obstacle {
+                    hull,
+                    layers: LayerSet::single(a.layer),
+                    net: a.net,
+                    kind: ObsKind::Copper { clearance: class_c(a.net), pad: false },
+                });
+            }
+        }
         for v in board.vias.iter().filter(|v| v.origin == Origin::Existing) {
             items.push(Obstacle {
                 hull: v.hull(),
