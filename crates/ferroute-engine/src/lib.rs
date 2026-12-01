@@ -161,6 +161,15 @@ fn moves_between(policy_board: &Board, placed: &Board) -> Vec<FootprintMove> {
 /// # Errors
 /// Router errors (invalid board, impossible lattice).
 pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteError> {
+    // Wall time of the whole pipeline (escape, plain and pour-repair passes), not only of the
+    // winning pass.
+    let t0 = Instant::now();
+    let mut res = run_passes(board, cfg)?;
+    res.metrics.runtime_ms = t0.elapsed().as_secs_f64() * 1e3;
+    Ok(res)
+}
+
+fn run_passes(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteError> {
     if cfg.router.escape {
         let with = run_repaired(board, cfg)?;
         if with.route.escape_balls == 0 {
