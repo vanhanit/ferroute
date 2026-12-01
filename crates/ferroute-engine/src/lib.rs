@@ -473,7 +473,8 @@ fn run_once_with(
         best.out = ferroute_router::window::improve_windows(&best.placed, &router_full, best.out)?;
     }
     let mut edit = BoardEdit {
-        new_arcs: Vec::new(),
+        // The router's arcs (pair skew meander corners) are part of its copper.
+        new_arcs: best.out.edit.new_arcs.clone(),
         moves: best.moves.clone(),
         new_tracks: best.out.edit.new_tracks.clone(),
         new_vias: best.out.edit.new_vias.clone(),
