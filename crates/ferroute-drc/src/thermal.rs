@@ -28,6 +28,7 @@ use crate::{BucketGrid, CopperItem, ItemRef, Severity, Violation, ViolationKind}
 use ferroute_board::{Board, LayerId, NetId, PadConnection, Zone};
 use ferroute_geom::boolean::{Region, circumscribed, difference, intersection, regions_of};
 use ferroute_geom::{Coord, Hull, Point, Polygon, Rect};
+use rayon::prelude::*;
 
 /// KiCad's default `min_resolved_spokes` constraint.
 pub const MIN_RESOLVED_SPOKES: usize = 2;
@@ -237,35 +238,40 @@ pub fn check_starved_thermals(board: &Board, items: &[CopperItem]) -> Vec<Violat
                 continue;
             };
             let regions = regions_of(&f.polys);
-            for pad in items {
-                if !matches!(pad.item, ItemRef::Pad(_))
-                    || pad.net != zone.net
-                    || !pad.layers.contains(f.layer)
-                    || !pad.bbox.intersects(fb)
-                    || !is_thermal(board, zone, pad)
-                {
-                    continue;
-                }
-                let Some(n) = lk.spokes(zone, f.layer, pad, &regions) else { continue };
-                if !n.starved() {
-                    continue;
-                }
-                let reach = pad.bbox.inflate(zone.clearance + 1_500_000);
-                let introduced =
-                    lk.near(reach).any(|it| it.introduced && it.layers.contains(f.layer));
-                #[allow(clippy::cast_precision_loss)]
-                out.push(Violation {
-                    kind: ViolationKind::StarvedThermal,
-                    a: pad.item,
-                    b: Some(ItemRef::Zone(u32::try_from(zi).unwrap_or(u32::MAX))),
-                    layer: Some(f.layer),
-                    at: pad.bbox.center(),
-                    actual: n.effective() as f64,
-                    required: Coord::try_from(MIN_RESOLVED_SPOKES).unwrap_or(2),
-                    introduced,
-                    severity: Severity::Error,
-                });
-            }
+            // Pads are independent: evaluated in parallel, collected in item order.
+            let zone_ref = u32::try_from(zi).unwrap_or(u32::MAX);
+            let found: Vec<Violation> = items
+                .par_iter()
+                .filter(|pad| {
+                    matches!(pad.item, ItemRef::Pad(_))
+                        && pad.net == zone.net
+                        && pad.layers.contains(f.layer)
+                        && pad.bbox.intersects(fb)
+                        && is_thermal(board, zone, pad)
+                })
+                .filter_map(|pad| {
+                    let n = lk.spokes(zone, f.layer, pad, &regions)?;
+                    if !n.starved() {
+                        return None;
+                    }
+                    let reach = pad.bbox.inflate(zone.clearance + 1_500_000);
+                    let introduced =
+                        lk.near(reach).any(|it| it.introduced && it.layers.contains(f.layer));
+                    #[allow(clippy::cast_precision_loss)]
+                    Some(Violation {
+                        kind: ViolationKind::StarvedThermal,
+                        a: pad.item,
+                        b: Some(ItemRef::Zone(zone_ref)),
+                        layer: Some(f.layer),
+                        at: pad.bbox.center(),
+                        actual: n.effective() as f64,
+                        required: Coord::try_from(MIN_RESOLVED_SPOKES).unwrap_or(2),
+                        introduced,
+                        severity: Severity::Error,
+                    })
+                })
+                .collect();
+            out.extend(found);
         }
     }
     out
