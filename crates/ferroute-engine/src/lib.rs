@@ -679,6 +679,9 @@ fn run_once_with(
     debug_assert!(edit.check_invariants(&policy_board).is_ok());
     let drc = ferroute_drc::check(&board_after, &DrcConfig::default());
     let introduced = drc.introduced().count();
+    for v in drc.introduced() {
+        tracing::error!(?v.kind, ?v.a, ?v.b, ?v.layer, ?v.at, v.actual, v.required, "introduced violation");
+    }
     let constraint_issues = ferroute_drc::rules::check_constraints(&board_after);
     rule_notes.extend(ferroute_drc::stitching::pour_via_warnings(&board_after));
     let metrics = Metrics {
