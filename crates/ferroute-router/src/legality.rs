@@ -14,6 +14,7 @@ use crate::vspan::ViaModel;
 use ferroute_board::custom::{ItemCtx, ItemType};
 use ferroute_board::{Board, DesignRules, LayerId, LayerSet, NetId, Origin};
 use ferroute_drc::BucketGrid;
+use ferroute_geom::polyindex::PolyIndex;
 use ferroute_geom::{Coord, Hull, Point, Polygon, Rect, point_segment_dist};
 use ferroute_gpu::{Capsule, ClearanceBackend, FieldRequest, GridSpec};
 use rayon::prelude::*;
@@ -79,7 +80,8 @@ pub struct KeepArea {
 /// One stored copper-pour fill polygon (non-convex, tested exactly).
 #[derive(Clone, Debug)]
 pub struct FillObs {
-    pub poly: Polygon,
+    /// The fill polygon with its exact spatial index (`index.polygon()`).
+    pub index: PolyIndex<'static>,
     pub layer: LayerId,
     pub net: NetId,
     /// Required gap to other-net copper: the zone clearance or the net class, the larger.
@@ -225,13 +227,13 @@ impl Obstacles {
         let fills: Vec<FillObs> = ferroute_drc::zones::obstacle_fills(board)
             .iter()
             .map(|f| FillObs {
-                poly: f.poly.clone(),
+                index: PolyIndex::owned(f.poly.clone()),
                 layer: f.layer,
                 net: f.net,
                 clearance: f.clearance.max(class_c(f.net)),
             })
             .collect();
-        let fill_boxes: Vec<Rect> = fills.iter().filter_map(|f| f.poly.bbox()).collect();
+        let fill_boxes: Vec<Rect> = fills.iter().filter_map(|f| f.index.polygon().bbox()).collect();
         let fill_index = BucketGrid::new(&fill_boxes, 2_000_000);
         let r = &board.rules;
         let reach = r
@@ -278,7 +280,7 @@ impl Obstacles {
     pub fn in_fill(&self, p: Point, layer: LayerId) -> bool {
         self.near_fills(Rect::new(p, p)).into_iter().any(|i| {
             let f = &self.fills[i as usize];
-            f.layer == layer && f.poly.contains(p)
+            f.layer == layer && f.index.contains(p)
         })
     }
 
@@ -333,7 +335,7 @@ impl Obstacles {
         }
         for i in self.near_fills(h.bbox()) {
             let f = &self.fills[i as usize];
-            if f.layer == layer && f.poly.hull_violates(h, cg.clearance.max(f.clearance)) {
+            if f.layer == layer && f.index.hull_violates(h, cg.clearance.max(f.clearance)) {
                 state = merge(state, f.net);
                 if state == BLOCKED {
                     return BLOCKED;
@@ -437,7 +439,7 @@ impl Obstacles {
         for i in self.near_fills(copper.bbox()) {
             let f = &self.fills[i as usize];
             if span.is_none_or(|s| s.contains(f.layer))
-                && f.poly.hull_violates(&copper, cg.clearance.max(f.clearance))
+                && f.index.hull_violates(&copper, cg.clearance.max(f.clearance))
             {
                 state = merge(state, f.net);
                 if state == BLOCKED {
@@ -463,7 +465,7 @@ impl Obstacles {
         // Fill boundaries (the accelerator only skips sites far from all boundaries; sites
         // *inside* a fill are never skipped, see `compute`).
         for f in self.fills.iter().filter(|f| f.layer == layer) {
-            for e in f.poly.edges() {
+            for e in f.index.polygon().edges() {
                 caps.push(bounding_capsule(&Hull::capsule(e.a, e.b, 0)));
             }
         }

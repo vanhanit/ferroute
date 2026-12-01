@@ -9,6 +9,7 @@ use crate::connectivity::CONTACT_TOLERANCE;
 use crate::{BucketGrid, CopperItem, ItemRef, Severity, Violation, ViolationKind};
 use ferroute_board::custom::{ItemCtx, ItemType};
 use ferroute_board::{Board, LayerId, NetId};
+use ferroute_geom::polyindex::PolyIndex;
 use ferroute_geom::{Coord, Polygon, Rect};
 use rayon::prelude::*;
 
@@ -16,7 +17,7 @@ use rayon::prelude::*;
 pub const FILL_TOLERANCE: Coord = 1_000;
 
 /// One stored fill polygon of a zone.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct FillPoly<'a> {
     /// Index into `Board::zones`.
     pub zone: u32,
@@ -26,6 +27,8 @@ pub struct FillPoly<'a> {
     pub clearance: Coord,
     pub poly: &'a Polygon,
     pub bbox: Rect,
+    /// Exact spatial index of `poly` (same answers as the naive `Polygon` methods).
+    pub index: PolyIndex<'a>,
 }
 
 /// Every stored fill polygon of the board in zone order (deterministic).
@@ -42,6 +45,7 @@ pub fn fill_polys(board: &Board) -> Vec<FillPoly<'_>> {
                 clearance: z.clearance,
                 poly,
                 bbox,
+                index: PolyIndex::new(poly),
             });
         }
     }
@@ -104,10 +108,10 @@ pub fn check_fills(board: &Board, items: &[CopperItem]) -> Vec<Violation> {
                 // flattening, sub-micron rounding): pre-existing copper gets a small
                 // tolerance, anything ferroute adds is held to the exact value.
                 let eff = if it.introduced { req } else { (req - FILL_TOLERANCE).max(0) };
-                if !f.poly.hull_violates(&it.hull, eff) {
+                if !f.index.hull_violates(&it.hull, eff) {
                     continue;
                 }
-                let overlap = f.poly.hull_violates(&it.hull, 0);
+                let overlap = f.index.hull_violates(&it.hull, 0);
                 out.push(Violation {
                     kind: if overlap { ViolationKind::Short } else { ViolationKind::Clearance },
                     a: it.item,
@@ -173,7 +177,7 @@ pub fn fill_links(board: &Board, items: &[CopperItem]) -> Vec<(u32, u32)> {
             {
                 continue;
             }
-            if f.poly.hull_violates(&it.hull, CONTACT_TOLERANCE) {
+            if f.index.hull_violates(&it.hull, CONTACT_TOLERANCE) {
                 links.push((i, node(k)));
             }
         }
@@ -181,7 +185,7 @@ pub fn fill_links(board: &Board, items: &[CopperItem]) -> Vec<(u32, u32)> {
             if g.net == f.net
                 && g.layer == f.layer
                 && f.bbox.intersects(g.bbox)
-                && f.poly.intersects(g.poly)
+                && f.index.intersects(&g.index)
             {
                 links.push((node(k), node(j)));
             }
@@ -208,6 +212,6 @@ pub fn conflicts(
         (f.net != net || net == NetId::NONE)
             && layers.contains(f.layer)
             && f.bbox.inflate(required_clearance(board, f, net)).intersects(bb)
-            && f.poly.hull_violates(hull, required_clearance(board, f, net))
+            && f.index.hull_violates(hull, required_clearance(board, f, net))
     })
 }

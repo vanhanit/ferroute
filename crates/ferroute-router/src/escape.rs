@@ -618,7 +618,7 @@ fn signal_escape(
     let mut via_opts: Vec<Option<ViaOpt>> = vec![None];
     for (gl, &l) in grid.layers.iter().enumerate() {
         let gl = u32::try_from(gl).unwrap_or(u32::MAX);
-        if l == layer0 || pl.fills.iter().any(|f| f.layer == l && f.poly.contains(b.centre)) {
+        if l == layer0 || pl.fills.iter().any(|f| f.layer == l && f.index.contains(b.centre)) {
             continue;
         }
         let (lo, hi) = (l0.min(gl), l0.max(gl));

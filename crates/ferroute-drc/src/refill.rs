@@ -303,6 +303,7 @@ fn components(
     for (pi, &(zi, layer, poly, bb)) in polys.iter().enumerate() {
         let zone = &board.zones[zi];
         let bb = bb.inflate(CONTACT_TOLERANCE);
+        let index = ferroute_geom::polyindex::PolyIndex::new(poly);
         for (k, &id) in net.ids.iter().enumerate() {
             let it = &net.items[id];
             if !it.layers.contains(layer) || !it.bbox.intersects(bb) {
@@ -313,7 +314,7 @@ fn components(
             {
                 continue;
             }
-            if poly.hull_violates(&it.hull, CONTACT_TOLERANCE) {
+            if index.hull_violates(&it.hull, CONTACT_TOLERANCE) {
                 uf.union(u32::try_from(k).unwrap_or(0), u32::try_from(n + pi).unwrap_or(0));
             }
         }
@@ -397,13 +398,17 @@ pub fn pour_splits(board: &Board, refill: &Refill) -> Vec<PourSplit> {
         }
         split_roots.sort_unstable();
         split_roots.dedup();
+        let new_index: Vec<ferroute_geom::polyindex::PolyIndex<'_>> = new
+            .iter()
+            .map(|&(_, _, poly, _)| ferroute_geom::polyindex::PolyIndex::new(poly))
+            .collect();
         let mut cutters: Vec<Cutter> = Vec::new();
         for it in &items {
             if it.net == net {
                 continue;
             }
             let mut seen: Vec<(u32, LayerId)> = Vec::new();
-            for (pi, &(zi, layer, poly, bb)) in new.iter().enumerate() {
+            for (pi, &(zi, layer, _, bb)) in new.iter().enumerate() {
                 let root = new_poly_roots[pi];
                 if !it.layers.contains(layer) || split_roots.binary_search(&root).is_err() {
                     continue;
@@ -411,7 +416,9 @@ pub fn pour_splits(board: &Board, refill: &Refill) -> Vec<PourSplit> {
                 let zone = &board.zones[zi];
                 let reach =
                     crate::zones::zone_clearance(board, net, layer, it.net) + zone.min_thickness;
-                if !it.bbox.intersects(bb.inflate(reach)) || !poly.hull_violates(&it.hull, reach) {
+                if !it.bbox.intersects(bb.inflate(reach))
+                    || !new_index[pi].hull_violates(&it.hull, reach)
+                {
                     continue;
                 }
                 if !seen.iter().any(|&(r, l)| r == root && l == layer) {

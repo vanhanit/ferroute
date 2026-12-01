@@ -64,7 +64,7 @@ pub fn plane_terminals(
                 continue;
             }
             let inside = mine.iter().any(|(fl, f)| {
-                *fl == l && f.bbox.intersects(disk) && f.poly.contains_disk(p, geom.via_radius)
+                *fl == l && f.bbox.intersects(disk) && f.index.contains_disk(p, geom.via_radius)
             });
             if inside {
                 per_layer[k].push(Terminal { node: n, stub: None, heading: None });

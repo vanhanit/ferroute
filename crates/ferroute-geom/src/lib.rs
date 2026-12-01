@@ -21,6 +21,7 @@
 pub mod arc;
 pub mod boolean;
 pub mod detmath;
+pub mod polyindex;
 pub mod rng;
 pub mod units;
 
@@ -625,6 +626,30 @@ impl Hull {
     }
 }
 
+/// Crossing-number point-in-polygon over a set of edges (boundary counts as inside).
+/// Only edges whose closed y-range contains `p.y` can change the result, so a caller
+/// may pass just those (see [`polyindex::PolyIndex`]).
+pub(crate) fn crossing_contains(edges: impl Iterator<Item = Segment>, p: Point) -> bool {
+    let mut inside = false;
+    for e in edges {
+        if orient(e.a, e.b, p) == 0 && on_segment_bbox(e, p) {
+            return true;
+        }
+        let (a, b) = (e.a, e.b);
+        if (a.y > p.y) != (b.y > p.y) {
+            // x-coordinate of the edge at height p.y compared exactly:
+            // p.x < a.x + (p.y - a.y) * (b.x - a.x) / (b.y - a.y)
+            let lhs = i128::from(p.x - a.x) * i128::from(b.y - a.y);
+            let rhs = i128::from(p.y - a.y) * i128::from(b.x - a.x);
+            let crosses = if b.y > a.y { lhs < rhs } else { lhs > rhs };
+            if crosses {
+                inside = !inside;
+            }
+        }
+    }
+    inside
+}
+
 /// A simple (non-self-intersecting) polygon, implicitly closed, any winding.
 /// Used for board outlines, keep-out areas and courtyards. Need not be convex.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -657,27 +682,7 @@ impl Polygon {
     /// Exact point-in-polygon (crossing number). Points on the boundary count as inside.
     #[must_use]
     pub fn contains(&self, p: Point) -> bool {
-        if self.pts.len() < 3 {
-            return false;
-        }
-        let mut inside = false;
-        for e in self.edges() {
-            if orient(e.a, e.b, p) == 0 && on_segment_bbox(e, p) {
-                return true;
-            }
-            let (a, b) = (e.a, e.b);
-            if (a.y > p.y) != (b.y > p.y) {
-                // x-coordinate of the edge at height p.y compared exactly:
-                // p.x < a.x + (p.y - a.y) * (b.x - a.x) / (b.y - a.y)
-                let lhs = i128::from(p.x - a.x) * i128::from(b.y - a.y);
-                let rhs = i128::from(p.y - a.y) * i128::from(b.x - a.x);
-                let crosses = if b.y > a.y { lhs < rhs } else { lhs > rhs };
-                if crosses {
-                    inside = !inside;
-                }
-            }
-        }
-        inside
+        self.pts.len() >= 3 && crossing_contains(self.edges(), p)
     }
 
     /// Twice the signed area (positive = counter-clockwise in a y-up frame).

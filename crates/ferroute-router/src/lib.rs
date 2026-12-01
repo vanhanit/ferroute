@@ -885,7 +885,7 @@ pub fn route_prepared(prep: &Prepared, cfg: &RouterConfig) -> Result<RouteOutcom
                 .iter()
                 .zip(&detail.fill_root)
                 .filter(|(f, r)| f.net == net && detail.main_root[net.idx()] == Some(**r))
-                .map(|(f, _)| *f)
+                .map(|(f, _)| f.clone())
                 .collect()
         } else {
             Vec::new()
@@ -929,7 +929,7 @@ pub fn route_prepared(prep: &Prepared, cfg: &RouterConfig) -> Result<RouteOutcom
                     .iter()
                     .zip(&detail.fill_root)
                     .filter(|(f, r)| f.net == net && **r == detail.group_root[net.idx()][gi])
-                    .map(|(f, _)| *f)
+                    .map(|(f, _)| f.clone())
                     .collect();
                 pad_terms.extend(plane::plane_terminals(
                     grid,

@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc f888a64f5d1b4007bd8e4f545306894ea34e45858ee70660f9045aff5073f487 # shrinks to poly = Polygon { pts: [Point { x: 12, y: 2 }, Point { x: -14, y: 18 }, Point { x: -11, y: 4 }, Point { x: -22, y: -6 }] }, a = PSel(0, 0, 0, 0, 0), b = PSel(0, 0, 0, 0, 0), capsule = false, r = 0, csel = 0, cv = 0
