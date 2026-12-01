@@ -43,6 +43,7 @@ pub mod transition;
 pub mod tune;
 pub mod vias;
 pub mod vspan;
+pub mod window;
 
 use access::{Stub, Terminal, pad_terminals};
 use ferroute_board::{Board, BoardEdit, LayerSet, NetId, PadId};

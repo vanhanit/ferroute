@@ -159,6 +159,8 @@ pub fn run(c: &IpcCommand) -> Result<ExitCode> {
                 accel: super::route::AccelArg::Auto,
                 iterations: 50,
                 lns_rounds: 2,
+                window_rounds: ferroute_router::lns::LnsConfig::default().window_rounds,
+                window_patience: ferroute_router::lns::LnsConfig::default().window_patience,
                 report: None,
                 svg: None,
                 fail_on_incomplete: false,

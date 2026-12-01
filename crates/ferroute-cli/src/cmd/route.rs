@@ -82,6 +82,12 @@ pub struct RouteArgs {
     /// Nudge → re-route rounds for nets that failed.
     #[arg(long, default_value_t = 2)]
     pub lns_rounds: u32,
+    /// Region-window rip-up & re-route attempts for open connections (0 = off).
+    #[arg(long, default_value_t = ferroute_router::lns::LnsConfig::default().window_rounds)]
+    pub window_rounds: u32,
+    /// Stop the window stage after this many connections in a row without a gain.
+    #[arg(long, default_value_t = ferroute_router::lns::LnsConfig::default().window_patience)]
+    pub window_patience: u32,
     /// Write a JSON report.
     #[arg(long)]
     pub report: Option<PathBuf>,
@@ -371,6 +377,11 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
             pitch: a.pitch,
             layers,
             max_iterations: a.iterations,
+            lns: ferroute_router::lns::LnsConfig {
+                window_rounds: a.window_rounds,
+                window_patience: a.window_patience,
+                ..ferroute_router::lns::LnsConfig::default()
+            },
             accel: a.accel.into(),
             via_in_pad,
             via_in_pad_budget,

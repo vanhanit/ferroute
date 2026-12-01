@@ -402,6 +402,18 @@ fn run_once_with(
     let mut rule_notes = ferroute_board::constraints::resolve(&mut policy_board);
     rule_notes.extend(ferroute_board::policy::rule_notes(&policy_board));
     let router = RouterConfig { seed: cfg.seed, ..cfg.router.clone() };
+    // Window re-routes of open connections run once, on the winning candidate, instead of
+    // inside every nudge round and competitor pass (they are the costliest LNS stage).
+    let windows = router.lns.rounds > 0 && router.lns.window_rounds > 0;
+    let router_full = router.clone();
+    let router = if windows {
+        RouterConfig {
+            lns: ferroute_router::lns::LnsConfig { window_rounds: 0, ..router.lns },
+            ..router
+        }
+    } else {
+        router
+    };
     let nudge =
         |from: &Board, weights: Vec<(NetId, f64)>, round: u32| -> (Board, Option<PlaceResult>) {
             let Some((_, pcfg)) = &cfg.nudge else { return (from.clone(), None) };
@@ -447,6 +459,9 @@ fn run_once_with(
         if quality(&fixed) < quality(&best) {
             best = fixed;
         }
+    }
+    if windows && !best.out.failed.is_empty() {
+        best.out = ferroute_router::window::improve_windows(&best.placed, &router_full, best.out)?;
     }
     let mut edit = BoardEdit {
         new_arcs: Vec::new(),

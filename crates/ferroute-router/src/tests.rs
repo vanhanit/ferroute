@@ -757,3 +757,63 @@ fn via_in_pad_is_never_used_on_through_hole_pads() {
     assert!(out.edit.new_vias.iter().all(|v| board.via_in_pad(v).is_none()));
     assert_clean_and_complete(&board, &out, true);
 }
+
+// ---- region-window re-route of open connections -------------------------------------
+
+fn missing(board: &Board, edit: &ferroute_board::BoardEdit) -> usize {
+    let mut after = board.clone();
+    after.apply(edit);
+    check(&after, &DrcConfig::default()).connectivity.connections_missing
+}
+
+/// A weak first pass (few negotiation iterations) that leaves connections open.
+fn weak_start(seed: u64) -> (Board, RouterConfig, RouteOutcome) {
+    let board = random_board(seed, 24);
+    let base = RouterConfig { max_iterations: 4, ..no_lns() };
+    let start = route(&board, &base).expect("route");
+    let cfg = RouterConfig { lns: lns::LnsConfig::default(), ..base };
+    (board, cfg, start)
+}
+
+#[test]
+fn window_reroute_completes_a_connection_only_a_neighbour_rip_up_frees() {
+    let (board, cfg, start) = weak_start(14);
+    let before = missing(&board, &start.edit);
+    assert!(before > 0, "the weak pass must leave connections open");
+    let out = window::improve_windows(&board, &cfg, start).expect("windows");
+    assert_eq!(missing(&board, &out.edit), 0, "was {before} open");
+    assert!(out.failed.is_empty());
+    assert!(out.stats.lns_accepted >= 1);
+    assert_clean_and_complete(&board, &out, true);
+}
+
+#[test]
+fn window_reroute_never_loses_connections() {
+    for seed in 0..6 {
+        let (board, cfg, start) = weak_start(seed);
+        let before = missing(&board, &start.edit);
+        let out = window::improve_windows(&board, &cfg, start).expect("windows");
+        assert!(missing(&board, &out.edit) <= before, "seed {seed}");
+        assert_clean_and_complete(&board, &out, false);
+    }
+}
+
+#[test]
+fn window_reroute_is_deterministic_across_thread_counts() {
+    let (board, cfg, start) = weak_start(14);
+    let run = |threads: usize| {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().expect("pool");
+        pool.install(|| window::improve_windows(&board, &cfg, start.clone()).expect("windows"))
+    };
+    let (a, b) = (run(1), run(4));
+    assert_eq!(a.edit, b.edit);
+    assert_eq!(a.failed, b.failed);
+}
+
+#[test]
+fn window_reroute_is_off_with_zero_rounds() {
+    let (board, mut cfg, start) = weak_start(14);
+    cfg.lns.window_rounds = 0;
+    let out = window::improve_windows(&board, &cfg, start.clone()).expect("windows");
+    assert_eq!(out.edit, start.edit);
+}

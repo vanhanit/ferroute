@@ -24,16 +24,34 @@ use std::collections::BTreeSet;
 
 /// Large-neighbourhood-search settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct LnsConfig {
     /// Maximum number of neighbourhoods tried (0 disables the pass).
     pub rounds: u32,
     /// Maximum number of nets re-routed together.
     pub max_neighbourhood: usize,
+    /// Region-window re-routes for failed connections ([`crate::window`]): maximum number
+    /// of windows tried (0 disables the stage; it also needs `rounds > 0`).
+    pub window_rounds: u32,
+    /// Windows in a row without a gain after which the stage stops.
+    pub window_patience: u32,
+    /// Maximum number of already-routed nets ripped per window.
+    pub window_max_nets: usize,
+    /// Wall-clock cap of the window stage in ms (0 = off). Off by default: a time cap makes
+    /// the result depend on the machine, the window and patience counts do not.
+    pub window_time_ms: u64,
 }
 
 impl Default for LnsConfig {
     fn default() -> Self {
-        Self { rounds: 12, max_neighbourhood: 4 }
+        Self {
+            rounds: 12,
+            max_neighbourhood: 4,
+            window_rounds: 40,
+            window_patience: 8,
+            window_max_nets: 12,
+            window_time_ms: 0,
+        }
     }
 }
 
@@ -107,28 +125,38 @@ pub fn measure(board: &Board, edit: &BoardEdit, failed: &[NetId]) -> Metrics {
 }
 
 /// Oracle gate figures of a result.
-#[derive(Copy, Clone, Debug)]
-struct Gate {
-    missing: usize,
-    acute: usize,
+#[derive(Clone, Debug)]
+pub(crate) struct Gate {
+    pub(crate) missing: usize,
+    pub(crate) acute: usize,
+    /// Missing connections of critical nets (`policy::criticality` tier ≤ 1).
+    pub(crate) critical_missing: usize,
+    pub(crate) unconnected: Vec<ferroute_drc::connectivity::Unconnected>,
 }
 
 /// `None` if `edit` introduces any violation.
-fn gate(board: &Board, edit: &BoardEdit) -> Option<Gate> {
+pub(crate) fn gate(board: &Board, edit: &BoardEdit) -> Option<Gate> {
     let mut after = board.clone();
     after.apply(edit);
     let rep = check(&after, &DrcConfig { courtyards: false, ..DrcConfig::default() });
     if rep.introduced().next().is_some() {
         return None;
     }
+    let unconnected = rep.connectivity.unconnected;
+    let critical_missing = unconnected
+        .iter()
+        .filter(|u| ferroute_board::policy::criticality(board, u.net).tier <= 1)
+        .count();
     Some(Gate {
         missing: rep.connectivity.connections_missing,
         acute: quality::acute_angles(&after).len(),
+        critical_missing,
+        unconnected,
     })
 }
 
 /// Bounding boxes of every new copper item with its net.
-fn copper_boxes(edit: &BoardEdit) -> Vec<(NetId, Rect)> {
+pub(crate) fn copper_boxes(edit: &BoardEdit) -> Vec<(NetId, Rect)> {
     let mut v = Vec::new();
     for t in &edit.new_tracks {
         v.push((t.net, Rect::new(t.start, t.start).include(t.end).inflate(t.width / 2)));
@@ -151,7 +179,7 @@ fn corridor(board: &Board, pads: &[Vec<PadId>], net: NetId, margin: Coord) -> Op
     Rect::from_points(&pts).map(|r| r.inflate(margin))
 }
 
-fn centre(r: Rect) -> Point {
+pub(crate) fn centre(r: Rect) -> Point {
     Point::new(r.min.x / 2 + r.max.x / 2, r.min.y / 2 + r.max.y / 2)
 }
 
@@ -220,7 +248,7 @@ fn candidates(
 
 /// Priority orders to try for `hood`: all permutations for ≤ 3 nets, else three heuristics
 /// (worst excess first, shortest HPWL first, longest HPWL first).
-fn orders(board: &Board, cur: &RouteOutcome, hood: &[NetId]) -> Vec<Vec<NetId>> {
+pub(crate) fn orders(board: &Board, cur: &RouteOutcome, hood: &[NetId]) -> Vec<Vec<NetId>> {
     if hood.len() <= 3 {
         let mut out = Vec::new();
         permute(&mut hood.to_vec(), 0, &mut out);
@@ -262,7 +290,7 @@ fn permute(v: &mut Vec<NetId>, k: usize, out: &mut Vec<Vec<NetId>>) {
 }
 
 /// `board` with all copper of `cur` outside `hood` fixed as existing copper.
-fn fixed_board(board: &Board, cur: &BoardEdit, hood: &[NetId]) -> Board {
+pub(crate) fn fixed_board(board: &Board, cur: &BoardEdit, hood: &[NetId]) -> Board {
     let mut b = board.clone();
     let keep = |n: NetId| !hood.contains(&n);
     b.tracks.extend(
@@ -287,10 +315,20 @@ fn fixed_board(board: &Board, cur: &BoardEdit, hood: &[NetId]) -> Board {
 }
 
 /// An accepted improvement.
-struct Accepted {
-    out: RouteOutcome,
-    metrics: Metrics,
-    gate: Gate,
+pub(crate) struct Accepted {
+    pub(crate) out: RouteOutcome,
+    pub(crate) metrics: Metrics,
+    pub(crate) gate: Gate,
+}
+
+/// When a re-routed neighbourhood replaces the current result.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Accept {
+    /// Pareto improvement of every quality figure, no more missing connections.
+    Pareto,
+    /// More connections complete (never fewer, no critical net loses one); on equal
+    /// completion the Pareto rule decides.
+    Completion,
 }
 
 /// Re-routes `hood` in each priority order; returns the first Pareto improvement that
@@ -300,15 +338,40 @@ fn replan(
     cfg: &RouterConfig,
     cur: &RouteOutcome,
     cur_m: &Metrics,
-    cur_gate: Gate,
+    cur_gate: &Gate,
     hood: &[NetId],
 ) -> Result<Option<Accepted>, RouteError> {
-    // Coupled pairs stay as built: re-routing one net alone would break the coupling.
-    let coupled = |n: NetId| {
-        ferroute_board::pairs::pair_of(board, n)
-            .is_some_and(|p| cur.stats.coupled_pairs.contains(&p.name(board)))
-    };
-    let hood: Vec<NetId> = hood.iter().copied().filter(|&n| !coupled(n)).collect();
+    let tries = orders(board, cur, &coupled_free(board, cur, hood));
+    replan_with(board, cfg, cur, cur_m, cur_gate, hood, &tries, Accept::Pareto)
+}
+
+/// `hood` without the nets of coupled pairs (re-routing one net alone would break the
+/// coupling).
+pub(crate) fn coupled_free(board: &Board, cur: &RouteOutcome, hood: &[NetId]) -> Vec<NetId> {
+    hood.iter()
+        .copied()
+        .filter(|&n| {
+            !ferroute_board::pairs::pair_of(board, n)
+                .is_some_and(|p| cur.stats.coupled_pairs.contains(&p.name(board)))
+        })
+        .collect()
+}
+
+/// Re-routes `hood` in each of the priority orders `tries` (nets not in `hood` are dropped
+/// from them); returns the first result accepted under `mode`, in sequence.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn replan_with(
+    board: &Board,
+    cfg: &RouterConfig,
+    cur: &RouteOutcome,
+    cur_m: &Metrics,
+    cur_gate: &Gate,
+    hood: &[NetId],
+    tries: &[Vec<NetId>],
+    mode: Accept,
+) -> Result<Option<Accepted>, RouteError> {
+    // Coupled pairs stay as built.
+    let hood = coupled_free(board, cur, hood);
     let hood = hood.as_slice();
     if hood.is_empty() {
         return Ok(None);
@@ -340,13 +403,30 @@ fn replan(
         failed.sort_unstable();
         failed.dedup();
         let m = measure(board, &edit, &failed);
-        if !m.improves_on(cur_m) {
-            return Ok(None);
-        }
-        let Some(g) = gate(board, &edit) else { return Ok(None) };
-        if g.missing > cur_gate.missing || g.acute > cur_gate.acute {
-            return Ok(None);
-        }
+        let g = match mode {
+            Accept::Pareto => {
+                if !m.improves_on(cur_m) {
+                    return Ok(None);
+                }
+                let Some(g) = gate(board, &edit) else { return Ok(None) };
+                if g.missing > cur_gate.missing || g.acute > cur_gate.acute {
+                    return Ok(None);
+                }
+                g
+            }
+            Accept::Completion => {
+                let Some(g) = gate(board, &edit) else { return Ok(None) };
+                let better = g.missing < cur_gate.missing
+                    || (g.missing == cur_gate.missing && m.improves_on(cur_m));
+                if !better
+                    || g.acute > cur_gate.acute
+                    || g.critical_missing > cur_gate.critical_missing
+                {
+                    return Ok(None);
+                }
+                g
+            }
+        };
         let old_failed_in_hood = cur.failed.iter().filter(|n| hood.contains(n)).count();
         let mut out = cur.clone();
         out.edit = edit;
@@ -359,7 +439,6 @@ fn replan(
     };
     // Each order is an independent pure evaluation: chunks run in parallel, but the first
     // accepted order *in sequence* wins, so the result never depends on the thread count.
-    let tries = orders(board, cur, hood);
     let chunk = rayon::current_num_threads().max(1);
     for batch in tries.chunks(chunk) {
         let results: Vec<Result<Option<Accepted>, RouteError>> =
@@ -418,7 +497,7 @@ pub fn improve(
         key.sort_unstable();
         tried.insert(key);
         out.stats.lns_rounds_run += 1;
-        if let Some(acc) = replan(board, cfg, &out, &cur_m, cur_gate, hood)? {
+        if let Some(acc) = replan(board, cfg, &out, &cur_m, &cur_gate, hood)? {
             let (run, accepted) = (out.stats.lns_rounds_run, out.stats.lns_accepted + 1);
             out = acc.out;
             out.stats.lns_rounds_run = run;
@@ -432,12 +511,15 @@ pub fn improve(
         }
     }
     refresh_stats(&mut out, &cur_m);
+    if lc.window_rounds > 0 {
+        out = crate::window::improve_windows(board, cfg, out)?;
+    }
     Ok(out)
 }
 
 /// Re-derives the statistics that depend on the copper from `out.edit`.
 #[allow(clippy::cast_precision_loss)]
-fn refresh_stats(out: &mut RouteOutcome, m: &Metrics) {
+pub(crate) fn refresh_stats(out: &mut RouteOutcome, m: &Metrics) {
     let s = &mut out.stats;
     s.tracks = out.edit.new_tracks.len();
     s.vias = out.edit.new_vias.len();

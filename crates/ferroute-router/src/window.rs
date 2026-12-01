@@ -1,0 +1,210 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Region-window rip-up & re-route for connections the router left open.
+//!
+//! The coordinated re-route in [`crate::lns`] picks neighbourhoods around whole nets. A
+//! failed *connection* is a local problem: the nets that block it are the ones whose copper
+//! crosses the box spanned by its two terminals. [`improve_windows`] takes every missing
+//! connection (most critical net first), defines a window around its terminals (growing
+//! 2 → 6 → 12 lattice pitches on retry), rips the routed nets whose copper crosses the
+//! window and re-routes them together with the failed net under the usual PathFinder
+//! negotiation, everything else being fixed copper. The failed net is routed first (its
+//! partial corridor is then free), in two other orders as fallbacks.
+//!
+//! * Acceptance: strictly more connections complete, none lost by a critical net
+//!   (tier ≤ 1), no new acute angle, oracle gate clean; on equal completion the Pareto rule
+//!   of [`crate::lns`]. A result is never worse than the input.
+//! * Criticality: windows of critical failures come first; non-critical failures never rip
+//!   critical nets; in a window critical nets route before the others, and the per-tier
+//!   congestion scale of [`crate::crit`] makes low tiers yield.
+//! * Budget: `window_rounds` windows at most, stop after `window_patience` consecutive
+//!   connections without a gain (optional wall-clock cap `window_time_ms`, off by default
+//!   because it makes the result machine dependent).
+//! * Deterministic: fixed candidate order, first accepted order in sequence wins.
+
+use crate::lns::{
+    Accept, Gate, centre, copper_boxes, coupled_free, gate, measure, refresh_stats, replan_with,
+};
+use crate::plan::default_pitch;
+use crate::{RouteError, RouteOutcome, RouterConfig};
+use ferroute_board::policy::criticality;
+use ferroute_board::{Board, NetId};
+use ferroute_drc::connectivity::Unconnected;
+use ferroute_geom::{Coord, Rect};
+use std::collections::BTreeSet;
+use std::time::Instant;
+
+/// Window growth in lattice pitches on successive retries.
+pub const GROWTH: [Coord; 3] = [2, 6, 12];
+
+fn tier_of(board: &Board, net: NetId) -> u8 {
+    criticality(board, net).tier
+}
+
+fn hpwl(board: &Board, pads: &[Vec<ferroute_board::PadId>], n: NetId) -> Coord {
+    let pts: Vec<_> = pads[n.idx()].iter().map(|&p| board.pad_position(p)).collect();
+    Rect::from_points(&pts).map_or(0, |r| r.width() + r.height())
+}
+
+/// The window of connection `c`: its terminal box grown by `k` pitches.
+#[must_use]
+pub fn window_of(c: &Unconnected, k: Coord, pitch: Coord) -> Rect {
+    Rect::new(c.a, c.a).include(c.b).inflate(k * pitch)
+}
+
+/// The failed net first, then the nets whose routed copper crosses `window`: critical
+/// nets only for a critical failure; closest to the window centre first; at most `max`.
+fn hood_of(
+    board: &Board,
+    out: &RouteOutcome,
+    c: &Unconnected,
+    window: Rect,
+    max: usize,
+) -> Vec<NetId> {
+    let critical = tier_of(board, c.net) <= 1;
+    let boxes = copper_boxes(&out.edit);
+    let mut near: Vec<(f64, NetId)> = Vec::new();
+    for &(net, r) in &boxes {
+        if net == c.net || !r.intersects(window) {
+            continue;
+        }
+        if !critical && tier_of(board, net) <= 1 {
+            continue;
+        }
+        let d = centre(window).dist(centre(r));
+        match near.iter_mut().find(|e| e.1 == net) {
+            Some(e) => e.0 = e.0.min(d),
+            None => near.push((d, net)),
+        }
+    }
+    near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    std::iter::once(c.net).chain(near.into_iter().map(|e| e.1)).take(max.max(2)).collect()
+}
+
+/// Priority orders for a window: failed net first (critical neighbours, then HPWL), the
+/// same with the neighbours reversed, and the failed net behind the critical neighbours.
+fn orders(board: &Board, failed: NetId, hood: &[NetId]) -> Vec<Vec<NetId>> {
+    let pads = board.pads_by_net();
+    let mut rest: Vec<NetId> = hood.iter().copied().filter(|&n| n != failed).collect();
+    rest.sort_by_key(|&n| (tier_of(board, n), hpwl(board, &pads, n), n));
+    let mut rev = rest.clone();
+    rev.reverse();
+    let crit_rest = rest.iter().take_while(|&&n| tier_of(board, n) <= 1).count();
+    let mut behind = rest.clone();
+    behind.insert(crit_rest, failed);
+    let first = |tail: &[NetId]| std::iter::once(failed).chain(tail.iter().copied()).collect();
+    let mut out: Vec<Vec<NetId>> = vec![first(&rest), first(&rev), behind];
+    out.dedup();
+    let mut seen = BTreeSet::new();
+    out.retain(|o| seen.insert(o.clone()));
+    out
+}
+
+/// Missing connections, most critical net first, then by net and position (deterministic).
+fn queue(board: &Board, g: &Gate) -> Vec<Unconnected> {
+    let mut v = g.unconnected.clone();
+    v.sort_by_key(|u| (tier_of(board, u.net), u.net, u.a.x, u.a.y, u.b.x, u.b.y));
+    v
+}
+
+/// Improves `out` (a routing of `board`) by window re-routes of its missing connections;
+/// see the module docs. Never returns anything worse than `out`.
+///
+/// # Errors
+/// [`RouteError`] from the underlying router.
+pub fn improve_windows(
+    board: &Board,
+    cfg: &RouterConfig,
+    mut out: RouteOutcome,
+) -> Result<RouteOutcome, RouteError> {
+    let lc = cfg.lns;
+    if lc.window_rounds == 0 || out.failed.is_empty() {
+        return Ok(out);
+    }
+    let pitch = if out.stats.pitch > 0 { out.stats.pitch } else { default_pitch(&board.rules) };
+    let Some(mut cur_gate) = gate(board, &out.edit) else { return Ok(out) };
+    let mut cur_m = measure(board, &out.edit, &out.failed);
+    let start = Instant::now();
+    let over_time =
+        || lc.window_time_ms > 0 && start.elapsed().as_millis() as u64 >= lc.window_time_ms;
+    let mut tried: BTreeSet<Vec<NetId>> = BTreeSet::new();
+    let (mut attempts, mut stuck) = (0u32, 0u32);
+    let mut changed = false;
+    'search: loop {
+        let mut gained = false;
+        for conn in queue(board, &cur_gate) {
+            if stuck >= lc.window_patience || attempts >= lc.window_rounds || over_time() {
+                break 'search;
+            }
+            let mut won = false;
+            for &k in &GROWTH {
+                let hood =
+                    hood_of(board, &out, &conn, window_of(&conn, k, pitch), lc.window_max_nets);
+                if hood.len() < 2 {
+                    continue;
+                }
+                let mut key = hood.clone();
+                key.sort_unstable();
+                if !tried.insert(key) {
+                    continue;
+                }
+                if attempts >= lc.window_rounds || over_time() {
+                    break;
+                }
+                attempts += 1;
+                out.stats.lns_rounds_run += 1;
+                let t_try = Instant::now();
+                let tries = orders(board, conn.net, &coupled_free(board, &out, &hood));
+                if let Some(acc) = replan_with(
+                    board,
+                    cfg,
+                    &out,
+                    &cur_m,
+                    &cur_gate,
+                    &hood,
+                    &tries,
+                    Accept::Completion,
+                )? {
+                    tracing::info!(
+                        net = conn.net.0,
+                        k,
+                        nets = hood.len(),
+                        missing_before = cur_gate.missing,
+                        missing_after = acc.gate.missing,
+                        ms = t_try.elapsed().as_millis() as u64,
+                        "window accepted"
+                    );
+                    let (run, accepted) = (out.stats.lns_rounds_run, out.stats.lns_accepted + 1);
+                    out = acc.out;
+                    out.stats.lns_rounds_run = run;
+                    out.stats.lns_accepted = accepted;
+                    cur_m = acc.metrics;
+                    cur_gate = acc.gate;
+                    tried.clear();
+                    won = true;
+                    break;
+                }
+                tracing::info!(
+                    net = conn.net.0,
+                    k,
+                    nets = hood.len(),
+                    ms = t_try.elapsed().as_millis() as u64,
+                    "window rejected"
+                );
+            }
+            if won {
+                gained = true;
+                changed = true;
+                stuck = 0;
+                break;
+            }
+            stuck += 1;
+        }
+        if !gained {
+            break;
+        }
+    }
+    if changed {
+        refresh_stats(&mut out, &cur_m);
+    }
+    Ok(out)
+}
