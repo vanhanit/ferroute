@@ -262,3 +262,89 @@ fn multi_pad_pairs_are_deterministic() {
         assert_eq!(a, route_pairs(&b, &LAYERS, 450_000, None));
     }
 }
+
+/// J1 and U1 (two SMD pads each, P above N) 47 mm apart on y = 15 mm, plus a series resistor
+/// R1 whose one pad (D+) sits `off` above the pair at x = 30 mm. With `wall`, a GND bar
+/// between the resistor and the pair blocks every short stub.
+fn stub_board(off: Coord, wall: bool) -> Board {
+    let mut b = BoardBuilder::new(mm(60), mm(30), 2);
+    let (p, n, gnd) = (b.net("D+"), b.net("D-"), b.net("GND"));
+    let pads = |a, c| [smd(1, 0, -700_000, a), smd(2, 0, 700_000, c)];
+    let j1 = b.footprint("J1", Point::new(mm(5), mm(15)), 0.0, Side::Front, &pads(p, n));
+    b.mobility(j1, Mobility::Locked);
+    b.footprint("U1", Point::new(mm(52), mm(15)), 0.0, Side::Front, &pads(p, n));
+    let r1 = [smd(1, 0, 0, p), smd(2, 0, -1_200_000, gnd)];
+    b.footprint("R1", Point::new(mm(30), mm(15) - off), 0.0, Side::Front, &r1);
+    if wall {
+        let bar = PadSpec {
+            number: "1".into(),
+            local_pos: Point::new(0, 0),
+            shape: PadShape::Rect { w: mm(16), h: 600_000 },
+            drill: None,
+            net: gnd,
+        };
+        let at = Point::new(mm(30), mm(15) - off / 2);
+        let w = b.footprint("W1", at, 0.0, Side::Front, &[bar]);
+        b.mobility(w, Mobility::Locked);
+    }
+    let mut board = b.build();
+    board.diff_pairs.push(DiffPair { max_uncoupled: Some(mm(5)), ..rule(p, n) });
+    board
+}
+
+fn octilinear(t: &Track) -> bool {
+    (t.end - t.start).is_octilinear()
+}
+
+#[test]
+fn staggered_extra_pad_gets_a_short_octilinear_stub_within_the_uncoupled_limit() {
+    let b = stub_board(1_500_000, false);
+    let stage = route_pairs(&b, &LAYERS, 450_000, None);
+    assert_eq!(stage.coupled.len(), 1, "{:?}", stage.uncoupled);
+    let cp = &stage.coupled[0];
+    let r = &cp.report;
+    assert_eq!((r.extras, r.stubs_routed, r.stubs_left), (1, 1, 0), "{r:?}");
+    assert!(r.stub_nm > 0 && r.stub_nm <= 2_500_000, "{r:?}");
+    assert!(r.uncoupled <= mm(5), "{r:?}");
+    assert!(r.skew <= r.skew_limit, "{r:?}");
+    let pad = b
+        .pad_ids()
+        .find(|&id| {
+            b.footprint(b.pad(id).footprint).reference == "R1" && b.pad(id).net == b.diff_pairs[0].p
+        })
+        .expect("R1 pad");
+    let c = b.pad_position(pad);
+    assert!(cp.tracks.iter().all(octilinear));
+    assert!(cp.tracks.iter().any(|t| t.start == c || t.end == c), "stub starts at the pad centre");
+    // Routing the whole board is clean and joins the pad to the coupled copper.
+    let out = route(&b, &cfg()).expect("route");
+    let mut after = b.clone();
+    after.apply(&out.edit);
+    let rep = ferroute_drc::check(&after, &DrcConfig::default());
+    assert!(rep.introduced().next().is_none(), "{:?}", rep.violations);
+    assert!(ferroute_drc::quality::acute_angles(&after).is_empty());
+    assert_eq!(crate::pad_islands(&after)[b.diff_pairs[0].p.idx()].len(), 1);
+}
+
+#[test]
+fn pair_stubs_are_deterministic() {
+    let b = stub_board(1_500_000, false);
+    let a = route_pairs(&b, &LAYERS, 450_000, None);
+    let c = route_pairs(&b, &LAYERS, 450_000, None);
+    assert_eq!(a, c);
+}
+
+#[test]
+fn blocked_stub_is_left_to_the_ordinary_router_and_reported() {
+    let b = stub_board(3_000_000, true);
+    let stage = route_pairs(&b, &LAYERS, 450_000, None);
+    assert_eq!(stage.coupled.len(), 1, "{:?}", stage.uncoupled);
+    let r = &stage.coupled[0].report;
+    assert_eq!((r.stubs_routed, r.stubs_left), (0, r.extras), "{r:?}");
+    assert!(r.describe("D+/D-").contains("left to the router"));
+    let out = route(&b, &cfg()).expect("route");
+    let mut after = b;
+    after.apply(&out.edit);
+    let rep = ferroute_drc::check(&after, &DrcConfig::default());
+    assert!(rep.introduced().next().is_none(), "{:?}", rep.violations);
+}

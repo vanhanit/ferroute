@@ -25,6 +25,7 @@ use crate::legality::{ClassGeom, Obstacles, allows};
 use crate::pairgeom::{Fan, fan, offset_polyline, simplify};
 use crate::pairsec::{self, PadNode};
 use crate::pairskew;
+use crate::pairstub;
 use crate::pairvia::{self, ViaSite, ViaSpec};
 use ferroute_board::pairs::{DiffPair, pair_width};
 use ferroute_board::{
@@ -339,6 +340,9 @@ struct Geom {
     spacing: Coord,
     clearance: Coord,
     bbox: Rect,
+    /// Uncoupled length (nm) planned for the pair's extra-pad stubs: a section pick keeps the
+    /// pair within its uncoupled-length limit including it.
+    reserve: Coord,
 }
 
 /// A fully built candidate, not yet verified.
@@ -444,7 +448,7 @@ fn to_tracks(
 }
 
 /// Quality-defect count of `board` (acid traps, slivers, right angles, avoidable pad bends).
-fn defects(board: &Board) -> usize {
+pub(crate) fn defects(board: &Board) -> usize {
     quality::acute_angles(board).len()
         + quality::slivers(board).len()
         + quality::right_angles(board).len()
@@ -468,7 +472,7 @@ impl Copper {
 
     /// `board` with this copper added as it is (`Routed`, so the oracle reports its violations
     /// as introduced).
-    fn added_to(&self, board: &Board) -> Board {
+    pub(crate) fn added_to(&self, board: &Board) -> Board {
         let mut b = board.clone();
         b.tracks.extend(self.tracks.iter().cloned());
         b.vias.extend(self.vias.iter().cloned());
@@ -477,7 +481,7 @@ impl Copper {
     }
 
     /// `board` with this copper added as fixed (`Existing`) copper.
-    fn on(&self, board: &Board) -> Board {
+    pub(crate) fn on(&self, board: &Board) -> Board {
         let mut b = board.clone();
         b.tracks
             .extend(self.tracks.iter().map(|t| Track { origin: Origin::Existing, ..t.clone() }));
@@ -488,7 +492,7 @@ impl Copper {
 }
 
 /// `true` when adding `c` to `work` introduces no DRC violation and no quality defect.
-fn admissible(work: &Board, c: &Copper, base: usize) -> bool {
+pub(crate) fn admissible(work: &Board, c: &Copper, base: usize) -> bool {
     let after = c.added_to(work);
     let rep = ferroute_drc::check(
         &after,
@@ -522,7 +526,7 @@ fn pick(
             continue;
         }
         let meets = pair.max_uncoupled.is_none_or(|max| {
-            pair_metrics(&probe.on(work), pair).is_some_and(|m| m.uncoupled() <= max)
+            pair_metrics(&probe.on(work), pair).is_some_and(|m| m.uncoupled() + g.reserve <= max)
         });
         if meets {
             return Some(copper);
@@ -738,8 +742,14 @@ const VIA_STEP: Coord = 250_000;
 pub struct PairReport {
     /// Coupled sections between matching pad pairs.
     pub sections: usize,
-    /// Pads left to the ordinary router as short single-ended stubs.
+    /// Pads outside every coupled section (stubs or left to the ordinary router).
     pub extras: usize,
+    /// Extra pads joined to the coupled copper by a verified short stub, and their total
+    /// length (nm; counted as uncoupled length).
+    pub stubs_routed: usize,
+    pub stub_nm: Coord,
+    /// Extra pads no verified stub reaches: left to the ordinary router.
+    pub stubs_left: usize,
     /// Vias of the P and N half (always equal).
     pub vias_p: usize,
     pub vias_n: usize,
@@ -770,7 +780,17 @@ impl PairReport {
             mm(self.skew),
             mm(self.skew_limit),
             if self.meander { ", skew meander" } else { "" },
-            if self.extras > 0 { format!(", {} stub pad(s)", self.extras) } else { String::new() },
+            if self.extras > 0 {
+                format!(
+                    ", {} stub pad(s): {} stubbed ({:.2} mm), {} left to the router",
+                    self.extras,
+                    self.stubs_routed,
+                    mm(self.stub_nm),
+                    self.stubs_left
+                )
+            } else {
+                String::new()
+            },
         )
     }
 }
@@ -871,7 +891,7 @@ fn route_pair(
         work.policy.class_pairs.iter().find(|c| c.class == name).and_then(|c| c.via_gap)
     };
     let via_ok = via_budget(work, pair) > 0 && work.layer_count() >= 2;
-    let g = Geom {
+    let mut g = Geom {
         cg: ClassGeom {
             track_width: 2 * fat_r,
             track_radius: fat_r,
@@ -896,6 +916,7 @@ fn route_pair(
         spacing,
         clearance,
         bbox: work.outline.bbox().ok_or("no outline")?,
+        reserve: 0,
     };
     let ends: Vec<End> = nodes.iter().map(|&n| End::of_pads(work, n)).collect();
     let mut why = "no legal coupled route".to_owned();
@@ -909,14 +930,81 @@ fn route_pair(
                     .map(|n| islands[n.idx()].iter().map(Vec::len).sum::<usize>())
                     .sum();
                 let extras = total.saturating_sub(2 * used);
-                let (copper, meander) = equalise(work, pair, &g, copper);
-                let report = report(work, pair, &copper, order.len() - 1, extras, meander);
+                let used_pads: Vec<PadId> =
+                    order.iter().flat_map(|&i| [nodes[i].p, nodes[i].n]).collect();
+                let mut extra_pads: Vec<PadId> = p_pads
+                    .iter()
+                    .chain(&n_pads)
+                    .copied()
+                    .filter(|p| !used_pads.contains(p))
+                    .collect();
+                extra_pads.sort_by_key(|p| p.idx());
+                let chain: Vec<&End> = order.iter().map(|&i| &ends[i]).collect();
+                // Stubs are planned first so that skew meanders respect them (and their
+                // uncoupled length); a meander replaces trunk runs, so they are re-planned
+                // on the final trunk.
+                let (copper, planned) =
+                    plan_stubs(work, pair, &mut g, &on, &chain, &extra_pads, copper);
+                let with_stubs = Copper { tracks: planned.tracks.clone(), ..Copper::default() };
+                let (trunk, meander) = equalise(&with_stubs.on(work), pair, &g, copper);
+                let stubs = if meander {
+                    stubs_on(work, pair, &g, &on, &trunk, &extra_pads)
+                } else {
+                    planned
+                };
+                let report = report(work, pair, &trunk, &stubs, order.len() - 1, extras, meander);
+                let mut copper = trunk;
+                copper.tracks.extend(stubs.tracks);
                 return Ok((copper, report));
             }
             Err(e) => why = e,
         }
     }
     Err(why)
+}
+
+/// Short stubs of `extra_pads` onto `trunk` ([`pairstub`]).
+fn stubs_on(
+    work: &Board,
+    pair: &DiffPair,
+    g: &Geom,
+    layers: &[LayerId],
+    trunk: &Copper,
+    extra_pads: &[PadId],
+) -> pairstub::Stubs {
+    let cg = ClassGeom { track_width: g.w, track_radius: g.w / 2, ..g.cg };
+    pairstub::route_stubs(work, pair, &cg, g.w, layers, trunk, extra_pads)
+}
+
+/// Plans the stubs of `extra_pads` on `trunk`. When they push the pair over its
+/// uncoupled-length limit that the trunk alone meets, the chain is routed once more with the
+/// stub length reserved (kept only if that shortens the total uncoupled length).
+fn plan_stubs(
+    work: &Board,
+    pair: &DiffPair,
+    g: &mut Geom,
+    layers: &[LayerId],
+    ends: &[&End],
+    extra_pads: &[PadId],
+    trunk: Copper,
+) -> (Copper, pairstub::Stubs) {
+    let stubs = stubs_on(work, pair, g, layers, &trunk, extra_pads);
+    let uncoupled = |t: &Copper, s: &pairstub::Stubs| {
+        let all = Copper { tracks: s.tracks.clone(), ..Copper::default() };
+        pair_metrics(&all.on(&t.on(work)), pair).map(|m| m.uncoupled())
+    };
+    let (Some(max), Some(total)) = (pair.max_uncoupled, uncoupled(&trunk, &stubs)) else {
+        return (trunk, stubs);
+    };
+    if stubs.routed == 0 || total <= max {
+        return (trunk, stubs);
+    }
+    g.reserve = stubs.len;
+    let better = route_chain(work, pair, g, layers, ends).ok().and_then(|t| {
+        let s = stubs_on(work, pair, g, layers, &t, extra_pads);
+        (s.routed >= stubs.routed && uncoupled(&t, &s).is_some_and(|u| u < total)).then_some((t, s))
+    });
+    better.unwrap_or((trunk, stubs))
 }
 
 /// The coupled sections from one end to the next, each verified against the copper of the
@@ -985,11 +1073,14 @@ fn report(
     work: &Board,
     pair: &DiffPair,
     copper: &Copper,
+    stubs: &pairstub::Stubs,
     sections: usize,
     extras: usize,
     meander: bool,
 ) -> PairReport {
-    let after = copper.on(work);
+    let mut full = copper.clone();
+    full.tracks.extend(stubs.tracks.iter().cloned());
+    let after = full.on(work);
     let m = pair_metrics(&after, pair).unwrap_or_default();
     let (lp, ln) = pairskew::lengths(&copper.tracks, &copper.arcs, pair);
     let count = |net: NetId| copper.vias.iter().filter(|v| v.net == net).count();
@@ -997,6 +1088,9 @@ fn report(
     PairReport {
         sections,
         extras,
+        stubs_routed: stubs.routed,
+        stub_nm: stubs.len,
+        stubs_left: stubs.left.len(),
         vias_p: count(pair.p),
         vias_n: count(pair.n),
         coupled: m.coupled,

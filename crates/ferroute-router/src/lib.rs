@@ -30,6 +30,7 @@ pub mod negotiate;
 pub mod pairgeom;
 pub mod pairsec;
 pub mod pairskew;
+pub mod pairstub;
 pub mod pairvia;
 pub mod plan;
 pub mod plane;
