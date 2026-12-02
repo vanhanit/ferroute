@@ -21,6 +21,7 @@
 pub mod arc;
 pub mod boolean;
 pub mod detmath;
+pub mod oct;
 pub mod polyindex;
 pub mod rng;
 pub mod units;
