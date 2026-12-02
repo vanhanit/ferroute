@@ -48,6 +48,7 @@ fn board(wall: bool) -> Board {
         width: Some(250_000),
         max_uncoupled: Some(mm(6)),
         skew_max: Some(100_000),
+        route_uncoupled: false,
     });
     board
 }

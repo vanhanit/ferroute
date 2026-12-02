@@ -402,6 +402,7 @@ mod tests {
             width: None,
             max_uncoupled: Some(mm(1)),
             skew_max: None,
+            route_uncoupled: false,
         }];
         board.tracks = vec![t(p, 0, mm(10)), t(n, 450_000, mm(10))];
         let kinds = |b: &Board| -> Vec<&'static str> {

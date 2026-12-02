@@ -170,6 +170,7 @@ mod tests {
             width: None,
             max_uncoupled: None,
             skew_max: Some(50_000),
+            route_uncoupled: false,
         }
     }
 

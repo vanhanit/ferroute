@@ -127,8 +127,15 @@ mod tests {
         let (p, n) = (b.net("D+"), b.net("D-"));
         let mut board = b.build();
         board.tracks = tracks;
-        let pair =
-            DiffPair { p, n, gap: 200_000, width: None, max_uncoupled: None, skew_max: None };
+        let pair = DiffPair {
+            p,
+            n,
+            gap: 200_000,
+            width: None,
+            max_uncoupled: None,
+            skew_max: None,
+            route_uncoupled: false,
+        };
         (board, pair)
     }
 

@@ -27,6 +27,10 @@ pub struct DiffPair {
     pub max_uncoupled: Option<Coord>,
     /// Allowed length difference between the two traces (nm); [`DEFAULT_PAIR_SKEW`] if unset.
     pub skew_max: Option<Coord>,
+    /// Keep the pair routed even when it cannot meet `max_uncoupled` (`[[pair]] uncoupled =
+    /// "route"`). By default such a pair is left unrouted and reported failed.
+    #[serde(default)]
+    pub route_uncoupled: bool,
 }
 
 impl DiffPair {
@@ -86,6 +90,7 @@ mod tests {
             width: Some(class_w / 2),
             max_uncoupled: None,
             skew_max: None,
+            route_uncoupled: false,
         };
         assert_eq!(pair_width(&board, &pair), class_w);
         let wide = DiffPair { width: Some(class_w * 2), ..pair };

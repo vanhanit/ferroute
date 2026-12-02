@@ -178,6 +178,19 @@ pub struct PairRule {
     pub max_uncoupled_mm: Option<f64>,
     /// Allowed intra-pair length skew (mm; default 0.1).
     pub skew_mm: Option<f64>,
+    /// What to do when the pair cannot meet `max_uncoupled_mm`: `"fail"` (default) leaves
+    /// it unrouted and reports it; `"route"` keeps the uncoupled routing and reports it.
+    pub uncoupled: Option<UncoupledPolicy>,
+}
+
+/// `[[pair]] uncoupled`: the fate of a pair over its uncoupled-length limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UncoupledPolicy {
+    /// Leave the pair unrouted (reported failed).
+    Fail,
+    /// Keep it routed (reported as a rule issue).
+    Route,
 }
 
 impl PairRule {
@@ -593,6 +606,7 @@ impl RuleSet {
                     width,
                     max_uncoupled: r.max_uncoupled_mm.map(mm_to_nm),
                     skew_max: Some(r.skew_mm.map_or(DEFAULT_PAIR_SKEW, mm_to_nm)),
+                    route_uncoupled: r.uncoupled == Some(UncoupledPolicy::Route),
                 });
                 let d = &board.diff_pairs[board.diff_pairs.len() - 1];
                 board.match_groups.push(MatchGroup {
@@ -962,6 +976,33 @@ mod tests {
         let mut r = PairRule::default();
         f(&mut r);
         RuleSet { pairs: vec![r], ..RuleSet::default() }
+    }
+
+    #[test]
+    fn pairs_over_their_uncoupled_limit_fail_unless_kept() {
+        let rule = |policy: Option<UncoupledPolicy>| {
+            let mut b = board();
+            pair_rule(|r| {
+                r.nets = vec!["USB_D+".into(), "USB_D-".into()];
+                r.max_uncoupled_mm = Some(3.0);
+                r.uncoupled = policy;
+            })
+            .apply(&mut b)
+            .expect("valid");
+            b.diff_pairs[0].route_uncoupled
+        };
+        assert!(!rule(None), "strict by default");
+        assert!(!rule(Some(UncoupledPolicy::Fail)));
+        assert!(rule(Some(UncoupledPolicy::Route)));
+        let parsed: RuleSet = toml::from_str(
+            "[[pair]]\nnets = [\"A+\", \"A-\"]\nmax_uncoupled_mm = 3\nuncoupled = \"route\"\n",
+        )
+        .expect("parses");
+        assert_eq!(parsed.pairs[0].uncoupled, Some(UncoupledPolicy::Route));
+        assert!(
+            toml::from_str::<RuleSet>("[[pair]]\nnets = [\"A+\", \"A-\"]\nuncoupled = \"maybe\"\n")
+                .is_err()
+        );
     }
 
     #[test]

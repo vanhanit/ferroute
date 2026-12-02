@@ -26,6 +26,7 @@ fn rule(p: NetId, n: NetId) -> DiffPair {
         width: Some(250_000),
         max_uncoupled: None,
         skew_max: Some(100_000),
+        route_uncoupled: false,
     }
 }
 

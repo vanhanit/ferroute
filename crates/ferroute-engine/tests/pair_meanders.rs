@@ -41,6 +41,7 @@ fn corner_board() -> Board {
         width: Some(250_000),
         max_uncoupled: None,
         skew_max: Some(20_000),
+        route_uncoupled: false,
     });
     board
 }

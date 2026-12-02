@@ -117,7 +117,15 @@ pub fn resolve_auto_pairs(board: &mut Board) -> Vec<String> {
             board.rules.diff_pair_skew_for_net(board, c.p),
             board.rules.diff_pair_skew_for_net(board, c.n),
         );
-        found.push(DiffPair { p: c.p, n: c.n, gap, width, max_uncoupled: None, skew_max });
+        found.push(DiffPair {
+            p: c.p,
+            n: c.n,
+            gap,
+            width,
+            max_uncoupled: None,
+            skew_max,
+            route_uncoupled: false,
+        });
     }
     board.auto_pairs = found;
     auto_pair_notes(board)
@@ -196,8 +204,15 @@ mod tests {
         let mut b = board(&["A+", "1:A-", "B+", "C+", "C-"]);
         // C+ / C- already paired explicitly; A- has a single pad; B- does not exist.
         let (c1, c2) = (b.net_by_name("C+").unwrap(), b.net_by_name("C-").unwrap());
-        let explicit =
-            DiffPair { p: c1, n: c2, gap: 1, width: None, max_uncoupled: None, skew_max: None };
+        let explicit = DiffPair {
+            p: c1,
+            n: c2,
+            gap: 1,
+            width: None,
+            max_uncoupled: None,
+            skew_max: None,
+            route_uncoupled: false,
+        };
         b.diff_pairs.push(explicit);
         resolve_auto_pairs(&mut b);
         assert!(b.auto_pairs.is_empty());

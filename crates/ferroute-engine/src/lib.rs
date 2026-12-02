@@ -530,6 +530,48 @@ fn manual_spoke(
         })
 }
 
+/// Rips the routed copper of every pair over its `max_uncoupled` limit whose rule does not
+/// keep it (`route_uncoupled`); its nets join `failed`. Returns the vias and track length
+/// (nm) removed.
+fn drop_uncoupled_pairs(
+    board: &Board,
+    edit: &mut BoardEdit,
+    failed: &mut Vec<NetId>,
+    notes: &mut Vec<String>,
+) -> (usize, f64) {
+    let mut after = board.clone();
+    after.apply(edit);
+    let mut nets: Vec<NetId> = Vec::new();
+    for pair in ferroute_board::autopair::all_pairs(board) {
+        let Some(max) = pair.max_uncoupled.filter(|_| !pair.route_uncoupled) else { continue };
+        let Some(m) = ferroute_drc::pairs::pair_metrics(&after, pair) else { continue };
+        let uncoupled = m.uncoupled();
+        if uncoupled <= max {
+            continue;
+        }
+        notes.push(format!(
+            "pair {}: {:.2} mm uncoupled > {:.2} mm allowed; left unrouted (`uncoupled = \"route\"` in its [[pair]] rule keeps it)",
+            pair.name(board),
+            ferroute_geom::units::nm_to_mm(uncoupled),
+            ferroute_geom::units::nm_to_mm(max)
+        ));
+        nets.extend([pair.p, pair.n]);
+    }
+    if nets.is_empty() {
+        return (0, 0.0);
+    }
+    let vias = edit.new_vias.iter().filter(|v| nets.contains(&v.net)).count();
+    let nm: f64 =
+        edit.new_tracks.iter().filter(|t| nets.contains(&t.net)).map(|t| t.start.dist(t.end)).sum();
+    edit.new_tracks.retain(|t| !nets.contains(&t.net));
+    edit.new_arcs.retain(|t| !nets.contains(&t.net));
+    edit.new_vias.retain(|v| !nets.contains(&v.net));
+    failed.extend(nets);
+    failed.sort_unstable();
+    failed.dedup();
+    (vias, nm)
+}
+
 /// `true` while `pad`'s relief on `layer` is reported starved.
 fn relief_starved(
     drc: &DrcReport,
@@ -797,12 +839,18 @@ fn run_once_with(
             )
         });
     }
+    // A pair that cannot meet its uncoupled-length limit is left unrouted and reported
+    // failed, unless its rule keeps it (`[[pair]] uncoupled = "route"`): two independent
+    // traces are not a differential pair.
+    let mut failed_nets = best.out.failed.clone();
+    let (pair_vias, pair_nm) =
+        drop_uncoupled_pairs(&policy_board, &mut edit, &mut failed_nets, &mut rule_notes);
     let mut board_after = policy_board.clone();
     board_after.apply(&edit);
     let mut refill_disconnects = false;
     let mut pour_splits: Vec<ferroute_drc::refill::PourSplit> = Vec::new();
     let mut disconnected_nets: Vec<NetId> = Vec::new();
-    let (mut via_delta, mut wl_delta_nm) = (0i64, 0.0f64);
+    let (mut via_delta, mut wl_delta_nm) = (-i64::try_from(pair_vias).unwrap_or(0), -pair_nm);
     let refill_of = |b: &Board| {
         let mut r = match cfg.fill {
             FillMode::Refill => ferroute_drc::refill::refill_zones(b),
@@ -1140,7 +1188,7 @@ fn run_once_with(
         place: best.place,
         drc,
         metrics,
-        failed_nets: best.out.failed,
+        failed_nets,
         rounds,
         rule_notes,
         constraint_issues,
