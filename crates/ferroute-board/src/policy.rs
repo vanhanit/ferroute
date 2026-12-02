@@ -5,8 +5,9 @@
 //! Nothing here changes routing by itself; consumers call the functions below.
 //!
 //! # Layer semantics
-//! * A **plane layer** ([`plane_layers`]) is a copper layer on which the zones of exactly
-//!   one net cover more than half of the board outline area (decided with exact integer
+//! * A **plane layer** ([`plane_layers`]) is an inner copper layer (or an outer one KiCad
+//!   declares `power`) on which the zones of exactly one net cover more than half of the
+//!   board outline area (decided with exact integer
 //!   areas; the reported coverage is an `f64`). Same-net zones on a layer are summed
 //!   (overlaps are not subtracted; coverage is clamped to 1) and the zone *outline* is used,
 //!   so antipads and unfilled zones do not matter.
@@ -163,7 +164,8 @@ fn board_area2(board: &Board) -> i128 {
     o.outer.area2().abs() - o.holes.iter().map(|h| h.area2().abs()).sum::<i128>()
 }
 
-/// Copper layers on which the zones of one net cover more than half the board outline.
+/// Copper layers on which the zones of one net cover more than half the board outline:
+/// inner layers, and outer layers KiCad declares `power`.
 #[must_use]
 pub fn plane_layers(board: &Board) -> Vec<PlaneLayer> {
     let total = board_area2(board);
@@ -171,8 +173,15 @@ pub fn plane_layers(board: &Board) -> Vec<PlaneLayer> {
         return Vec::new();
     }
     let mut out = Vec::new();
-    for l in 0..board.layer_count() {
+    let n = board.layer_count();
+    for l in 0..n {
         let layer = LayerId(l);
+        // An outer layer carries the parts and their fan-out: its pour is refilled around
+        // the routes, not a reference plane, unless KiCad declares it a `power` layer.
+        let outer = l == 0 || l + 1 == n;
+        if outer && board.copper_layers.get(usize::from(l)).is_none_or(|c| c.routable) {
+            continue;
+        }
         let mut nets: Vec<NetId> =
             board.zones.iter().filter(|z| z.layers.contains(layer)).map(|z| z.net).collect();
         nets.sort_unstable();
@@ -518,6 +527,21 @@ mod tests {
         board.zones.push(zone(v33, 2, 20, 20));
         board.zones.push(zone(gnd, 2, 20, 20));
         assert_eq!(plane_layers(&board).len(), 1);
+    }
+
+    /// Field audit: the F.Cu/B.Cu GND pours of a 4-layer board covered more than half of
+    /// it and counted as GND planes, so `signals_on_gnd_plane = "forbid"` forbade the outer
+    /// layers. An outer layer is a plane only when KiCad declares it a `power` layer.
+    #[test]
+    fn outer_pours_are_not_planes_unless_the_layer_is_power() {
+        let (mut board, gnd, _, _) = planes();
+        board.zones.push(zone(gnd, 0, 40, 20));
+        board.zones.push(zone(gnd, 3, 40, 20));
+        let layers: Vec<LayerId> = plane_layers(&board).iter().map(|p| p.layer).collect();
+        assert_eq!(layers, vec![LayerId(1), LayerId(2)]);
+        board.copper_layers[3].routable = false; // `(31 "B.Cu" power)`
+        let layers: Vec<LayerId> = plane_layers(&board).iter().map(|p| p.layer).collect();
+        assert_eq!(layers, vec![LayerId(1), LayerId(2), LayerId(3)]);
     }
 
     #[test]
