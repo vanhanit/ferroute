@@ -313,6 +313,101 @@ edge.
   tuned stays reported.
 * Next (M2): differential pairs (coupled routing, constant gap, symmetric tuning).
 
+### 4.8 Topological core (`--core topo`, task #25)
+
+An opt-in second routing core (`RouterConfig::core`, `--core topo`, `[routing] core =
+"topo"`) that decides **topology first and geometry second** (`ferroute_router::topo`).
+It is inspired by the rubber-band sketches of SURF (Dai, Dayan, Staepelaere 1991). Every
+wire is octilinear, and legality stays the oracle's exact predicates.
+
+* **Exact octagons** (`ferroute_geom::oct::Oct`). Each 8-DOP has integer constants. The
+  diagonal supports are grown by `⌈r·√2⌉` (exact isqrt), so the open interior contains
+  everything closer than the clearance. The corners are integer points on the boundary or
+  ≤ 1 nm outside it, which makes them legal bend points.
+* **Channel graph** (`topo::tri`). Each copper layer gets a Delaunay triangulation
+  (crate `spade`, exact `robust` predicates on integer-valued f64, deterministic
+  `bulk_load_stable` of sorted vertices). Its vertices are:
+  * obstacle octagon corners;
+  * pad break-outs (where each entry axis leaves the pad's octagon);
+  * escape ends;
+  * candidate via sites: dog-bone points next to pads, plus circumcentres and incentres of
+    roomy triangles, kept where an exact via check passes on a layer.
+
+  An edge between different obstacles is a *channel*. Its gap is the distance between the
+  two cores. Edges that cross a third core, leave the board or run into a keep-out or a
+  foreign fill are closed (or open to the fill's net only). An unused via site is only a
+  point and limits nothing. A used one holds a via.
+* **Planar sketch** (`topo::sketch`). A wire is an ordered list of channel crossings, and
+  every channel keeps its wires in order. Inside a triangle every wire is a chord of the
+  boundary cycle, and two chords cross exactly when their endpoints interleave, which is
+  purely combinatorial. The search is A\* over `(layer, edge, slot)` states plus vertex
+  and via states. Costs:
+  * Euclidean length through *taut* slot points: the point of the wire's free slot
+    nearest the line to the goal;
+  * channel and via-site overflow with present cost and history (PathFinder, INV-COST-1);
+  * room taken beside wire ends and vias;
+  * vias by kind (`ViaModel` factors).
+
+  **Negotiated planarity:** a search may cross wires of other nets at a price that grows
+  with how often their net was ripped up. Those nets are then ripped up and re-queued, and
+  the route is searched again without crossings. Committed sketches are therefore always
+  planar (INV-TOPO-2).
+* **Rubber-band realisation** (`topo::realize`, `topo::vis`).
+  * Vias are placed first, exactly checked.
+  * Every used break-out reserves its stub (one pitch beyond the pad edge) for its net.
+  * Wires are realised outermost first. Each is the cheapest octilinear path over the
+    clearance-grown octagon corners of its sleeve's obstacles and of realised copper. The
+    search is a lazy visibility A\*:
+    * legs are 1- or 2-segment octilinear;
+    * tangent pruning;
+    * no turn sharper than 90°;
+    * no self-overlap or sub-width jog;
+    * no avoidable bend next to a pad;
+    * perpendicular T-attaches into the net's earlier tree only.
+  * The path stays inside its topology. It may not cross a sleeve side between two real
+    obstacles, and it crosses each channel inside its own *spoke slot*, which keeps the
+    room of the wires ordered on either side.
+  * Consecutive wires with disjoint regions run as parallel batches, committed in order
+    (INV-DET-1).
+  * Gauss–Seidel relaxation re-realises every unpinned wire against all others and keeps
+    the cheaper result.
+* **Rounds.** A wire that cannot be realised leaves its connection open. The next round
+  rebuilds the space and the channel graph with all realised copper fixed, so channel gaps
+  are exact, and re-sketches only the open nets (three rounds by default). Partial copper
+  is kept, and later wires join it at free pad break-outs.
+* **Everything else is reused.**
+  * Differential pairs are routed first as fixed copper. The diff-pair machinery (fans,
+    offsets, via pairs, skew meanders, verification) is unchanged. Only the centre-line
+    search is replaced by the gridless visibility search
+    (`diffpair::CentreSearch::Gridless`, lattice search as a fallback).
+  * Direct links and area-array escapes come from the shared pre-stage. An escaped ball
+    starts at its escape end.
+  * Plane nets drop into their own fill through dog-bone via sites (islands link to one
+    another only when they cannot reach the plane).
+  * Blind, buried and micro vias follow `ViaModel`, and via-in-pad terminals sit at the
+    pad centre.
+  * The guarded gridless post-passes (`polish`) clean the result.
+* **Fallback and best-of.** A net the core leaves incomplete loses its topological copper
+  and is routed whole by the lattice on top of the rest. Pad axes already used are passed
+  as `taken_dirs`, and a lattice route never joins topological copper of its own net. If
+  the outcome is still incomplete, a pure lattice pass runs and the more complete result
+  wins. Completion is therefore never below the lattice's.
+
+**Invariants.**
+* INV-TOPO-1: every topological segment and via is exactly legal against everything placed
+  before it (the oracle's rules, custom rules included), so the gate never rips.
+* INV-TOPO-2: the sketch is planar. Checked by `Sketch::crossings` and the
+  `sketch_stays_planar_*` test.
+* The proptest `topo_never_introduces_violations` asserts:
+  * no introduced violation;
+  * no acid trap;
+  * octilinear segments;
+  * completion ≥ the lattice's.
+
+**Status.** The core is opt-in. `docs/TOPO.md` compares it with the lattice on the
+benchmark suites. Lattice stays the default until the topological core beats it on every
+record (completion, wirelength, vias, quality counts).
+
 ---
 
 ## 5. Invariants (the "law book")
@@ -334,6 +429,8 @@ edge.
 | **INV-DET-2** | PRNG stream frozen per seed | Golden-value test |
 | **INV-DET-3** | No host-`libm` transcendental in solver decisions | `detmath` (IEEE-only), lint by review |
 | **INV-IO-1** | The writer alters only what the edit specifies; untouched subtrees are byte-identical; same inputs ⇒ byte-identical output | `ferroute-kicad` edit tests |
+| **INV-TOPO-1** | Topological copper is exactly legal against everything placed before it | `topo::space` (oracle rules) + `topo_never_introduces_violations` proptest |
+| **INV-TOPO-2** | The topological sketch is planar: same-layer wires of different nets never cross | Combinatorial chord test; `sketch_stays_planar_under_commits_and_rip_ups` |
 
 ### 5.3 Lattice separation theorem (INV-ROUTE-1)
 Every routed element `e` (track node, the two *side nodes* of a diagonal step, a via site on
@@ -469,7 +566,8 @@ work done so far (task numbers refer to the CLAUDE.md task board):
 4. *Next core* (M3): topological, rubber-band routing on an octilinear visibility/escape
    graph (#25). Topology (which side of each obstacle) is decided first and geometry
    second, which removes lattice artefacts at the source instead of repairing them
-   afterwards.
+   afterwards. Implemented as the opt-in `--core topo` (§4.8). The next steps are listed in
+   `docs/TOPO.md`; the default follows the benchmark.
 
 ---
 
