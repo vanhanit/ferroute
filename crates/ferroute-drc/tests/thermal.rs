@@ -64,6 +64,24 @@ fn starved(board: &Board) -> usize {
     check(board, &DrcConfig::default()).count(ViolationKind::StarvedThermal)
 }
 
+/// The router keeps relief spokes free through these corridors: four per thermal pad of a
+/// refillable pour, each covering its spoke axis out past the relief gap; none for pours
+/// that do not yield (they are obstacles anyway).
+#[test]
+fn relief_corridors_cover_the_spoke_axes_of_yielding_pours() {
+    let (mut board, _) = board(true, true);
+    assert!(ferroute_drc::thermal::relief_corridors(&board).is_empty(), "not refillable");
+    board.zones[0].yields = true;
+    let c = ferroute_drc::thermal::relief_corridors(&board);
+    // R1 and R2: two GND pads each (smd2 with GND on both pads), four axes per pad.
+    assert_eq!(c.len(), 16);
+    let pad = board.pad_ids().next().unwrap();
+    let at = board.pad_position(pad);
+    // A point on R1.1's right spoke, just past the relief gap, lies in a corridor.
+    let probe = Point::new(at.x + 900_000, at.y);
+    assert!(c.iter().any(|(l, p)| *l == LayerId(0) && p.contains(probe)));
+}
+
 #[test]
 fn two_spokes_are_enough() {
     let (board, _) = board(true, true);

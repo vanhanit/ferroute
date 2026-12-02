@@ -297,6 +297,8 @@ fn run_plain(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, Rout
 const POUR_TRACK_COST: f32 = 0.1;
 /// Cost factor of the first avoid regions; doubled for the next attempt.
 const POUR_AVOID_COST: f32 = 4.0;
+/// Extra cost factor for copper of other nets in a thermal relief's spoke corridor.
+const SPOKE_CORRIDOR_COST: f32 = 2.0;
 /// Extra passes tried when a refill would split a pour.
 const POUR_REPAIR_ATTEMPTS: u32 = 3;
 
@@ -750,7 +752,21 @@ fn run_once_with(
     ferroute_board::autopair::resolve_auto_pairs(&mut policy_board);
     let mut rule_notes = ferroute_board::constraints::resolve(&mut policy_board);
     rule_notes.extend(ferroute_board::policy::rule_notes(&policy_board));
-    let router = RouterConfig { seed: cfg.seed, ..cfg.router.clone() };
+    let mut router = RouterConfig { seed: cfg.seed, ..cfg.router.clone() };
+    // Keep the spokes of thermal reliefs free (soft): copper of other nets in a spoke
+    // corridor starves the relief once the pour is refilled (KiCad `starved_thermal`).
+    router.pour_avoid.extend(
+        ferroute_drc::thermal::relief_corridors(&policy_board).into_iter().filter_map(
+            |(layer, c)| {
+                Some(ferroute_router::pour::PourAvoid {
+                    layer,
+                    area: c.bbox()?,
+                    cost: SPOKE_CORRIDOR_COST,
+                    nets: Vec::new(),
+                })
+            },
+        ),
+    );
     // Window re-routes of open connections run once, on the winning candidate, instead of
     // inside every nudge round and competitor pass (they are the costliest LNS stage).
     let windows = router.lns.rounds > 0 && router.lns.window_rounds > 0;

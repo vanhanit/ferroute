@@ -25,7 +25,7 @@
 
 use crate::connectivity::CONTACT_TOLERANCE;
 use crate::{BucketGrid, CopperItem, ItemRef, Severity, Violation, ViolationKind};
-use ferroute_board::{Board, LayerId, NetId, Origin, PadConnection, PadId, Track, Zone};
+use ferroute_board::{Board, LayerId, LayerSet, NetId, Origin, PadConnection, PadId, Track, Zone};
 use ferroute_geom::boolean::{Region, circumscribed, difference, intersection, regions_of};
 use ferroute_geom::{Coord, Hull, Point, Polygon, Rect};
 use rayon::prelude::*;
@@ -275,6 +275,34 @@ pub fn spoke_corridors(board: &Board, zi: usize, pad: PadId) -> Vec<Polygon> {
             Polygon::new(local.iter().map(|&p| p.rotated(a.dir) + a.centre).collect())
         })
         .collect()
+}
+
+/// The spoke corridors ([`spoke_corridors`]) of every thermal-relief pad of every refillable
+/// pour (`yields`, filled), with their layer: where copper of other nets would starve a
+/// relief. The router prices them (soft) so routes keep the spokes free.
+#[must_use]
+pub fn relief_corridors(board: &Board) -> Vec<(LayerId, Polygon)> {
+    let mut out = Vec::new();
+    for (zi, zone) in board.zones.iter().enumerate() {
+        if !zone.yields || zone.is_unfilled() || zone.net == NetId::NONE {
+            continue;
+        }
+        for pad in board.pad_ids().filter(|&p| board.pad(p).net == zone.net) {
+            let thermal = match zone.thermal_for(board, pad).connection {
+                PadConnection::ThermalRelief => true,
+                PadConnection::ThruHoleOnly => board.pad(pad).drill.is_some(),
+                PadConnection::Solid | PadConnection::None => false,
+            };
+            if !thermal {
+                continue;
+            }
+            let layers = LayerSet(board.pad(pad).layers.0 & zone.layers.0);
+            for layer in layers.iter() {
+                out.extend(spoke_corridors(board, zi, pad).into_iter().map(|c| (layer, c)));
+            }
+        }
+    }
+    out
 }
 
 /// Nets whose *routed* copper (ferroute's own, `Origin::Routed`) on `layer` comes within the
