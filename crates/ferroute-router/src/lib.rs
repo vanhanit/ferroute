@@ -17,6 +17,7 @@ pub mod access;
 pub mod batch;
 pub mod chamfer;
 pub mod crit;
+pub mod deadline;
 pub mod detour;
 pub mod diffpair;
 pub mod direct;
@@ -152,6 +153,11 @@ pub struct RouterConfig {
     /// `None` (default) = the per-net A* negotiation.
     #[serde(default)]
     pub batch: Option<batch::BatchConfig>,
+    /// Cooperative stop signal ([`deadline`]): once it expires, the negotiation, the order
+    /// and LNS rounds and the window stage stop at their next checkpoint and the best
+    /// state so far is finished (gate, post-passes) and returned. Never by default.
+    #[serde(skip)]
+    pub deadline: deadline::Deadline,
 }
 
 const fn default_pour_cost() -> f32 {
@@ -211,6 +217,7 @@ impl Default for RouterConfig {
             pour_avoid: Vec::new(),
             stitch_nets: Vec::new(),
             batch: None,
+            deadline: deadline::Deadline::never(),
         }
     }
 }
@@ -501,6 +508,9 @@ fn route_passes(board: &Board, cfg: &RouterConfig) -> Result<RouteOutcome, Route
     let mut best_q = detour::quality(board, &best);
     let mut run = 0u32;
     for _ in 0..cfg.order_rounds {
+        if cfg.deadline.expired() {
+            break;
+        }
         let d = detour::net_detours(board, &best.edit);
         let mut first = detour::worst_nets(&d, &best.failed);
         if first.is_empty() {
@@ -1031,6 +1041,7 @@ pub fn route_prepared(prep: &Prepared, cfg: &RouterConfig) -> Result<RouteOutcom
         (rank, jobs[j].tier, dogbone, hpwl, splitmix64(cfg.seed ^ u64::from(jobs[j].net.0)))
     });
     let ncfg = NegotiationConfig {
+        deadline: cfg.deadline.clone(),
         max_iterations: cfg.max_iterations,
         pres_fac_first: cfg.pres_fac_first,
         pres_fac_mult: cfg.pres_fac_mult,

@@ -24,6 +24,7 @@ use ferroute_board::{Board, BoardEdit, FootprintMove, NetId};
 use ferroute_drc::rules::ConstraintIssue;
 use ferroute_drc::{DrcConfig, DrcReport};
 use ferroute_place::{MovePolicy, PlaceConfig, PlaceResult};
+use ferroute_router::deadline::Deadline;
 use ferroute_router::{RouteError, RouteOutcome, RouteStats, RouterConfig};
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
@@ -46,6 +47,33 @@ pub struct PipelineConfig {
     /// How pours are recomputed when `refill_zones` is on.
     #[serde(default)]
     pub fill: FillMode,
+    /// Builds a deadline when a [`run`] starts (e.g. "15 minutes from now" for one seed of
+    /// a portfolio); it is combined with `router.deadline`. The clock lives with the
+    /// caller. Never by default.
+    #[serde(skip)]
+    pub run_deadline: RunDeadline,
+}
+
+/// Factory of a per-run [`Deadline`] (see [`PipelineConfig::run_deadline`]).
+#[derive(Clone, Default)]
+pub struct RunDeadline(Option<std::sync::Arc<dyn Fn() -> Deadline + Send + Sync>>);
+
+impl RunDeadline {
+    /// Calls `f` at the start of every run.
+    #[must_use]
+    pub fn new(f: impl Fn() -> Deadline + Send + Sync + 'static) -> Self {
+        Self(Some(std::sync::Arc::new(f)))
+    }
+
+    fn start(&self) -> Deadline {
+        self.0.as_ref().map_or_else(Deadline::never, |f| f())
+    }
+}
+
+impl std::fmt::Debug for RunDeadline {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_some() { "RunDeadline(set)" } else { "RunDeadline(never)" })
+    }
 }
 
 /// How copper pours are recomputed after routing.
@@ -73,6 +101,7 @@ impl Default for PipelineConfig {
             failed_net_weight: 6.0,
             refill_zones: true,
             fill: FillMode::Refill,
+            run_deadline: RunDeadline::default(),
         }
     }
 }
@@ -124,6 +153,9 @@ pub struct PipelineResult {
     pub rule_notes: Vec<String>,
     /// Per-net electrical constraints the routed board does not meet.
     pub constraint_issues: Vec<ConstraintIssue>,
+    /// A deadline ([`PipelineConfig::run_deadline`], `router.deadline`) expired during the
+    /// run: the result is the best state reached by then (still DRC-gated).
+    pub timed_out: bool,
 }
 
 struct Candidate {
@@ -179,29 +211,77 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
     // Wall time of the whole pipeline (escape, plain and pour-repair passes), not only of the
     // winning pass.
     let t0 = Instant::now();
-    let mut res = run_passes(board, cfg)?;
+    let _span = tracing::info_span!("seed", seed = cfg.seed).entered();
+    let deadline = cfg.router.deadline.clone().or(cfg.run_deadline.start());
+    let cfg = PipelineConfig {
+        router: RouterConfig { deadline: deadline.clone(), ..cfg.router.clone() },
+        ..cfg.clone()
+    };
+    let mut res = run_passes(board, &cfg)?;
+    res.timed_out = deadline.expired();
+    if res.timed_out {
+        tracing::warn!("deadline reached: returning the best result so far");
+        res.rule_notes.push(
+            "time limit reached: this is the best result found before the deadline".to_owned(),
+        );
+    }
     res.metrics.runtime_ms = t0.elapsed().as_secs_f64() * 1e3;
+    tracing::info!(
+        completion = res.metrics.completion,
+        missing = res.metrics.connections_missing,
+        vias = res.metrics.vias,
+        runtime_ms = res.metrics.runtime_ms,
+        "pipeline done"
+    );
     Ok(res)
+}
+
+/// Selection key of a finished pass, smaller is better: open connections of critical
+/// (tier 0/1) nets, all open connections, introduced violations, a pour the refill split,
+/// then wire length plus via weight. Every choice between passes uses it, so the emitted
+/// result is never worse than an intermediate one by this order.
+fn pass_key(r: &PipelineResult) -> (usize, usize, usize, bool, u64) {
+    let critical = r
+        .drc
+        .connectivity
+        .unconnected
+        .iter()
+        .filter(|u| ferroute_board::policy::criticality(&r.policy_board, u.net).tier <= 1)
+        .count();
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let wl = (r.metrics.wirelength_mm.max(0.0) * 1e3) as u64;
+    (
+        critical,
+        r.metrics.connections_missing,
+        r.metrics.introduced_violations,
+        r.refill_disconnects,
+        wl + r.metrics.vias as u64 * VIA_COST_UM,
+    )
 }
 
 fn run_passes(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteError> {
     if cfg.router.escape {
         let with = run_repaired(board, cfg)?;
-        if with.route.escape_balls == 0 {
+        let no_array = with.route.escape_balls == 0;
+        // Compared as it would be emitted: after the pour fallbacks.
+        let with = finish_refill(board, cfg, with)?;
+        if no_array {
             // No array (or nothing planned): this pass is the plain pass.
-            return finish_refill(board, cfg, with);
+            return Ok(with);
+        }
+        if !with.refill_disconnects && with.metrics.connections_missing == 0 {
+            return Ok(with);
+        }
+        if cfg.router.deadline.expired() {
+            return Ok(with);
         }
         let plain_cfg = PipelineConfig {
             router: ferroute_router::RouterConfig { escape: false, ..cfg.router.clone() },
             ..cfg.clone()
         };
-        if !with.refill_disconnects && with.metrics.connections_missing == 0 {
-            return Ok(with);
-        }
         let plain = run_plain(board, &plain_cfg)?;
-        // An escape pass whose refill would split a pour is not usable as it stands.
-        let better = !with.refill_disconnects && with.metrics.completion > plain.metrics.completion;
-        return Ok(if better { with } else { plain });
+        // Ties go to the plain pass.
+        return Ok(if pass_key(&with) < pass_key(&plain) { with } else { plain });
     }
     run_plain(board, cfg)
 }
@@ -277,6 +357,9 @@ fn run_repaired(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, R
     let mut splits = best.pour_splits.clone();
     let mut avoid: Vec<ferroute_router::pour::PourAvoid> = Vec::new();
     for attempt in 0..POUR_REPAIR_ATTEMPTS {
+        if cfg.router.deadline.expired() {
+            break;
+        }
         let mut c = cfg.clone();
         match attempt {
             0 => c.router.pour_track_cost = POUR_TRACK_COST,
@@ -302,8 +385,7 @@ fn run_repaired(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, R
         splits.extend(next.pour_splits.iter().cloned());
         let (next_disconnects, next_completion) =
             (next.refill_disconnects, next.metrics.completion);
-        let key = |r: &PipelineResult| (!r.refill_disconnects, r.metrics.completion);
-        if key(&next).partial_cmp(&key(&best)) == Some(std::cmp::Ordering::Greater) {
+        if pass_key(&next) < pass_key(&best) {
             best = next;
         }
         if !best.refill_disconnects && best.metrics.completion >= target {
@@ -332,44 +414,69 @@ fn finish_refill(
     if !first.refill_disconnects {
         return Ok(first);
     }
+    if cfg.router.deadline.expired() {
+        return Ok(with_open_pours_note(board, first, None));
+    }
     let mut poured: Vec<NetId> =
         board.zones.iter().filter(|z| !z.is_unfilled()).map(|z| z.net).collect();
     poured.sort_unstable();
     poured.dedup();
-    let nets = &first.disconnected_nets;
+    let nets = first.disconnected_nets.clone();
+    let best = first;
     if !nets.is_empty() && nets.len() < poured.len() {
-        let mut res = run_once_with(board, cfg, nets)?;
+        let mut res = run_once_with(board, cfg, &nets)?;
         if !res.refill_disconnects {
             let names: Vec<&str> = nets.iter().map(|n| board.nets[n.idx()].name.as_str()).collect();
             res.rule_notes.push(format!(
                 "copper pours of {} kept as obstacles: refill would disconnect them (INV-CONN-1)",
                 names.join(", ")
             ));
-            return Ok(res);
+            if pass_key(&res) <= pass_key(&best) {
+                return Ok(res);
+            }
         }
+    }
+    if cfg.router.deadline.expired() {
+        return Ok(with_open_pours_note(board, best, None));
     }
     let mut res = run_once(board, &PipelineConfig { refill_zones: false, ..cfg.clone() })?;
     // Obstacle mode is a guard, never a loss: when the stored pours block the board (they
     // are stale after a rip-up of pour-net copper) and it completes less than the refilled
     // result, that result stands and its split-off pads are reported as open connections.
-    if res.metrics.completion < first.metrics.completion {
-        let mut first = first;
-        let names: Vec<&str> =
-            first.disconnected_nets.iter().map(|n| board.nets[n.idx()].name.as_str()).collect();
-        first.rule_notes.push(format!(
-            "refilled pours of {} leave pads unconnected (reported as open); keeping the pours \
-             as obstacles would complete less ({:.1} % vs {:.1} %)",
-            names.join(", "),
-            res.metrics.completion * 100.0,
-            first.metrics.completion * 100.0
-        ));
-        return Ok(first);
+    if pass_key(&res) > pass_key(&best) {
+        let obstacle = res.metrics.completion;
+        return Ok(with_open_pours_note(board, best, Some(obstacle)));
     }
     res.rule_notes.push(
         "copper pours kept as obstacles: refill would disconnect a pour net (INV-CONN-1)"
             .to_owned(),
     );
     Ok(res)
+}
+
+/// The refilled result `r` stands although its pours leave pads unconnected: says so.
+fn with_open_pours_note(
+    board: &Board,
+    mut r: PipelineResult,
+    obstacle_completion: Option<f64>,
+) -> PipelineResult {
+    let names: Vec<&str> =
+        r.disconnected_nets.iter().map(|n| board.nets[n.idx()].name.as_str()).collect();
+    let why = obstacle_completion.map_or_else(
+        || "no time left to try them as obstacles".to_owned(),
+        |c| {
+            format!(
+                "keeping the pours as obstacles would complete less ({:.1} % vs {:.1} %)",
+                c * 100.0,
+                r.metrics.completion * 100.0
+            )
+        },
+    );
+    r.rule_notes.push(format!(
+        "refilled pours of {} leave pads unconnected (reported as open); {why}",
+        names.join(", ")
+    ));
+    r
 }
 
 fn missing_per_net(c: &ferroute_drc::Connectivity) -> std::collections::BTreeMap<NetId, usize> {
@@ -583,7 +690,7 @@ fn run_once_with(
         let pair_nets: Vec<NetId> =
             ferroute_board::autopair::all_pairs(&policy_board).flat_map(|p| [p.p, p.n]).collect();
         for round in 0..RESTITCH_ROUNDS {
-            if disconnected_nets.is_empty() {
+            if disconnected_nets.is_empty() || router.deadline.expired() {
                 break;
             }
             let splits: Vec<_> = if round == 0 {
@@ -683,7 +790,9 @@ fn run_once_with(
                 refill_ms = t_stitch.elapsed().as_secs_f64() * 1e3 - route_ms,
                 "pour re-stitch"
             );
-            if missing > base_missing {
+            // A round that connects nothing more only adds churn: undo it and stop (the next
+            // round would start from the same state).
+            if missing >= base_missing {
                 (board_after, edit) = snapshot;
                 break;
             }
@@ -797,6 +906,7 @@ fn run_once_with(
         rounds,
         rule_notes,
         constraint_issues,
+        timed_out: false,
     })
 }
 
@@ -831,6 +941,36 @@ mod tests {
             let b = run(&board, &cfg).expect("run");
             assert_eq!(a.edit, b.edit, "non-deterministic pipeline on {}", spec.name);
         }
+    }
+
+    #[test]
+    fn deadlines_cut_short_without_breaking_the_gate() {
+        let spec = synth::suite("ci").into_iter().nth(1).expect("spec");
+        let board = synth::generate(&spec);
+        let cfg = PipelineConfig {
+            router: RouterConfig { accel: ferroute_router::Accel::Cpu, ..RouterConfig::default() },
+            ..PipelineConfig::default()
+        };
+        let plain = run(&board, &cfg).expect("run");
+        assert!(!plain.timed_out);
+        // A deadline that never fires changes nothing (INV-DET-1).
+        let never = PipelineConfig {
+            run_deadline: RunDeadline::new(|| Deadline::new(|| false)),
+            ..cfg.clone()
+        };
+        let same = run(&board, &never).expect("run");
+        assert_eq!(same.edit, plain.edit);
+        assert!(!same.timed_out);
+        // An already expired one stops every optional stage: the result is still gated
+        // (DRC clean, valid edit) and says it was cut short.
+        let expired =
+            PipelineConfig { run_deadline: RunDeadline::new(|| Deadline::new(|| true)), ..cfg };
+        let cut = run(&board, &expired).expect("run");
+        assert!(cut.timed_out);
+        assert!(cut.metrics.drc_clean, "{:#?}", cut.drc.introduced().collect::<Vec<_>>());
+        cut.edit.check_invariants(&cut.policy_board).expect("INV-EDIT-1");
+        assert!(cut.route.negotiation.iterations <= 1, "{}", cut.route.negotiation.iterations);
+        assert!(cut.rule_notes.iter().any(|n| n.contains("time limit")));
     }
 }
 

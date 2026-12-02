@@ -26,7 +26,7 @@ struct Cli {
 #[derive(Subcommand, Debug)]
 enum Command {
     /// Route a .kicad_pcb (optionally nudging unlocked parts) and write the result.
-    Route(cmd::route::RouteArgs),
+    Route(Box<cmd::route::RouteArgs>),
     /// Run the deterministic DRC oracle on a board.
     Drc(cmd::drc::DrcArgs),
     /// Render a board to SVG.

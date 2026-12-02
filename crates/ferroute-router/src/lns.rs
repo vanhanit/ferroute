@@ -474,7 +474,7 @@ pub fn improve(
     let mut tried: BTreeSet<Vec<NetId>> = BTreeSet::new();
     let mut fails = 0u32;
     for round in 0..lc.rounds {
-        if fails >= MAX_CONSECUTIVE_FAILS {
+        if fails >= MAX_CONSECUTIVE_FAILS || cfg.deadline.expired() {
             break;
         }
         let kind = KINDS[round as usize % KINDS.len()];

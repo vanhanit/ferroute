@@ -132,7 +132,11 @@ pub fn improve_windows(
     'search: loop {
         let mut gained = false;
         for conn in queue(board, &cur_gate) {
-            if stuck >= lc.window_patience || attempts >= lc.window_rounds || over_time() {
+            if stuck >= lc.window_patience
+                || attempts >= lc.window_rounds
+                || over_time()
+                || cfg.deadline.expired()
+            {
                 break 'search;
             }
             let mut won = false;

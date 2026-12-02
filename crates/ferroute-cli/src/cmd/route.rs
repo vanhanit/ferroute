@@ -7,14 +7,16 @@ use anyhow::{Context, Result, bail};
 use ferroute_board::netrules::RuleSet;
 use ferroute_board::{LayerSet, PourNetPolicy, RipupScope, ViaKind, ViaPolicy, ripup_with};
 use ferroute_engine::portfolio::best_of;
-use ferroute_engine::{PipelineConfig, run as run_pipeline};
+use ferroute_engine::{PipelineConfig, RunDeadline, run as run_pipeline};
 use ferroute_geom::Coord;
 use ferroute_kicad::Removal;
 use ferroute_place::{MovePolicy, PlaceConfig};
+use ferroute_router::deadline::Deadline;
 use ferroute_router::{Accel, RouterConfig};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Instant;
 
 /// `--fill` modes.
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,6 +116,15 @@ pub struct RouteArgs {
     /// lowest seed). `1` = a single run with --seed. `--threads` is the total budget.
     #[arg(long, default_value = "1", value_parser = parse_seeds_spec)]
     pub seeds: SeedsSpec,
+    /// Wall-time budget of the whole run (`90s`, `15m`, `2h`; a bare number is seconds).
+    /// When it runs out, every seed finishes its current step and the best result found so
+    /// far is written (`timed_out` in the report). Off by default.
+    #[arg(long, value_name = "DURATION", value_parser = parse_duration)]
+    pub time_limit: Option<std::time::Duration>,
+    /// Wall-time budget of each seed (same format), counted from the seed's start. A seed
+    /// that runs out returns its best result so far and still competes in the portfolio.
+    #[arg(long, value_name = "DURATION", value_parser = parse_duration)]
+    pub seed_timeout: Option<std::time::Duration>,
     /// Per-net electrical rules (TOML): current, frequency, impedance, length, skew, vias.
     #[arg(long)]
     pub rules: Option<PathBuf>,
@@ -141,8 +152,8 @@ pub struct RouteArgs {
     /// to routed copper and their stored fill is recomputed around it).
     #[arg(long)]
     pub no_refill_zones: bool,
-    /// How pours are recomputed: `refill` cuts the stored fill around new copper (default),
-    /// `generate` builds the fill from the board alone so removed copper heals.
+    /// How pours are recomputed: `generate` (default) builds the fill from the board alone
+    /// so removed copper heals; `refill` cuts the stored fill around new copper.
     #[arg(long, value_enum, default_value = "generate")]
     pub fill: FillArg,
     /// Delete every unlocked existing track, arc and via before routing, then route the
@@ -191,6 +202,26 @@ impl SeedsSpec {
         v.retain(|s| seen.insert(*s));
         v
     }
+}
+
+/// `90`, `90s`, `15m`, `2h` → a duration (a bare number is seconds; must be positive).
+fn parse_duration(s: &str) -> Result<std::time::Duration, String> {
+    let t = s.trim();
+    let (num, unit) = match t.char_indices().find(|(_, c)| !(c.is_ascii_digit() || *c == '.')) {
+        Some((i, _)) => (&t[..i], t[i..].trim()),
+        None => (t, "s"),
+    };
+    let v: f64 = num.parse().map_err(|_| format!("invalid duration {s:?} (e.g. 90s, 15m, 2h)"))?;
+    let secs = match unit {
+        "s" => v,
+        "m" | "min" => v * 60.0,
+        "h" => v * 3600.0,
+        _ => return Err(format!("invalid duration unit in {s:?} (use s, m or h)")),
+    };
+    if !(secs.is_finite() && secs > 0.0) {
+        return Err(format!("duration {s:?} must be positive"));
+    }
+    Ok(std::time::Duration::from_secs_f64(secs))
 }
 
 fn parse_seeds_spec(s: &str) -> Result<SeedsSpec, String> {
@@ -408,6 +439,10 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
                 size,
                 ..ferroute_router::batch::BatchConfig::default()
             }),
+            deadline: a.time_limit.map_or_else(Deadline::never, |d| {
+                let start = Instant::now();
+                Deadline::new(move || start.elapsed() >= d)
+            }),
             ..RouterConfig::default()
         },
         nudge: a.allow_move.then(|| {
@@ -422,6 +457,12 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
             FillArg::Refill => ferroute_engine::FillMode::Refill,
             FillArg::Generate => ferroute_engine::FillMode::Generate,
         },
+        run_deadline: a.seed_timeout.map_or_else(RunDeadline::default, |d| {
+            RunDeadline::new(move || {
+                let start = Instant::now();
+                Deadline::new(move || start.elapsed() >= d)
+            })
+        }),
         ..PipelineConfig::default()
     };
     let seeds = a.seeds.resolve(a.seed);
@@ -488,6 +529,9 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
             failed.join(", ")
         ));
     }
+    if res.timed_out {
+        out("TIMED OUT: time limit reached; this is the best result found before the deadline");
+    }
     if !seed_table.is_empty() {
         out(&format!("seed portfolio ({} seeds), best seed {used_seed}:", seed_table.len()));
         out("  seed  complete  completion  missing  drc  cost_mm");
@@ -546,6 +590,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
             "metrics": m, "route": res.route, "place": res.place, "failed_nets": failed,
             "complete": complete, "open_connections": m.connections_missing,
             "open_nets": failed, "seeds": seed_table, "best_seed": used_seed,
+            "timed_out": res.timed_out,
             "lns_rounds_run": res.rounds, "via_in_pad": via_in_pad_count,
             "via_kinds": via_kinds_json(&kinds),
             "rule_notes": res.rule_notes, "rule_issues": issues, "quality": quality,
@@ -580,6 +625,19 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::parse_rules;
+
+    #[test]
+    fn durations_parse_with_units() {
+        use super::parse_duration;
+        use std::time::Duration;
+        assert_eq!(parse_duration("90"), Ok(Duration::from_secs(90)));
+        assert_eq!(parse_duration("90s"), Ok(Duration::from_secs(90)));
+        assert_eq!(parse_duration("15m"), Ok(Duration::from_secs(900)));
+        assert_eq!(parse_duration("1.5h"), Ok(Duration::from_secs(5400)));
+        assert!(parse_duration("0").is_err());
+        assert!(parse_duration("10d").is_err());
+        assert!(parse_duration("m").is_err());
+    }
 
     #[test]
     fn routing_table_selects_via_kinds() {

@@ -29,6 +29,9 @@ pub struct SeedSummary {
     /// Wirelength plus via weight, in µm (lower is better).
     pub cost_um: u64,
     pub error: Option<String>,
+    /// The seed ran out of time and returned its best result so far.
+    #[serde(default)]
+    pub timed_out: bool,
 }
 
 impl SeedSummary {
@@ -69,6 +72,7 @@ impl SeedSummary {
             violations: m.total_violations,
             cost_um: wl + m.vias as u64 * VIA_COST_UM,
             error: None,
+            timed_out: r.timed_out,
         }
     }
 
@@ -82,6 +86,7 @@ impl SeedSummary {
             violations: usize::MAX,
             cost_um: u64::MAX,
             error: Some(e.to_string()),
+            timed_out: false,
         }
     }
 }
@@ -141,6 +146,7 @@ mod tests {
             violations: viol,
             cost_um: cost,
             error: None,
+            timed_out: false,
         }
     }
 

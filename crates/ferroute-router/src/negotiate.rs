@@ -89,6 +89,8 @@ pub struct NegotiationConfig {
     pub pour: Option<crate::pour::PourCosts>,
     /// Batched frozen-snapshot mode ([`crate::batch`]); `None` = per-net A*.
     pub batch: Option<crate::batch::BatchConfig>,
+    /// Stops the negotiation before its next iteration once expired.
+    pub deadline: crate::deadline::Deadline,
 }
 
 /// Negotiation statistics.
@@ -693,6 +695,13 @@ pub fn negotiate(
     let full_margin = grid.nx.max(grid.ny);
     let mut pres_fac = cfg.pres_fac_first;
     for iter in 0..cfg.max_iterations {
+        if iter > 0 && cfg.deadline.expired() {
+            tracing::warn!(iter, "deadline reached: negotiation stops early");
+            break;
+        }
+        if iter > 0 && iter % 10 == 0 {
+            tracing::info!(iter, "negotiation");
+        }
         let todo: Vec<usize> = order
             .iter()
             .copied()
