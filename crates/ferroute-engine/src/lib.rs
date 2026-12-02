@@ -349,6 +349,22 @@ fn finish_refill(
         }
     }
     let mut res = run_once(board, &PipelineConfig { refill_zones: false, ..cfg.clone() })?;
+    // Obstacle mode is a guard, never a loss: when the stored pours block the board (they
+    // are stale after a rip-up of pour-net copper) and it completes less than the refilled
+    // result, that result stands and its split-off pads are reported as open connections.
+    if res.metrics.completion < first.metrics.completion {
+        let mut first = first;
+        let names: Vec<&str> =
+            first.disconnected_nets.iter().map(|n| board.nets[n.idx()].name.as_str()).collect();
+        first.rule_notes.push(format!(
+            "refilled pours of {} leave pads unconnected (reported as open); keeping the pours \
+             as obstacles would complete less ({:.1} % vs {:.1} %)",
+            names.join(", "),
+            res.metrics.completion * 100.0,
+            first.metrics.completion * 100.0
+        ));
+        return Ok(first);
+    }
     res.rule_notes.push(
         "copper pours kept as obstacles: refill would disconnect a pour net (INV-CONN-1)"
             .to_owned(),
@@ -696,7 +712,49 @@ fn run_once_with(
         }
     }
     debug_assert!(edit.check_invariants(&policy_board).is_ok());
-    let drc = ferroute_drc::check(&board_after, &DrcConfig::default());
+    let mut drc = ferroute_drc::check(&board_after, &DrcConfig::default());
+    // Last resort: an introduced starved thermal relief (e.g. a ripped track that served as
+    // a manual spoke) isolates that pad from its pour; it then shows as an open connection
+    // instead of the whole result being refused.
+    for _ in 0..3 {
+        // Introduced ones, and any on a pour this run regenerated (a ripped track that was a
+        // manual spoke starves a relief without new copper nearby).
+        let ours = |z: u32| edit.zone_fills.iter().any(|(zi, _)| *zi == z);
+        let starved: Vec<(u32, ferroute_board::LayerId, ferroute_board::PadId)> = drc
+            .violations
+            .iter()
+            .filter(|v| v.kind == ferroute_drc::ViolationKind::StarvedThermal)
+            .filter(|v| {
+                v.introduced || matches!(v.b, Some(ferroute_drc::ItemRef::Zone(z)) if ours(z))
+            })
+            .filter_map(|v| match (v.a, v.b, v.layer) {
+                (ferroute_drc::ItemRef::Pad(p), Some(ferroute_drc::ItemRef::Zone(z)), Some(l)) => {
+                    Some((z, l, p))
+                }
+                _ => None,
+            })
+            .collect();
+        if starved.is_empty() {
+            break;
+        }
+        for (zi, layer, pad) in starved {
+            let polys = ferroute_drc::refill::isolate_pad(&board_after, zi as usize, layer, pad);
+            let mut fills = board_after.zones[zi as usize].fills.clone();
+            for f in fills.iter_mut().filter(|f| f.layer == layer) {
+                f.polys.clone_from(&polys);
+            }
+            merge_fills(&mut edit.zone_fills, &[(zi, fills.clone())]);
+            board_after.apply(&BoardEdit { zone_fills: vec![(zi, fills)], ..BoardEdit::default() });
+            let p = board_after.pad(pad);
+            rule_notes.push(format!(
+                "pad {}.{} isolated from its pour on layer {}: its thermal relief would be starved",
+                board_after.footprints[p.footprint.idx()].reference,
+                p.number,
+                layer.0
+            ));
+        }
+        drc = ferroute_drc::check(&board_after, &DrcConfig::default());
+    }
     let introduced = drc.introduced().count();
     for v in drc.introduced() {
         tracing::error!(?v.kind, ?v.a, ?v.b, ?v.layer, ?v.at, v.actual, v.required, "introduced violation");

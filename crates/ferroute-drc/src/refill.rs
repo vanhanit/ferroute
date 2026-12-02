@@ -59,6 +59,30 @@ pub struct Refill {
     pub notes: Vec<String>,
 }
 
+/// The fill of zone `zi` on `layer` with pad `pad` isolated from it: everything within
+/// [`crate::thermal::CUT_RADIUS`] of the pad's copper is cut away (a pad with no spoke is
+/// never a starved relief; it shows up as an open connection instead). Used as the last
+/// resort when a final result would carry an introduced starved relief.
+#[must_use]
+pub fn isolate_pad(
+    board: &Board,
+    zi: usize,
+    layer: LayerId,
+    pad: ferroute_board::PadId,
+) -> Vec<Polygon> {
+    let zone = &board.zones[zi];
+    let polys: Vec<Polygon> = zone
+        .fills
+        .iter()
+        .filter(|f| f.layer == layer)
+        .flat_map(|f| f.polys.iter().cloned())
+        .collect();
+    let p = board.pad(pad);
+    let hull = p.hull(board.footprints[p.footprint.idx()].placement);
+    let cut = difference(&regions_of(&polys), &[circumscribed(&hull, crate::thermal::CUT_RADIUS)]);
+    simplify(&cut, VERTEX_GAP_NM, CONVEX_GAP_NM, VERTEX_GAP_NM).iter().filter_map(bridge).collect()
+}
+
 /// Recomputes the fills of every zone of `board` (the board *after* routing).
 #[must_use]
 pub fn refill_zones(board: &Board) -> Refill {
