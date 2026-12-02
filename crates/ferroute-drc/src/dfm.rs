@@ -40,8 +40,12 @@ pub struct DfmConfig {
     pub max_aspect_micro_milli: u32,
     /// Minimum microvia (laser) drill diameter (nm).
     pub min_micro_drill: Coord,
-    /// Minimum copper edge to NPTH hole edge distance (nm).
-    pub npth_clearance: Coord,
+    /// Fab minimum copper edge to NPTH hole edge distance (nm). `None` (default) = the
+    /// board's own hole clearance, resolved per pair like the DRC does (board setting and
+    /// `.kicad_dru` `hole_clearance` rules, e.g. a connector's intended overlap with its
+    /// own locating post). `Some` tightens it, except where a custom rule deliberately
+    /// relaxes a pair below the board setting.
+    pub npth_clearance: Option<Coord>,
     /// Minimum solder-mask web between pad openings (nm). `None` = the board's
     /// `solder_mask_min_width` when set, else 0.1 mm.
     pub min_mask_web: Option<Coord>,
@@ -58,7 +62,7 @@ impl Default for DfmConfig {
             min_drill: 200_000,
             max_aspect_micro_milli: 1_000,
             min_micro_drill: 100_000,
-            npth_clearance: 250_000,
+            npth_clearance: None,
             min_mask_web: None,
             balance_threshold_ppm: 300_000,
         }
@@ -253,22 +257,43 @@ fn npth_copper(board: &Board, cfg: &DfmConfig) -> Vec<DfmIssue> {
     let items: Vec<CopperItem> = copper_items(board);
     let boxes: Vec<Rect> = items.iter().map(|it| it.bbox).collect();
     let grid = BucketGrid::new(&boxes, 2_000_000);
+    let r = &board.rules;
+    let reach = r
+        .hole_clearance
+        .max(r.max_custom_min(ferroute_board::custom::ConstraintKind::HoleClearance))
+        .max(cfg.npth_clearance.unwrap_or(0));
     let mut out = Vec::new();
     for id in board.pad_ids() {
         let pad = board.pad(id);
         let Some(d) = pad.drill.filter(|d| !d.plated) else { continue };
         let at = board.pad_position(id);
         let hull = Hull::disk(at, d.diameter / 2);
-        for k in grid.query(hull.bbox().inflate(cfg.npth_clearance + 1), &boxes) {
+        for k in grid.query(hull.bbox().inflate(reach + 1), &boxes) {
             let it = &items[k as usize];
-            if it.item == ItemRef::Pad(id) || !it.hull.clearance_violated(&hull, cfg.npth_clearance)
-            {
+            if it.item == ItemRef::Pad(id) {
+                continue;
+            }
+            let board_req = if r.custom.is_empty() {
+                r.hole_clearance
+            } else {
+                r.hole_clearance_for(
+                    board,
+                    &crate::item_ctx(board, ItemRef::Pad(id), pad.net),
+                    &crate::item_ctx(board, it.item, it.net),
+                )
+            };
+            // A custom rule that relaxes this pair below the board setting is deliberate.
+            let required = match cfg.npth_clearance {
+                Some(fab) if board_req >= r.hole_clearance => board_req.max(fab),
+                _ => board_req,
+            };
+            if required <= 0 || !it.hull.clearance_violated(&hull, required) {
                 continue;
             }
             #[allow(clippy::cast_possible_truncation)]
             let actual = it.hull.distance(&hull).floor() as Coord;
             out.push(DfmIssue {
-                kind: DfmKind::NpthCopper { actual, required: cfg.npth_clearance, copper: it.item },
+                kind: DfmKind::NpthCopper { actual, required, copper: it.item },
                 item: ItemRef::Pad(id),
                 at,
             });
@@ -453,7 +478,11 @@ mod tests {
         let cfg = DfmConfig { min_annular: 0, ..DfmConfig::default() };
         // Via at 3.0 mm: its edge is 3.0 - 0.3 - 1.6 = 1.1 mm from the hole edge.
         assert!(kinds(&board, &cfg).is_empty());
-        let tight = DfmConfig { npth_clearance: 1_200_000, ..cfg };
+        // The board's own hole clearance applies by default.
+        board.rules.hole_clearance = 1_150_000;
+        assert_eq!(kinds(&board, &cfg).len(), 1);
+        board.rules.hole_clearance = 250_000;
+        let tight = DfmConfig { npth_clearance: Some(1_200_000), ..cfg };
         let got = check(&board, &tight);
         assert_eq!(got.len(), 1, "{got:?}");
         assert!(matches!(
@@ -461,6 +490,50 @@ mod tests {
             DfmKind::NpthCopper { required: 1_200_000, copper: ItemRef::Via(0), .. }
         ));
         assert_eq!(got[0].item, ItemRef::Pad(ferroute_board::PadId(0)));
+    }
+
+    /// A connector's shell tab over its own locating post is the manufacturer's pattern:
+    /// a `.kicad_dru` `hole_clearance 0` rule for the footprint's own items exempts it (the
+    /// DRC honours the rule, so must DFM), even under a stricter fab minimum; foreign copper
+    /// next to the post is still held to the fab value.
+    #[test]
+    fn npth_exemptions_of_custom_rules_apply() {
+        use ferroute_board::custom::RuleSide;
+        let mut b = BoardBuilder::new(mm(20), mm(20), 2);
+        let n = b.net("N");
+        b.header("RJ1", pt10(100, 100), 0.0, &[n, n]);
+        b.via(pt10(120, 100), 600_000, 300_000, n, Origin::Existing);
+        let mut board = b.build();
+        // Pad 1 becomes a 1.6 mm locating post; pad 2 (2.54 mm away) is the shell tab.
+        board.pads[0].drill = Some(Drill::round(1_600_000, false));
+        board.pads[0].layers = ferroute_board::LayerSet::EMPTY;
+        board.pads[0].net = ferroute_board::NetId::NONE;
+        let cfg =
+            DfmConfig { min_annular: 0, npth_clearance: Some(1_200_000), ..DfmConfig::default() };
+        let npth = |b: &ferroute_board::Board| {
+            check(b, &cfg)
+                .into_iter()
+                .filter_map(|i| match i.kind {
+                    DfmKind::NpthCopper { copper, .. } => Some(copper),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let before = npth(&board);
+        assert!(before.contains(&ItemRef::Pad(ferroute_board::PadId(1))), "{before:?}");
+        assert!(before.contains(&ItemRef::Via(0)), "{before:?}");
+        let member = |side| Cond::MemberOfFootprint { side, pattern: "RJ*".into() };
+        board.rules.custom.push(CustomRule {
+            name: "RJ45 shell tabs at locating posts".into(),
+            condition: Cond::And(vec![member(RuleSide::A), member(RuleSide::B)]),
+            layer: None,
+            constraints: vec![(
+                ConstraintKind::HoleClearance,
+                Limits { min: Some(0), ..Limits::default() },
+            )],
+            severity: Severity::Error,
+        });
+        assert_eq!(npth(&board), vec![ItemRef::Via(0)], "the tab is exempt, the via is not");
     }
 
     #[test]
