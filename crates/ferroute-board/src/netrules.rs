@@ -589,8 +589,16 @@ impl RuleSet {
                         er,
                     );
                     if r.is_none() {
+                        let why = match fixed {
+                            PairFixed::Gap(g) => format!("with the fixed gap {} mm", ferroute_geom::units::format_mm(g)),
+                            PairFixed::Width(fw) if w.is_none_or(|w| w < base_w) => format!(
+                                "at width {} mm: the nets' own rule width (net class, current or impedance rule) is the floor; narrow the class or set width_mm to that floor or wider",
+                                ferroute_geom::units::format_mm(fw)
+                            ),
+                            PairFixed::Width(fw) => format!("at width_mm {} mm", ferroute_geom::units::format_mm(fw)),
+                        };
                         warnings.push(format!(
-                            "pair rule {index}: zdiff_ohm {z} unattainable with this stack-up"
+                            "pair rule {index}: zdiff_ohm {z} unattainable with this stack-up {why}"
                         ));
                     }
                     r
@@ -976,6 +984,23 @@ mod tests {
         let mut r = PairRule::default();
         f(&mut r);
         RuleSet { pairs: vec![r], ..RuleSet::default() }
+    }
+
+    /// The audit's confusing case: 100 Ω was "unattainable" because the net class forced a
+    /// 0.2 mm trace over a 0.1 mm prepreg; the warning names that floor now.
+    #[test]
+    fn unattainable_zdiff_names_the_width_floor() {
+        let mut b = board();
+        b.stackup.outer_dielectric = 99_400;
+        b.rules.classes[0].track_width = 1_000_000;
+        let warnings = pair_rule(|r| {
+            r.nets = vec!["USB_D+".into(), "USB_D-".into()];
+            r.zdiff_ohm = Some(100.0);
+        })
+        .apply(&mut b)
+        .expect("valid");
+        let w = warnings.iter().find(|w| w.contains("unattainable")).expect("warned");
+        assert!(w.contains("width 1 mm") && w.contains("rule width"), "{w}");
     }
 
     #[test]
