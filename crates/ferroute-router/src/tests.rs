@@ -861,3 +861,35 @@ fn via_limit_backstop_drops_the_last_routes() {
     // Within the limit: nothing changes.
     assert!(enforce_via_limits(&board, &mut per_net).is_empty());
 }
+
+#[test]
+fn high_speed_detours_are_recognised() {
+    use crate::negotiate::is_detour;
+    let grid = crate::grid::Grid::covering(
+        ferroute_geom::Rect::new(Point::new(0, 0), Point::new(mm(30), mm(30))),
+        1_000_000,
+        vec![ferroute_board::LayerId(0)],
+    );
+    let line = |pts: &[(u32, u32)]| -> Vec<u32> {
+        let mut out = Vec::new();
+        for w in pts.windows(2) {
+            let ((i0, j0), (i1, j1)) = (w[0], w[1]);
+            let n = i0.abs_diff(i1).max(j0.abs_diff(j1));
+            for k in 0..=n {
+                let f = |a: u32, b: u32| {
+                    if b >= a { a + k * (b - a) / n.max(1) } else { a - k * (a - b) / n.max(1) }
+                };
+                let node = grid.idx(f(i0, i1), f(j0, j1), 0);
+                if out.last() != Some(&node) {
+                    out.push(node);
+                }
+            }
+        }
+        out
+    };
+    // 10 mm straight: fine. A 1 mm span reached by a 41 mm hairpin: a detour.
+    assert!(!is_detour(&grid, &line(&[(0, 0), (10, 0)])));
+    assert!(is_detour(&grid, &line(&[(0, 0), (0, 20), (1, 20), (1, 0)])));
+    // Twice the span plus 3 mm is still accepted: 4 mm span, 11 mm path.
+    assert!(!is_detour(&grid, &line(&[(0, 0), (0, 3), (4, 3), (4, 0), (4, 0)])));
+}

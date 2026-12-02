@@ -869,6 +869,7 @@ pub fn route_prepared(prep: &Prepared, cfg: &RouterConfig) -> Result<RouteOutcom
                 cong_scale: np.cong_scale,
                 no_via,
                 via_budget,
+                detour_cap: board.nets[net.idx()].constraints.is_high_speed(),
                 tier: np.tier,
             });
         };

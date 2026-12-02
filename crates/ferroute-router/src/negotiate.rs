@@ -56,8 +56,36 @@ pub struct NetJob {
     /// overrun it is searched again without layer changes, and fails if that is
     /// impossible: a via limit is never exceeded (INV-RULE-1).
     pub via_budget: Option<u32>,
+    /// High-speed net (≥ 50 MHz or impedance-controlled): a connection longer than
+    /// [`DETOUR_FACTOR`] × its octile span + [`DETOUR_SLACK_NM`] is not accepted (the net
+    /// stays open and negotiation keeps trying), never a wandering clock.
+    pub detour_cap: bool,
     /// Routing tier of the net (`policy::criticality`): 0 = first.
     pub tier: u8,
+}
+
+/// Longest accepted high-speed connection, as a multiple of its octile span ...
+pub const DETOUR_FACTOR: f64 = 2.0;
+/// ... plus this slack (nm).
+pub const DETOUR_SLACK_NM: f64 = 3_000_000.0;
+
+/// `true` when lattice path `path` is longer than [`DETOUR_FACTOR`] × the octile distance
+/// of its ends + [`DETOUR_SLACK_NM`] (planar length; vias add nothing).
+#[must_use]
+pub fn is_detour(grid: &Grid, path: &[NodeIdx]) -> bool {
+    let (Some(&a), Some(&b)) = (path.first(), path.last()) else { return false };
+    #[allow(clippy::cast_precision_loss)]
+    let pitch = grid.pitch as f64;
+    let mut len = 0.0;
+    for w in path.windows(2) {
+        let (p, q) = (grid.coords(w[0]), grid.coords(w[1]));
+        let (dx, dy) = (p.0.abs_diff(q.0), p.1.abs_diff(q.1));
+        len += if dx > 0 && dy > 0 { std::f64::consts::SQRT_2 } else { f64::from(dx + dy) };
+    }
+    let (p, q) = (grid.coords(a), grid.coords(b));
+    let (dx, dy) = (f64::from(p.0.abs_diff(q.0)), f64::from(p.1.abs_diff(q.1)));
+    let octile = dx.max(dy) + (std::f64::consts::SQRT_2 - 1.0) * dx.min(dy);
+    len * pitch > DETOUR_FACTOR * octile * pitch + DETOUR_SLACK_NM
 }
 
 /// Layer changes along a lattice path: each maximal run of vertical steps at one planar
@@ -679,6 +707,9 @@ fn route_one(
         let Some(path) = found else {
             break;
         };
+        if job.detour_cap && is_detour(grid, &path) {
+            break;
+        }
         vias_used += path_vias(grid, &path);
         let (start, end) = (path[0], path[path.len() - 1]);
         let conn_now = connected.clone();
