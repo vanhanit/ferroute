@@ -11,7 +11,7 @@ use ferroute_engine::{PipelineConfig, run as run_pipeline};
 use ferroute_geom::Coord;
 use ferroute_kicad::Removal;
 use ferroute_place::{MovePolicy, PlaceConfig};
-use ferroute_router::{Accel, RouterConfig};
+use ferroute_router::{Accel, Core, RouterConfig};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -129,6 +129,11 @@ pub struct RouteArgs {
     /// vias need HDI fabrication: an extra cost.
     #[arg(long, value_delimiter = ',')]
     pub via_types: Vec<String>,
+    /// Routing core: lattice (negotiated congestion on the octilinear lattice) or topo
+    /// (topological rubber-band routing with lattice fallback); default lattice (also
+    /// `[routing] core` in --rules).
+    #[arg(long, value_parser = ["lattice", "topo"])]
+    pub core: Option<String>,
     /// Allow micro vias inside same-net SMD pads (also `[routing] micro_in_pad = true`).
     #[arg(long)]
     pub micro_in_pad: bool,
@@ -283,6 +288,15 @@ pub fn parse_rules(text: &str) -> Result<RuleSet> {
     Ok(rs)
 }
 
+/// CLI `--core` wins over `[routing] core`; default [`Core::Lattice`].
+fn resolve_core(cli: Option<&str>, rules: Option<&str>) -> Result<Core> {
+    match cli.or(rules) {
+        None => Ok(Core::default()),
+        Some(s) => Core::parse(s)
+            .ok_or_else(|| anyhow::anyhow!("--core: expected lattice or topo, got {s:?}")),
+    }
+}
+
 /// Exit status of `route` when connections remain unrouted (and `--allow-incomplete` is off).
 pub const EXIT_INCOMPLETE: u8 = 3;
 
@@ -298,6 +312,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
     let mut rules_ripup = RipupScope::None;
     let mut rules_pour_nets = false;
     let mut via_policy = ViaPolicy::default();
+    let mut rules_core: Option<String> = None;
     if !a.via_types.is_empty() {
         via_policy = ViaPolicy::from_names(a.via_types.iter().map(String::as_str))
             .map_err(|n| anyhow::anyhow!("--via-types: unknown via kind {n:?}"))?;
@@ -314,6 +329,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
         {
             via_policy = ViaPolicy { micro_in_pad: via_policy.micro_in_pad || p.micro_in_pad, ..p };
         }
+        rules_core = rules.core().map(str::to_owned);
         teardrops |= rules.teardrops();
         rules_ripup = rules.ripup_scope();
         rules_pour_nets = rules.ripup_pour_nets();
@@ -386,6 +402,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
             out(&format!("warning: {w}"));
         }
     }
+    let core = resolve_core(a.core.as_deref(), rules_core.as_deref())?;
     let cfg = PipelineConfig {
         seed: a.seed,
         router: RouterConfig {
@@ -401,6 +418,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
             via_in_pad,
             via_in_pad_budget,
             via_policy,
+            core,
             batch: a.batch.map(|size| ferroute_router::batch::BatchConfig {
                 size,
                 ..ferroute_router::batch::BatchConfig::default()
@@ -576,7 +594,21 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_rules;
+    use super::{parse_rules, resolve_core};
+    use ferroute_router::Core;
+
+    #[test]
+    fn routing_table_selects_core() {
+        let rs = parse_rules("[routing]\ncore = \"Topo\"").expect("rules");
+        assert_eq!(rs.core(), Some("topo"));
+        assert_eq!(parse_rules("").expect("empty").core(), None);
+        assert_eq!(resolve_core(None, rs.core()).expect("core"), Core::Topo);
+        assert_eq!(resolve_core(Some("lattice"), rs.core()).expect("cli wins"), Core::Lattice);
+        assert_eq!(resolve_core(None, None).expect("default"), Core::Lattice);
+        assert!(resolve_core(Some("bogus"), None).is_err());
+        let err = parse_rules("[routing]\ncore = \"fast\"").expect_err("bad core");
+        assert!(format!("{err:#}").contains("fast"), "{err:#}");
+    }
 
     #[test]
     fn routing_table_selects_via_kinds() {

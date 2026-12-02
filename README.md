@@ -115,6 +115,9 @@ are listed as "kept: owns a copper pour". `--ripup-pour-nets` (or
 on the router's plane fan-out. Also available as `[routing] ripup = "all"` /
 `ripup = ["USB_*"]` in `--rules` (the flags win) and on `ferroute ipc route`.
 
+The routing core is chosen with `--core lattice|topo` or `[routing] core = "topo"` in
+`--rules` (the flag wins; default `lattice`). `ferroute bench --core topo` benchmarks it.
+
 Or with nothing but Docker and make:
 
 ```bash
@@ -202,6 +205,9 @@ Useful `route` flags: `--allow-move`, `--movable 'R*,C*,J5'`, `--exclude 'C1*'`,
 `--max-move 2mm`, `--move-grid 0.1mm`, `--no-rotate`, `--pitch 0.4mm`, `--layers F.Cu,B.Cu`,
 `--accel auto|cpu|gpu|none`, `--iterations 50`, `--lns-rounds 2`, `--seed N`,
 `--rules rules.toml`, `--strict-rules`, `--via-types through,blind,micro`,
+`--core lattice|topo` (routing core: negotiated-congestion lattice, the default, or
+topological rubber-band routing with lattice fallback; also `[routing] core = "topo"` in
+`--rules`, the flag wins),
 `--allow-via-in-pad`, `--teardrops`, `--no-refill-zones`.
 
 ## Benchmarks
