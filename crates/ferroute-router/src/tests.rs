@@ -817,3 +817,26 @@ fn window_reroute_is_off_with_zero_rounds() {
     let out = window::improve_windows(&board, &cfg, start.clone()).expect("windows");
     assert_eq!(out.edit, start.edit);
 }
+
+/// INV-RULE-1 backstop: a net whose jobs together (plus its fixed vias) exceed `max_vias`
+/// loses its last routes until it fits; nets without a limit are untouched.
+#[test]
+fn via_limit_backstop_drops_the_last_routes() {
+    let mut b = BoardBuilder::new(mm(20), mm(20), 2);
+    let (lim, free) = (b.net("LIM"), b.net("FREE"));
+    b.via(pt10(20, 20), 600_000, 300_000, lim, ferroute_board::Origin::Existing);
+    let mut board = b.build();
+    board.nets[lim.idx()].constraints.max_vias = Some(2);
+    let via = |net| ferroute_board::Via { net, ..board.vias[0].clone() };
+    let mut per_net: Vec<EmittedJob> = vec![
+        (lim, Vec::new(), vec![via(lim)], true),
+        (free, Vec::new(), vec![via(free), via(free)], true),
+        (lim, Vec::new(), vec![via(lim)], true),
+    ];
+    // 1 fixed + 1 + 1 = 3 > 2: the last LIM job gives way.
+    assert_eq!(enforce_via_limits(&board, &mut per_net), vec![lim]);
+    assert!(per_net[0].3 && per_net[1].3 && !per_net[2].3);
+    assert!(per_net[2].2.is_empty() && per_net[1].2.len() == 2);
+    // Within the limit: nothing changes.
+    assert!(enforce_via_limits(&board, &mut per_net).is_empty());
+}

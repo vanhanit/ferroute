@@ -172,7 +172,16 @@ fn transitions(
         }
     }
     cands.sort_unstable_by_key(|c| (c.0, c.1, c.2));
+    // Each transition adds one via: never beyond the net's limit (INV-RULE-1).
+    let limit = board.nets.get(net.idx()).and_then(|n| n.constraints.max_vias);
+    let have = |out: &[Link]| {
+        board.vias.iter().filter(|v| v.net == net).count()
+            + out.iter().filter(|l| l.track.net == net).map(|l| l.vias.len()).sum::<usize>()
+    };
     for (_, ia, ib, la, lb) in cands {
+        if limit.is_some_and(|m| have(out) >= m as usize) {
+            break;
+        }
         let (ua, ub) = (u32::try_from(ia).unwrap_or(0), u32::try_from(ib).unwrap_or(0));
         if uf.find(ua) == uf.find(ub) {
             continue;

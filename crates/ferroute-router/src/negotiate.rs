@@ -51,8 +51,30 @@ pub struct NetJob {
     pub cong_scale: f32,
     /// The net may not change layers.
     pub no_via: bool,
+    /// Vias the net may still add (`max_vias` minus the vias it already has, pair trunk
+    /// and other fixed copper included); `None` = unlimited. A connection that would
+    /// overrun it is searched again without layer changes, and fails if that is
+    /// impossible: a via limit is never exceeded (INV-RULE-1).
+    pub via_budget: Option<u32>,
     /// Routing tier of the net (`policy::criticality`): 0 = first.
     pub tier: u8,
+}
+
+/// Layer changes along a lattice path: each maximal run of vertical steps at one planar
+/// site is one via (a through via spans several lattice layers in one run).
+#[must_use]
+pub fn path_vias(grid: &Grid, path: &[NodeIdx]) -> u32 {
+    let mut n = 0;
+    let mut in_via = false;
+    for w in path.windows(2) {
+        let (a, b) = (grid.coords(w[0]), grid.coords(w[1]));
+        let vertical = a.0 == b.0 && a.1 == b.1 && a.2 != b.2;
+        if vertical && !in_via {
+            n += 1;
+        }
+        in_via = vertical;
+    }
+    n
 }
 
 /// The lattice route of one net.
@@ -560,6 +582,7 @@ fn route_one(
         }
         got
     };
+    let mut vias_used = 0u32;
     while connected.iter().any(|c| !c) {
         let remaining: Vec<usize> = (0..job.islands.len()).filter(|&i| !connected[i]).collect();
         let tbox = remaining
@@ -576,7 +599,14 @@ fn route_one(
         let (mut own_nodes, mut own_edges) = keepout_of(stubs, &used_stubs);
         own_nodes.extend(job.fixed_nodes.iter().copied());
         own_edges.extend(job.fixed_edges.iter().copied());
-        let ctx = Ctx { own_nodes: &own_nodes, own_edges: &own_edges, ..base };
+        // A spent via budget forbids layer changes for the rest of the net.
+        let left = job.via_budget.map(|b| b.saturating_sub(vias_used));
+        let ctx = Ctx {
+            own_nodes: &own_nodes,
+            own_edges: &own_edges,
+            no_via: base.no_via || left == Some(0),
+            ..base
+        };
         let (tree_nodes, tree_edges) = tree_geometry(&route.paths);
         let blocked = |s: Option<u32>| {
             duplicates_breakout(stubs, &used_stubs, s)
@@ -631,9 +661,25 @@ fn route_one(
         } else {
             astar(&ctx, &sources, &target_now, tbox)
         };
+        let found = match (found, left) {
+            // Over budget: the same connection without layer changes, or none at all.
+            (Some(p), Some(l)) if path_vias(grid, &p) > l => {
+                searches += 1;
+                let flat = Ctx { no_via: true, ..ctx };
+                let tlist: Vec<(NodeIdx, TargetInfo)> =
+                    tmap.iter().map(|(&n, &t)| (n, t)).collect();
+                if batched {
+                    crate::batch::search(&flat, &sources, &tlist, tbox, &mut tables).path
+                } else {
+                    astar(&flat, &sources, &target_now, tbox)
+                }
+            }
+            (f, _) => f,
+        };
         let Some(path) = found else {
             break;
         };
+        vias_used += path_vias(grid, &path);
         let (start, end) = (path[0], path[path.len() - 1]);
         let conn_now = connected.clone();
         // Starting on existing tree copper needs no stub; starting at a bare terminal does.

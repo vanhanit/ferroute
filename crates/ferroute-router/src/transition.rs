@@ -293,6 +293,22 @@ mod tests {
         }
     }
 
+    /// INV-RULE-1: a net that may not have a via never gets one — neither from a direct
+    /// layer transition nor from the lattice router; it is reported failed instead.
+    #[test]
+    fn a_zero_via_limit_is_never_exceeded() {
+        let (mut board, n, _p) = opposite_pads(10_000);
+        board.nets[n.idx()].constraints.max_vias = Some(0);
+        let out = crate::route(&board, &crate::RouterConfig::default()).expect("route");
+        assert!(out.edit.new_vias.iter().all(|v| v.net != n), "{:?}", out.edit.new_vias);
+        assert!(out.failed.contains(&n));
+        // One via allowed: exactly the one transition via.
+        board.nets[n.idx()].constraints.max_vias = Some(1);
+        let out = crate::route(&board, &crate::RouterConfig::default()).expect("route");
+        assert_eq!(out.edit.new_vias.iter().filter(|v| v.net == n).count(), 1);
+        assert!(out.failed.is_empty());
+    }
+
     #[test]
     fn plan_is_deterministic() {
         let (board, n, p) = opposite_pads(10_000);

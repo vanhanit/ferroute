@@ -834,6 +834,12 @@ pub fn route_prepared(prep: &Prepared, cfg: &RouterConfig) -> Result<RouteOutcom
             search::net_costs(&base_costs, &board.nets[net.idx()].constraints),
         );
         let no_via = no_via_nets.contains(&net);
+        // Vias the net already has (pair trunk, direct links, escapes, kept copper) count
+        // against its limit.
+        let via_budget = board.nets[net.idx()].constraints.max_vias.map(|m| {
+            let have = board.vias.iter().filter(|v| v.net == net).count();
+            m.saturating_sub(u32::try_from(have).unwrap_or(u32::MAX))
+        });
         let push_job = |jobs: &mut Vec<NetJob>, term_groups: Vec<Vec<Terminal>>, plane| {
             let tbox = term_groups
                 .iter()
@@ -862,6 +868,7 @@ pub fn route_prepared(prep: &Prepared, cfg: &RouterConfig) -> Result<RouteOutcom
                 layer_mul: np.layer_mul.clone(),
                 cong_scale: np.cong_scale,
                 no_via,
+                via_budget,
                 tier: np.tier,
             });
         };
@@ -1068,6 +1075,12 @@ pub fn route_prepared(prep: &Prepared, cfg: &RouterConfig) -> Result<RouteOutcom
                 (job.net, t, v, r.complete)
             })
             .collect();
+    // INV-RULE-1 backstop: a net with several jobs (dog-bones) or fixed vias could still
+    // end up over its via limit; its last routes give way and are reported failed.
+    let over_limit = enforce_via_limits(board, &mut per_net);
+    if !over_limit.is_empty() {
+        tracing::warn!(?over_limit, "routes dropped to keep nets within max_vias");
+    }
     let mut gate_rips = 0usize;
     let mut link_rips: Vec<NetId> = Vec::new();
     loop {
@@ -1381,6 +1394,41 @@ fn escape_terminal(
 
 /// Escape plan for the area `arrays` of `work` (see [`escape`]): lone balls of requested
 /// nets without a pour of their own, outside coupled pairs.
+/// One emitted job: net, tracks, vias, complete.
+type EmittedJob = (NetId, Vec<ferroute_board::Track>, Vec<ferroute_board::Via>, bool);
+
+/// Drops the last emitted routes of every net whose vias (those already on `board` plus
+/// the emitted ones) exceed its `max_vias`, until it is within the limit; dropped routes
+/// become incomplete (reported failed). Returns the nets that lost a route.
+fn enforce_via_limits(board: &Board, per_net: &mut [EmittedJob]) -> Vec<NetId> {
+    let mut hit = Vec::new();
+    let nets: std::collections::BTreeSet<NetId> = per_net.iter().map(|e| e.0).collect();
+    for net in nets {
+        let Some(limit) = board.nets.get(net.idx()).and_then(|n| n.constraints.max_vias) else {
+            continue;
+        };
+        let have = board.vias.iter().filter(|v| v.net == net).count();
+        let mut total =
+            have + per_net.iter().filter(|e| e.0 == net).map(|e| e.2.len()).sum::<usize>();
+        for e in per_net.iter_mut().rev().filter(|e| e.0 == net) {
+            if total <= limit as usize {
+                break;
+            }
+            if e.2.is_empty() {
+                continue;
+            }
+            total -= e.2.len();
+            e.1.clear();
+            e.2.clear();
+            e.3 = false;
+            hit.push(net);
+        }
+    }
+    hit.sort_unstable();
+    hit.dedup();
+    hit
+}
+
 fn plan_escapes(
     work: &Board,
     grid: &Grid,
@@ -1405,6 +1453,8 @@ fn plan_escapes(
             && !pours.contains(&net)
             && !pair_nets.contains(&net)
             && cfg.nets.as_ref().is_none_or(|v| v.contains(&net))
+            // An escape adds a via: never for a net that may not have one (INV-RULE-1).
+            && work.nets[net.idx()].constraints.max_vias != Some(0)
     };
     let obs = Obstacles::from_board(work);
     escape::plan(
