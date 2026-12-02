@@ -12,13 +12,11 @@
 //!    shrinks), then islands connected to no same-net pad/via/track are removed according to
 //!    the zone's island mode.
 //!
-//! 3. Thermal reliefs: a pad whose relief had at least `min_resolved_spokes` spokes before the
-//!    cut but would be *starved* (1 spoke, KiCad `starved_thermal`) after it is isolated from
-//!    the fill (the fill within [`crate::thermal::CUT_RADIUS`] of the pad is removed) and a
-//!    note is recorded. The pad then counts as disconnected from the pour, so INV-CONN-1 is
-//!    enforced by the same mechanism as every other refill disconnect
-//!    (`refill_disconnects` / [`pour_splits`] and the engine's repair/fallback) instead of a
-//!    silent starved relief that KiCad's DRC rejects.
+//! 3. Thermal reliefs are left as KiCad's own refill would leave them: a relief the cut
+//!    starves (fewer than `min_resolved_spokes` spokes) stays visible to the oracle
+//!    (`starved_thermal`), and the engine repairs it with a manual spoke track
+//!    ([`crate::thermal::manual_spoke_tracks`]) or by moving the copper that blocks it.
+//!    Cutting the fill around the pad instead would not survive a KiCad refill.
 //!
 //! Polygons no obstacle touches keep their stored vertices byte for byte, and zones with no
 //! change are not reported. The function is pure and deterministic.
@@ -46,10 +44,6 @@ pub const CONVEX_GAP_NM: Coord = 1_000;
 #[allow(clippy::cast_possible_wrap)]
 const THIN_MARGIN_NM: Coord = ANY_SWEEPS as Coord * VERTEX_GAP_NM + VERTEX_GAP_NM + SAFETY_NM + 7;
 
-/// Thin-out / thermal-relief rounds per fill polygon (each isolating round removes copper,
-/// so it converges; a pad isolated last is cut by a polygon, not a boolean sliver).
-pub(crate) const RELIEF_ROUNDS: usize = 4;
-
 /// Result of [`refill_zones`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Refill {
@@ -61,8 +55,10 @@ pub struct Refill {
 
 /// The fill of zone `zi` on `layer` with pad `pad` isolated from it: everything within
 /// [`crate::thermal::CUT_RADIUS`] of the pad's copper is cut away (a pad with no spoke is
-/// never a starved relief; it shows up as an open connection instead). Used as the last
-/// resort when a final result would carry an introduced starved relief.
+/// never a starved relief; it shows up as an open connection instead). The engine's last
+/// resort when neither a manual spoke nor re-routing the blocking copper fixes a starved
+/// relief. KiCad's own refill regenerates the relief, so its DRC still reports it; the
+/// engine says so in its notes.
 #[must_use]
 pub fn isolate_pad(
     board: &Board,
@@ -93,12 +89,11 @@ pub fn refill_zones(board: &Board) -> Refill {
     let items = copper_items(board);
     let boxes: Vec<Rect> = items.iter().map(|it| it.bbox).collect();
     let grid = BucketGrid::new(&boxes, 2_000_000);
-    let lk = crate::thermal::Lookup::new(board, &items);
     for (zi, zone) in board.zones.iter().enumerate() {
         if zone.is_unfilled() || zone.fixed {
             continue;
         }
-        let ctx = Ctx { board, zone, items: &items, boxes: &boxes, grid: &grid, lk: &lk };
+        let ctx = Ctx { board, zone, items: &items, boxes: &boxes, grid: &grid };
         let mut changed = false;
         let mut fills = Vec::with_capacity(zone.fills.len());
         for f in &zone.fills {
@@ -119,7 +114,6 @@ pub(crate) struct Ctx<'a> {
     pub(crate) items: &'a [CopperItem],
     pub(crate) boxes: &'a [Rect],
     pub(crate) grid: &'a BucketGrid,
-    pub(crate) lk: &'a crate::thermal::Lookup<'a>,
 }
 
 impl Ctx<'_> {
@@ -177,7 +171,7 @@ impl Ctx<'_> {
             };
             let obs = self.obstacles_in(bb, fill.layer);
             let mut out = Vec::new();
-            self.cut(&old, &base, &obs, fill.layer, notes, &mut out);
+            self.cut(&base, &obs, fill.layer, notes, &mut out);
             return (out, true);
         }
         let mut out = Vec::with_capacity(fill.polys.len());
@@ -191,16 +185,14 @@ impl Ctx<'_> {
             }
             changed = true;
             let old = regions_of(std::slice::from_ref(poly));
-            self.cut(&old, &old, &obs, fill.layer, notes, &mut out);
+            self.cut(&old, &obs, fill.layer, notes, &mut out);
         }
         (out, changed)
     }
 
-    /// `base` minus the obstacles, opened, thinned, relieved, island-filtered and bridged
-    /// into `out`. `old` is the fill before (the thermal relief reference).
+    /// `base` minus the obstacles, opened, thinned, island-filtered and bridged into `out`.
     fn cut(
         &self,
-        old: &[Region],
         base: &[Region],
         obs: &[Polygon],
         layer: LayerId,
@@ -210,17 +202,11 @@ impl Ctx<'_> {
         let mut regions = difference(base, obs);
         regions = self.open(regions);
         // Thin out near-coincident vertices (they break KiCad's fill triangulation, which
-        // its DRC collides against; `simplify` only removes copper). The relief check
-        // judges the final geometry: an isolating cut adds boolean vertices, so thin out
-        // again and re-check until no pad needs isolating.
-        for _ in 0..RELIEF_ROUNDS {
-            regions = simplify(&regions, VERTEX_GAP_NM, CONVEX_GAP_NM, VERTEX_GAP_NM);
-            let isolated = notes.len();
-            regions = self.relieve(Some(old), regions, obs, layer, notes);
-            if notes.len() == isolated {
-                break;
-            }
-        }
+        // its DRC collides against; `simplify` only removes copper). A relief the cut
+        // leaves starved stays as KiCad's refill would make it: the engine repairs it
+        // with a manual spoke (cutting the fill around the pad would not survive a KiCad
+        // refill).
+        regions = simplify(&regions, VERTEX_GAP_NM, CONVEX_GAP_NM, VERTEX_GAP_NM);
         for r in regions {
             if !self.keeps(&r, layer) {
                 continue;
@@ -312,7 +298,7 @@ impl Ctx<'_> {
             let pad = b.pad(p);
             let fp = b.footprints[pad.footprint.idx()].placement;
             if it.net == z.net && z.net != NetId::NONE {
-                // The zone's own pads keep their stored relief (or isolation) geometry.
+                // The zone's own pads keep their stored relief geometry.
                 let spec = z.thermal_for(b, p);
                 let keep = match spec.connection {
                     PadConnection::Solid => None,
@@ -338,70 +324,6 @@ impl Ctx<'_> {
             ));
         }
         out
-    }
-
-    /// Isolates pads whose thermal relief the cut would leave starved (see the module doc).
-    /// With `old`, only pads that had enough spokes there; without (a fill generated from
-    /// scratch has no "before"), every starved pad.
-    pub(crate) fn relieve(
-        &self,
-        old: Option<&[Region]>,
-        mut regions: Vec<Region>,
-        obs: &[Polygon],
-        layer: LayerId,
-        notes: &mut Vec<String>,
-    ) -> Vec<Region> {
-        use crate::thermal::{CUT_RADIUS, is_thermal};
-        if self.zone.net == NetId::NONE || obs.is_empty() {
-            return regions;
-        }
-        let Some(bb) =
-            old.unwrap_or(&regions).iter().filter_map(Region::bbox).reduce(|a, b| a.union(b))
-        else {
-            return regions;
-        };
-        let obs_boxes: Vec<Rect> = obs.iter().filter_map(Polygon::bbox).collect();
-        let mut pads: Vec<usize> = self
-            .grid
-            .query(bb, self.boxes)
-            .into_iter()
-            .map(|k| k as usize)
-            .filter(|&k| {
-                let it = &self.items[k];
-                matches!(it.item, ItemRef::Pad(_))
-                    && it.net == self.zone.net
-                    && it.layers.contains(layer)
-                    && is_thermal(self.board, self.zone, it)
-                    && obs_boxes.iter().any(|o| o.intersects(it.bbox.inflate(CUT_RADIUS * 2)))
-            })
-            .collect();
-        pads.sort_unstable();
-        for k in pads {
-            let pad = &self.items[k];
-            let Some(now) = self.lk.spokes(self.zone, layer, pad, &regions) else { continue };
-            if !now.starved() {
-                continue;
-            }
-            if let Some(old) = old {
-                let Some(was) = self.lk.spokes(self.zone, layer, pad, old) else { continue };
-                if was.effective() < crate::thermal::MIN_RESOLVED_SPOKES {
-                    continue;
-                }
-            }
-            regions = difference(&regions, &[circumscribed(&pad.hull, CUT_RADIUS)]);
-            if let ItemRef::Pad(p) = pad.item {
-                let pd = self.board.pad(p);
-                notes.push(format!(
-                    "thermal relief of pad {}.{} on layer {} would be starved ({} of {} spokes); pad isolated from the fill",
-                    self.board.footprints[pd.footprint.idx()].reference,
-                    pd.number,
-                    layer.0,
-                    now.effective(),
-                    crate::thermal::MIN_RESOLVED_SPOKES
-                ));
-            }
-        }
-        regions
     }
 
     /// Morphological opening by the zone's `min_thickness` (never grows the copper).

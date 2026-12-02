@@ -50,11 +50,10 @@ pub fn fill_zones(board: &Board) -> Refill {
     let items = copper_items(board);
     let boxes: Vec<Rect> = items.iter().map(|it| it.bbox).collect();
     let grid = crate::BucketGrid::new(&boxes, 2_000_000);
-    let lk = crate::thermal::Lookup::new(board, &items);
     let mut fresh: BTreeMap<(usize, u8), Vec<Region>> = BTreeMap::new();
     for zi in order {
         let zone = &board.zones[zi];
-        let ctx = Ctx { board, zone, items: &items, boxes: &boxes, grid: &grid, lk: &lk };
+        let ctx = Ctx { board, zone, items: &items, boxes: &boxes, grid: &grid };
         let mut fills = Vec::with_capacity(zone.fills.len());
         for f in &zone.fills {
             let (polys, kept) = layer_fill(&ctx, zi, f.layer, &fresh, &mut out.notes);
@@ -265,17 +264,9 @@ fn layer_fill(
         }
     }
 
-    // 6. Finish. Pads the copper leaves with a starved relief are isolated, as the
-    // subtractive refill does (the router then stitches them); thinning and the relief
-    // check alternate until stable.
-    for _ in 0..crate::refill::RELIEF_ROUNDS {
-        regions = simplify(&regions, VERTEX_GAP_NM, CONVEX_GAP_NM, VERTEX_GAP_NM);
-        let isolated = notes.len();
-        regions = ctx.relieve(None, regions, &clr, layer, notes);
-        if notes.len() == isolated {
-            break;
-        }
-    }
+    // 6. Finish. A starved relief stays as KiCad's own filler leaves it (the engine adds
+    // a manual spoke); only near-coincident vertices are thinned out.
+    regions = simplify(&regions, VERTEX_GAP_NM, CONVEX_GAP_NM, VERTEX_GAP_NM);
     let mut polys = Vec::new();
     let mut kept = Vec::new();
     for r in regions {
@@ -296,16 +287,39 @@ fn layer_fill(
     (polys, kept)
 }
 
-/// Four candidate spokes of thermal pad `k`: `(rectangle, probe point past its end)`.
-fn spokes_of(ctx: &Ctx<'_>, k: usize, out: &mut Vec<(Polygon, Point)>) {
-    let (b, z) = (ctx.board, ctx.zone);
-    let it = &ctx.items[k];
-    let ItemRef::Pad(p) = it.item else { return };
+/// One thermal spoke axis of a pad: from the pad centre along `dir`, `len` long (to the
+/// spoke's end past the relief gap), `half_width` either side.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct SpokeAxis {
+    pub centre: Point,
+    pub dir: Angle,
+    pub len: Coord,
+    pub half_width: Coord,
+}
+
+impl SpokeAxis {
+    /// The point `along` nm from the centre on this axis.
+    #[must_use]
+    pub fn at(&self, along: Coord) -> Point {
+        Point::new(along, 0).rotated(self.dir) + self.centre
+    }
+}
+
+/// The four spoke axes KiCad's filler uses for thermal pad `pad` of `zone` (pad axes; 45°
+/// off them for round pads), or none when the spoke would be thinner than the zone's
+/// `min_thickness`. `hull` is the pad's copper hull on the layer.
+#[must_use]
+pub fn spoke_axes(
+    b: &Board,
+    z: &ferroute_board::Zone,
+    p: ferroute_board::PadId,
+    hull: &ferroute_geom::Hull,
+) -> Vec<SpokeAxis> {
     let pad = b.pad(p);
     let fp = b.footprints[pad.footprint.idx()].placement;
     let spec = z.thermal_for(b, p);
     let centre = pad.position(fp);
-    let bb = it.hull.bbox();
+    let bb = hull.bbox();
     let small = match pad.shape {
         PadShape::Circle { diameter } => diameter,
         PadShape::Rect { w, h } | PadShape::Oval { w, h } | PadShape::RoundRect { w, h, .. } => {
@@ -315,7 +329,7 @@ fn spokes_of(ctx: &Ctx<'_>, k: usize, out: &mut Vec<(Polygon, Point)>) {
     };
     let w = spec.bridge_width.min(small);
     if w < z.min_thickness || w <= 0 {
-        return;
+        return Vec::new();
     }
     let circular = match pad.shape {
         PadShape::Circle { .. } => true,
@@ -325,26 +339,36 @@ fn spokes_of(ctx: &Ctx<'_>, k: usize, out: &mut Vec<(Polygon, Point)>) {
     let rot = fp.rot.add(pad.local_rot);
     let first = if circular { 45.0 } else { 0.0 };
     let hw = w / 2;
-    for q in 0..4 {
-        let dir = rot.add(Angle::from_degrees(first + 90.0 * f64::from(q)));
-        let u = Point::new(1_000_000, 0).rotated(dir);
-        // Extent of the pad copper along the spoke axis (rounded up: never short of the edge).
-        let proj = it
-            .hull
-            .pts
-            .iter()
-            .map(|pt| {
-                i128::from(pt.x - centre.x) * i128::from(u.x)
-                    + i128::from(pt.y - centre.y) * i128::from(u.y)
-            })
-            .max()
-            .unwrap_or(0);
-        let extent = Coord::try_from((proj + 999_999) / 1_000_000).unwrap_or(0) + it.hull.radius;
-        let len = extent + spec.gap + hw;
+    (0..4)
+        .map(|q| {
+            let dir = rot.add(Angle::from_degrees(first + 90.0 * f64::from(q)));
+            let u = Point::new(1_000_000, 0).rotated(dir);
+            // Extent of the pad copper along the spoke axis (rounded up: never short of the
+            // edge).
+            let proj = hull
+                .pts
+                .iter()
+                .map(|pt| {
+                    i128::from(pt.x - centre.x) * i128::from(u.x)
+                        + i128::from(pt.y - centre.y) * i128::from(u.y)
+                })
+                .max()
+                .unwrap_or(0);
+            let extent = Coord::try_from((proj + 999_999) / 1_000_000).unwrap_or(0) + hull.radius;
+            SpokeAxis { centre, dir, len: extent + spec.gap + hw, half_width: hw }
+        })
+        .collect()
+}
+
+/// Four candidate spokes of thermal pad `k`: `(rectangle, probe point past its end)`.
+fn spokes_of(ctx: &Ctx<'_>, k: usize, out: &mut Vec<(Polygon, Point)>) {
+    let it = &ctx.items[k];
+    let ItemRef::Pad(p) = it.item else { return };
+    for a in spoke_axes(ctx.board, ctx.zone, p, &it.hull) {
+        let (len, hw) = (a.len, a.half_width);
         let local =
             [Point::new(0, -hw), Point::new(len, -hw), Point::new(len, hw), Point::new(0, hw)];
-        let poly = Polygon::new(local.iter().map(|&pt| pt.rotated(dir) + centre).collect());
-        let probe = Point::new(len + PROBE_NM, 0).rotated(dir) + centre;
-        out.push((poly, probe));
+        let poly = Polygon::new(local.iter().map(|&pt| pt.rotated(a.dir) + a.centre).collect());
+        out.push((poly, a.at(len + PROBE_NM)));
     }
 }

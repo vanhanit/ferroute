@@ -81,6 +81,13 @@ pub struct DesignRules {
     /// KiCad custom rules (`.kicad_dru`), in file order (later rules win).
     #[serde(default)]
     pub custom: Vec<crate::custom::CustomRule>,
+    /// Spokes a thermal relief needs (KiCad `min_resolved_spokes`, default 2).
+    #[serde(default = "default_min_resolved_spokes")]
+    pub min_resolved_spokes: u32,
+}
+
+const fn default_min_resolved_spokes() -> u32 {
+    2
 }
 
 impl Default for DesignRules {
@@ -97,6 +104,7 @@ impl Default for DesignRules {
             min_microvia_diameter: default_min_microvia_diameter(),
             min_microvia_drill: default_min_microvia_drill(),
             custom: Vec::new(),
+            min_resolved_spokes: default_min_resolved_spokes(),
         }
     }
 }

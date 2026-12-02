@@ -25,12 +25,13 @@
 
 use crate::connectivity::CONTACT_TOLERANCE;
 use crate::{BucketGrid, CopperItem, ItemRef, Severity, Violation, ViolationKind};
-use ferroute_board::{Board, LayerId, NetId, PadConnection, Zone};
+use ferroute_board::{Board, LayerId, NetId, Origin, PadConnection, PadId, Track, Zone};
 use ferroute_geom::boolean::{Region, circumscribed, difference, intersection, regions_of};
 use ferroute_geom::{Coord, Hull, Point, Polygon, Rect};
 use rayon::prelude::*;
 
-/// KiCad's default `min_resolved_spokes` constraint.
+/// KiCad's default `min_resolved_spokes` constraint (the board's own value is
+/// `DesignRules::min_resolved_spokes`).
 pub const MIN_RESOLVED_SPOKES: usize = 2;
 /// Probe ring offsets from the pad outline (nm).
 pub const RINGS: [Coord; 4] = [40_000, 80_000, 120_000, 160_000];
@@ -39,7 +40,7 @@ pub const HALF_BAND: Coord = 12_000;
 /// Fill within this distance of a pad outline is ignored when judging whether a spoke is
 /// attached to the pour (nm).
 pub const PAD_CORE: Coord = 20_000;
-/// Fill within this distance of a pad is cut when a refill would leave it starved.
+/// Neighbourhood of a pad whose fill decides its spoke count (nm).
 pub const CUT_RADIUS: Coord = RINGS[3] + HALF_BAND + 3_000;
 
 /// Spokes found at one pad on one layer.
@@ -49,6 +50,8 @@ pub struct SpokeCount {
     pub spokes: usize,
     /// Spokes to an island that touches nothing but the pad.
     pub ignored: usize,
+    /// Spokes the relief needs (`min_resolved_spokes`).
+    pub needed: usize,
 }
 
 impl SpokeCount {
@@ -62,7 +65,7 @@ impl SpokeCount {
     #[must_use]
     pub const fn starved(self) -> bool {
         let n = self.effective();
-        n >= 1 && n < MIN_RESOLVED_SPOKES
+        n >= 1 && n < self.needed
     }
 }
 
@@ -202,11 +205,118 @@ impl<'a> Lookup<'a> {
         if spokes == 0 && ignored == 0 {
             return None;
         }
-        if spokes < MIN_RESOLVED_SPOKES {
+        let needed = usize::try_from(self.board.rules.min_resolved_spokes).unwrap_or(usize::MAX);
+        if spokes < needed {
             spokes += self.manual_spokes(pad, layer, fill);
         }
-        Some(SpokeCount { spokes, ignored })
+        Some(SpokeCount { spokes, ignored, needed })
     }
+}
+
+/// How far a manual spoke reaches past the end of the relief's own spoke (nm).
+const MANUAL_SPOKE_MARGIN: Coord = 10_000;
+
+/// Manual spoke candidates for a starved relief of `pad` in zone `zi` on `layer`: a track
+/// of the zone's net, `width` wide, from the pad centre along one of the relief's spoke
+/// axes ([`crate::fill::spoke_axes`]) to a point past the relief gap inside the zone's
+/// fill. KiCad's DRC counts such a track as a spoke, and its refill keeps it (unlike a
+/// fill cut around the pad, which it simply regenerates). Only octilinear axes whose end
+/// lies in the fill, in axis order; the caller verifies each against the oracle.
+#[must_use]
+pub fn manual_spoke_tracks(
+    board: &Board,
+    zi: usize,
+    layer: LayerId,
+    pad: PadId,
+    width: Coord,
+) -> Vec<Track> {
+    let Some(zone) = board.zones.get(zi) else { return Vec::new() };
+    let polys: Vec<Polygon> = zone
+        .fills
+        .iter()
+        .filter(|f| f.layer == layer)
+        .flat_map(|f| f.polys.iter().cloned())
+        .collect();
+    let fill = regions_of(&polys);
+    let in_fill =
+        |p: Point| fill.iter().any(|r| r.bbox().is_some_and(|b| b.contains(p)) && r.contains(p));
+    let hull = board.pad_hull(pad);
+    crate::fill::spoke_axes(board, zone, pad, &hull)
+        .into_iter()
+        .filter_map(|a| {
+            let end = a.at(a.len + (width / 2).max(a.half_width) + MANUAL_SPOKE_MARGIN);
+            ((end - a.centre).is_octilinear() && in_fill(end)).then_some(Track {
+                start: a.centre,
+                end,
+                width,
+                layer,
+                net: zone.net,
+                locked: false,
+                origin: Origin::Routed,
+            })
+        })
+        .collect()
+}
+
+/// The spoke corridors of `pad`'s relief in zone `zi`: each spoke axis widened by the
+/// zone's clearance on both sides and at its end, as polygons. Copper of other nets kept
+/// out of them cannot starve the relief.
+#[must_use]
+pub fn spoke_corridors(board: &Board, zi: usize, pad: PadId) -> Vec<Polygon> {
+    let Some(zone) = board.zones.get(zi) else { return Vec::new() };
+    let hull = board.pad_hull(pad);
+    let c = zone.clearance.max(board.rules.max_clearance());
+    crate::fill::spoke_axes(board, zone, pad, &hull)
+        .into_iter()
+        .map(|a| {
+            let (len, hw) = (a.len + c, a.half_width + c);
+            let local =
+                [Point::new(0, -hw), Point::new(len, -hw), Point::new(len, hw), Point::new(0, hw)];
+            Polygon::new(local.iter().map(|&p| p.rotated(a.dir) + a.centre).collect())
+        })
+        .collect()
+}
+
+/// Nets whose *routed* copper (ferroute's own, `Origin::Routed`) on `layer` comes within the
+/// zone's clearance of one of `pad`'s spoke axes in zone `zi`: the copper that walls the
+/// relief. Sorted, without the zone's own net.
+#[must_use]
+pub fn relief_blockers(board: &Board, zi: usize, layer: LayerId, pad: PadId) -> Vec<NetId> {
+    let Some(zone) = board.zones.get(zi) else { return Vec::new() };
+    let hull = board.pad_hull(pad);
+    let spokes: Vec<Hull> = crate::fill::spoke_axes(board, zone, pad, &hull)
+        .into_iter()
+        .map(|a| Hull::capsule(a.centre, a.at(a.len), a.half_width))
+        .collect();
+    let clr = |net: NetId| zone.clearance.max(board.rules.max_clearance_for_net(board, net));
+    let walls = |h: &Hull, net: NetId| spokes.iter().any(|s| s.clearance_violated(h, clr(net)));
+    let routed = ferroute_board::Origin::Routed;
+    let mut out: Vec<NetId> = board
+        .tracks
+        .iter()
+        .filter(|t| t.origin == routed && t.layer == layer && t.net != zone.net)
+        .filter(|t| walls(&t.hull(), t.net))
+        .map(|t| t.net)
+        .chain(
+            board
+                .arcs
+                .iter()
+                .filter(|a| a.origin == routed && a.layer == layer && a.net != zone.net)
+                .filter(|a| a.hulls().iter().any(|h| walls(h, a.net)))
+                .map(|a| a.net),
+        )
+        .chain(
+            board
+                .vias
+                .iter()
+                .filter(|v| v.origin == routed && v.layers.contains(layer) && v.net != zone.net)
+                .filter(|v| walls(&v.hull(), v.net))
+                .map(|v| v.net),
+        )
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 /// Mean of the vertices (integer, rounded toward zero).
@@ -265,7 +375,7 @@ pub fn check_starved_thermals(board: &Board, items: &[CopperItem]) -> Vec<Violat
                         layer: Some(f.layer),
                         at: pad.bbox.center(),
                         actual: n.effective() as f64,
-                        required: Coord::try_from(MIN_RESOLVED_SPOKES).unwrap_or(2),
+                        required: Coord::from(board.rules.min_resolved_spokes),
                         introduced,
                         severity: Severity::Error,
                     })

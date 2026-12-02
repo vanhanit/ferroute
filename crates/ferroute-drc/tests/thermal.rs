@@ -82,6 +82,20 @@ fn one_spoke_is_starved() {
 }
 
 #[test]
+fn the_board_sets_how_many_spokes_a_relief_needs() {
+    let (mut one, _) = board(true, false);
+    one.rules.min_resolved_spokes = 1;
+    assert_eq!(starved(&one), 0, "one spoke is enough when the board asks for one");
+    let (mut three, _) = board(true, true);
+    three.rules.min_resolved_spokes = 3;
+    let rep = check(&three, &DrcConfig::default());
+    let v: Vec<_> =
+        rep.violations.iter().filter(|v| v.kind == ViolationKind::StarvedThermal).collect();
+    assert_eq!(v.len(), 1);
+    assert_eq!(v[0].required, 3);
+}
+
+#[test]
 fn a_pad_without_any_spoke_is_not_reported() {
     // KiCad skips pads the fill does not reach at all; connectivity owns that case.
     let (board, _) = board(false, false);
@@ -200,19 +214,33 @@ fn cut_right_spoke(board: &mut Board, net: NetId) {
     });
 }
 
+/// A refill that starves a relief leaves it as KiCad's own refill would (cutting the fill
+/// around the pad would not survive a KiCad refill): the oracle reports it, and a manual
+/// spoke along a free relief axis — a track KiCad counts as a spoke — resolves it.
 #[test]
-fn a_refill_that_would_starve_a_relief_isolates_the_pad_instead() {
+fn a_starved_relief_stays_visible_and_a_manual_spoke_resolves_it() {
     let (mut board, a) = board(true, true);
     cut_right_spoke(&mut board, a);
     let (after, notes) = refilled(&board);
-    assert_eq!(starved(&after), 0, "{notes:?}");
-    assert!(notes.iter().any(|n| n.contains("starved") && n.contains("R1.1")), "{notes:?}");
-    // The pad is cut off from the fill: the engine sees it as a refill disconnect.
-    let only_conn = DrcConfig { copper: false, edge: false, holes: false, ..DrcConfig::default() };
-    let rep = check(&after, &only_conn);
-    assert!(rep.connectivity.connections_missing > 0);
-    let full = check(&after, &DrcConfig::default());
-    assert!(full.is_clean(), "{:#?}", full.violations);
+    assert_eq!(starved(&after), 1, "{notes:?}");
+    let pad = after.pad_ids().next().unwrap();
+    let cands = ferroute_drc::thermal::manual_spoke_tracks(&after, 0, LayerId(0), pad, 250_000);
+    assert!(!cands.is_empty());
+    for t in &cands {
+        assert_eq!(t.start, after.pad_position(pad), "spokes start at the pad centre");
+        assert!((t.end - t.start).is_octilinear());
+    }
+    // The right axis runs into net A's track (the oracle rejects it); another axis works.
+    let fixed = cands.iter().find_map(|t| {
+        let mut b = after.clone();
+        b.tracks.push(t.clone());
+        let rep = check(&b, &DrcConfig::default());
+        rep.is_clean().then_some(b)
+    });
+    let fixed = fixed.expect("a legal manual spoke");
+    assert_eq!(starved(&fixed), 0);
+    // The track walling the right spoke is what `relief_blockers` names.
+    assert_eq!(ferroute_drc::thermal::relief_blockers(&after, 0, LayerId(0), pad), vec![a]);
 }
 
 #[test]

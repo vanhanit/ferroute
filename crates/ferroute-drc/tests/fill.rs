@@ -223,22 +223,3 @@ fn generation_is_deterministic() {
     board.zones.push(zone(gnd, rect(20, 20, 280, 180)));
     assert_eq!(fill_zones(&board), fill_zones(&board));
 }
-
-#[test]
-fn isolating_a_pad_clears_its_neighbourhood_and_leaves_no_starved_relief() {
-    let board = thermal_board(0.0);
-    let after = generated(&board);
-    let pad = board.pad_ids().next().unwrap();
-    let at = board.pad_position(pad);
-    assert!(hits(&after, 0, Point::new(at.x, at.y + 500_000)), "a spoke reaches the pad");
-    let polys = ferroute_drc::refill::isolate_pad(&after, 0, ferroute_board::LayerId(0), pad);
-    let mut iso = after.clone();
-    iso.zones[0].fills[0].polys = polys;
-    // Nothing of the fill within the relief neighbourhood any more; far copper stays.
-    assert!(!hits(&iso, 0, Point::new(at.x, at.y + 500_000)));
-    assert!(hits(&iso, 0, Point::new(at.x, at.y + mm(5))));
-    assert!(area(&regs(&iso, 0)) < area(&regs(&after, 0)));
-    let rep = check(&iso, &DrcConfig::default());
-    assert!(rep.violations.iter().all(|v| v.kind != ViolationKind::StarvedThermal));
-    assert!(rep.introduced().next().is_none(), "{:#?}", rep.violations);
-}

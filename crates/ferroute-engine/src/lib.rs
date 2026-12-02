@@ -479,6 +479,166 @@ fn with_open_pours_note(
     r
 }
 
+/// Starved reliefs the run is answerable for: introduced ones, and any on a pour this
+/// run regenerated (a ripped track that was a manual spoke starves a relief without new
+/// copper nearby). `(zone, layer, pad)` in violation order.
+fn starved_reliefs(
+    drc: &DrcReport,
+    edit: &BoardEdit,
+) -> Vec<(u32, ferroute_board::LayerId, ferroute_board::PadId)> {
+    let ours = |z: u32| edit.zone_fills.iter().any(|(zi, _)| *zi == z);
+    drc.violations
+        .iter()
+        .filter(|v| v.kind == ferroute_drc::ViolationKind::StarvedThermal)
+        .filter(|v| v.introduced || matches!(v.b, Some(ferroute_drc::ItemRef::Zone(z)) if ours(z)))
+        .filter_map(|v| match (v.a, v.b, v.layer) {
+            (ferroute_drc::ItemRef::Pad(p), Some(ferroute_drc::ItemRef::Zone(z)), Some(l)) => {
+                Some((z, l, p))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The first manual spoke for the starved relief of `pad` that the oracle accepts: the
+/// relief is no longer starved and nothing else gets worse. Returns the track and the new
+/// report.
+fn manual_spoke(
+    board: &Board,
+    drc: &DrcReport,
+    zi: u32,
+    layer: ferroute_board::LayerId,
+    pad: ferroute_board::PadId,
+) -> Option<(ferroute_board::Track, DrcReport)> {
+    let net = board.pad(pad).net;
+    let width = board.rules.class_of(board, net).track_width;
+    let before = drc.introduced().count();
+    let starved_here = |r: &DrcReport| {
+        r.violations.iter().any(|v| {
+            v.kind == ferroute_drc::ViolationKind::StarvedThermal
+                && v.a == ferroute_drc::ItemRef::Pad(pad)
+                && v.layer == Some(layer)
+        })
+    };
+    ferroute_drc::thermal::manual_spoke_tracks(board, zi as usize, layer, pad, width)
+        .into_iter()
+        .find_map(|t| {
+            let mut trial = board.clone();
+            trial.tracks.push(t.clone());
+            let rep = ferroute_drc::check(&trial, &DrcConfig::default());
+            (!starved_here(&rep) && rep.introduced().count() < before).then_some((t, rep))
+        })
+}
+
+/// `true` while `pad`'s relief on `layer` is reported starved.
+fn relief_starved(
+    drc: &DrcReport,
+    pad: ferroute_board::PadId,
+    layer: ferroute_board::LayerId,
+) -> bool {
+    drc.violations.iter().any(|v| {
+        v.kind == ferroute_drc::ViolationKind::StarvedThermal
+            && v.a == ferroute_drc::ItemRef::Pad(pad)
+            && v.layer == Some(layer)
+    })
+}
+
+/// A starved relief: zone, layer, pad.
+#[derive(Clone, Copy)]
+struct Relief {
+    zi: u32,
+    layer: ferroute_board::LayerId,
+    pad: ferroute_board::PadId,
+}
+
+/// An accepted re-route around a relief.
+struct Rerouted {
+    board: Board,
+    edit: BoardEdit,
+    drc: DrcReport,
+    via_delta: i64,
+    wl_delta_nm: f64,
+}
+
+/// Rips the routed copper of `nets` and routes them again with the relief's spoke corridors
+/// as temporary keep-outs (the pours yield as in the main pass), then refills. Kept only
+/// when the relief is no longer starved, fewer violations remain and no connection is lost.
+#[allow(clippy::too_many_arguments)]
+fn reroute_around_relief(
+    board_after: &Board,
+    edit: &BoardEdit,
+    router: &RouterConfig,
+    obstacle_nets: &[NetId],
+    at: Relief,
+    nets: &[NetId],
+    refill_of: &dyn Fn(&Board) -> ferroute_drc::refill::Refill,
+    before: &DrcReport,
+) -> Result<Option<Rerouted>, RouteError> {
+    let (mut b, mut e) = (board_after.clone(), edit.clone());
+    let gone = |n: NetId, o: ferroute_board::Origin| {
+        o == ferroute_board::Origin::Routed && nets.contains(&n)
+    };
+    let mut via_delta =
+        -i64::try_from(b.vias.iter().filter(|v| gone(v.net, v.origin)).count()).unwrap_or(0);
+    let mut wl_delta_nm = -b
+        .tracks
+        .iter()
+        .filter(|t| gone(t.net, t.origin))
+        .map(|t| t.start.dist(t.end))
+        .sum::<f64>();
+    b.tracks.retain(|t| !gone(t.net, t.origin));
+    b.arcs.retain(|t| !gone(t.net, t.origin));
+    b.vias.retain(|v| !gone(v.net, v.origin));
+    e.new_tracks.retain(|t| !nets.contains(&t.net));
+    e.new_arcs.retain(|t| !nets.contains(&t.net));
+    e.new_vias.retain(|v| !nets.contains(&v.net));
+    let mut w = b.clone();
+    w.tracks.iter_mut().for_each(|t| t.origin = ferroute_board::Origin::Existing);
+    w.arcs.iter_mut().for_each(|t| t.origin = ferroute_board::Origin::Existing);
+    w.vias.iter_mut().for_each(|v| v.origin = ferroute_board::Origin::Existing);
+    for z in &mut w.zones {
+        z.yields = !z.is_unfilled() && !obstacle_nets.contains(&z.net);
+    }
+    for area in ferroute_drc::thermal::spoke_corridors(&b, at.zi as usize, at.pad) {
+        w.keepouts.push(ferroute_board::Keepout {
+            area,
+            layers: ferroute_board::LayerSet::single(at.layer),
+            no_tracks: true,
+            no_vias: true,
+            no_pads: false,
+            no_footprints: false,
+            no_pours: false,
+            owner: None,
+        });
+    }
+    let rc = RouterConfig {
+        seed: router.seed.wrapping_add(0x7e1f),
+        nets: Some(nets.to_vec()),
+        first: nets.to_vec(),
+        ..router.clone()
+    };
+    let out = ferroute_router::route(&w, &rc)?;
+    via_delta += i64::try_from(out.edit.new_vias.len()).unwrap_or(0);
+    wl_delta_nm += out.edit.new_tracks.iter().map(|t| t.start.dist(t.end)).sum::<f64>();
+    e.new_tracks.extend(out.edit.new_tracks.iter().cloned());
+    e.new_arcs.extend(out.edit.new_arcs.iter().cloned());
+    e.new_vias.extend(out.edit.new_vias.iter().cloned());
+    b.apply(&BoardEdit {
+        new_tracks: out.edit.new_tracks,
+        new_arcs: out.edit.new_arcs,
+        new_vias: out.edit.new_vias,
+        ..BoardEdit::default()
+    });
+    let again = refill_of(&b);
+    merge_fills(&mut e.zone_fills, &again.fills);
+    b.apply(&BoardEdit { zone_fills: again.fills, ..BoardEdit::default() });
+    let rep = ferroute_drc::check(&b, &DrcConfig::default());
+    let ok = !relief_starved(&rep, at.pad, at.layer)
+        && rep.introduced().count() < before.introduced().count()
+        && rep.connectivity.connections_missing <= before.connectivity.connections_missing;
+    Ok(ok.then_some(Rerouted { board: b, edit: e, drc: rep, via_delta, wl_delta_nm }))
+}
+
 fn missing_per_net(c: &ferroute_drc::Connectivity) -> std::collections::BTreeMap<NetId, usize> {
     let mut m = std::collections::BTreeMap::new();
     for u in &c.unconnected {
@@ -643,6 +803,14 @@ fn run_once_with(
     let mut pour_splits: Vec<ferroute_drc::refill::PourSplit> = Vec::new();
     let mut disconnected_nets: Vec<NetId> = Vec::new();
     let (mut via_delta, mut wl_delta_nm) = (0i64, 0.0f64);
+    let refill_of = |b: &Board| {
+        let mut r = match cfg.fill {
+            FillMode::Refill => ferroute_drc::refill::refill_zones(b),
+            FillMode::Generate => ferroute_drc::fill::fill_zones(b),
+        };
+        r.fills.retain(|(zi, _)| !obstacle_nets.contains(&b.zones[*zi as usize].net));
+        r
+    };
     if cfg.refill_zones {
         let only_conn = DrcConfig {
             copper: false,
@@ -654,14 +822,6 @@ fn run_once_with(
             ..DrcConfig::default()
         };
         let before = missing_per_net(&ferroute_drc::check(&board_after, &only_conn).connectivity);
-        let refill_of = |b: &Board| {
-            let mut r = match cfg.fill {
-                FillMode::Refill => ferroute_drc::refill::refill_zones(b),
-                FillMode::Generate => ferroute_drc::fill::fill_zones(b),
-            };
-            r.fills.retain(|(zi, _)| !obstacle_nets.contains(&b.zones[*zi as usize].net));
-            r
-        };
         let refill = refill_of(&board_after);
         rule_notes.extend(refill.notes.iter().cloned());
         let unfilled = board_after.clone();
@@ -822,31 +982,76 @@ fn run_once_with(
     }
     debug_assert!(edit.check_invariants(&policy_board).is_ok());
     let mut drc = ferroute_drc::check(&board_after, &DrcConfig::default());
-    // Last resort: an introduced starved thermal relief (e.g. a ripped track that served as
-    // a manual spoke) isolates that pad from its pour; it then shows as an open connection
-    // instead of the whole result being refused.
+    // Starved thermal reliefs (INV-DRC-2). KiCad refills the pours itself, so a relief is
+    // repaired in copper rather than by cutting the fill: (1) a manual spoke (a track from
+    // the pad centre along a relief axis into the fill, which KiCad counts); (2) the routed
+    // copper of ordinary nets that walls the relief is re-routed with the spoke corridors
+    // kept clear; (3) last resort, the pad is isolated from the fill and the note says that
+    // KiCad's refill will still report it.
+    let pour_nets: Vec<NetId> = policy_board.zones.iter().map(|z| z.net).collect();
     for _ in 0..3 {
-        // Introduced ones, and any on a pour this run regenerated (a ripped track that was a
-        // manual spoke starves a relief without new copper nearby).
-        let ours = |z: u32| edit.zone_fills.iter().any(|(zi, _)| *zi == z);
-        let starved: Vec<(u32, ferroute_board::LayerId, ferroute_board::PadId)> = drc
-            .violations
-            .iter()
-            .filter(|v| v.kind == ferroute_drc::ViolationKind::StarvedThermal)
-            .filter(|v| {
-                v.introduced || matches!(v.b, Some(ferroute_drc::ItemRef::Zone(z)) if ours(z))
-            })
-            .filter_map(|v| match (v.a, v.b, v.layer) {
-                (ferroute_drc::ItemRef::Pad(p), Some(ferroute_drc::ItemRef::Zone(z)), Some(l)) => {
-                    Some((z, l, p))
-                }
-                _ => None,
-            })
-            .collect();
+        let starved = starved_reliefs(&drc, &edit);
         if starved.is_empty() {
             break;
         }
+        let mut changed = false;
         for (zi, layer, pad) in starved {
+            if !relief_starved(&drc, pad, layer) {
+                continue; // fixed by an earlier repair of this round
+            }
+            let label = {
+                let p = board_after.pad(pad);
+                format!("{}.{}", board_after.footprints[p.footprint.idx()].reference, p.number)
+            };
+            changed = true;
+            if let Some((t, rep)) = manual_spoke(&board_after, &drc, zi, layer, pad) {
+                board_after.tracks.push(t.clone());
+                wl_delta_nm += t.start.dist(t.end);
+                edit.new_tracks.push(t);
+                drc = rep;
+                rule_notes.push(format!(
+                    "pad {label}: manual spoke added on layer {} (its thermal relief was starved)",
+                    layer.0
+                ));
+                continue;
+            }
+            let blockers =
+                ferroute_drc::thermal::relief_blockers(&board_after, zi as usize, layer, pad);
+            let movable: Vec<NetId> = blockers
+                .iter()
+                .copied()
+                .filter(|n| {
+                    !pour_nets.contains(n)
+                        && ferroute_board::policy::criticality(&policy_board, *n).tier > 1
+                })
+                .collect();
+            if !movable.is_empty() && !router.deadline.expired() {
+                let ctx = Relief { zi, layer, pad };
+                if let Some(r) = reroute_around_relief(
+                    &board_after,
+                    &edit,
+                    &router,
+                    obstacle_nets,
+                    ctx,
+                    &movable,
+                    &refill_of,
+                    &drc,
+                )? {
+                    board_after = r.board;
+                    edit = r.edit;
+                    drc = r.drc;
+                    via_delta += r.via_delta;
+                    wl_delta_nm += r.wl_delta_nm;
+                    let names: Vec<&str> =
+                        movable.iter().map(|n| board_after.nets[n.idx()].name.as_str()).collect();
+                    rule_notes.push(format!(
+                        "pad {label}: {} re-routed clear of its thermal relief on layer {}",
+                        names.join(", "),
+                        layer.0
+                    ));
+                    continue;
+                }
+            }
             let polys = ferroute_drc::refill::isolate_pad(&board_after, zi as usize, layer, pad);
             let mut fills = board_after.zones[zi as usize].fills.clone();
             for f in fills.iter_mut().filter(|f| f.layer == layer) {
@@ -854,15 +1059,18 @@ fn run_once_with(
             }
             merge_fills(&mut edit.zone_fills, &[(zi, fills.clone())]);
             board_after.apply(&BoardEdit { zone_fills: vec![(zi, fills)], ..BoardEdit::default() });
-            let p = board_after.pad(pad);
+            drc = ferroute_drc::check(&board_after, &DrcConfig::default());
+            let names: Vec<&str> =
+                blockers.iter().map(|n| board_after.nets[n.idx()].name.as_str()).collect();
             rule_notes.push(format!(
-                "pad {}.{} isolated from its pour on layer {}: its thermal relief would be starved",
-                board_after.footprints[p.footprint.idx()].reference,
-                p.number,
-                layer.0
+                "pad {label}: thermal relief on layer {} starved by {}; no spoke fits, so the pad is isolated from the written fill. KiCad's refill regenerates the relief and its DRC will report it starved: add a spoke by hand or move that copper",
+                layer.0,
+                if names.is_empty() { "fixed copper".to_owned() } else { names.join(", ") }
             ));
         }
-        drc = ferroute_drc::check(&board_after, &DrcConfig::default());
+        if !changed {
+            break;
+        }
     }
     let introduced = drc.introduced().count();
     for v in drc.introduced() {

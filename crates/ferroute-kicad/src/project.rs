@@ -75,6 +75,13 @@ pub fn read_project_rules(json: &str, board: &mut Board) -> Result<(), KicadErro
         if let Some(x) = mm_field(rules, "min_hole_clearance") {
             r.hole_clearance = x;
         }
+        if let Some(n) = rules
+            .get("min_resolved_spokes")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+        {
+            r.min_resolved_spokes = n;
+        }
         if let Some(x) = mm_field(rules, "min_track_width") {
             r.min_track_width = x;
         }
@@ -231,6 +238,7 @@ pub fn write_project_json(board: &Board) -> String {
             "min_track_width": nm_to_mm(r.min_track_width),
             "min_via_diameter": nm_to_mm(r.min_via_diameter),
             "min_through_hole_diameter": nm_to_mm(r.min_via_drill),
+            "min_resolved_spokes": r.min_resolved_spokes,
         } } },
         "meta": { "filename": "ferroute.kicad_pro", "version": 3 },
         "net_settings": {

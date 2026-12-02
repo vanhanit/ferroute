@@ -305,6 +305,22 @@ fn project_patterns_and_inheritance() {
 }
 
 #[test]
+fn project_min_resolved_spokes_reads_and_roundtrips() {
+    let mut b = read("").board;
+    assert_eq!(b.rules.min_resolved_spokes, 2, "KiCad default");
+    read_project_rules(
+        r#"{"board": {"design_settings": {"rules": {"min_resolved_spokes": 3}}}}"#,
+        &mut b,
+    )
+    .unwrap();
+    assert_eq!(b.rules.min_resolved_spokes, 3);
+    let written = ferroute_kicad::project::write_project_json(&b);
+    let mut again = read("").board;
+    read_project_rules(&written, &mut again).unwrap();
+    assert_eq!(again.rules.min_resolved_spokes, 3);
+}
+
+#[test]
 fn project_microvia_sizes_default_inherit_and_roundtrip() {
     let mut b = read(
         r#"(footprint "L:X" (layer "F.Cu") (at 1 1) (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net 1 "N1")))"#,
