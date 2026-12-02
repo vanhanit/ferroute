@@ -21,6 +21,8 @@ ferroute-gpu.workspace = true
 serde.workspace = true
 rayon.workspace = true
 rustc-hash.workspace = true
+smallvec.workspace = true
+spade.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 

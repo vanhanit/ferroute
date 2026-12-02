@@ -39,6 +39,7 @@ pub mod pour;
 pub mod search;
 pub mod smooth;
 pub mod straighten;
+pub mod topo;
 pub mod topology;
 pub mod transition;
 pub mod tune;
@@ -69,9 +70,43 @@ pub enum Accel {
     Gpu,
 }
 
+/// Which routing core decides topology and geometry.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Core {
+    /// Negotiated congestion on the octilinear lattice ([`negotiate`]).
+    #[default]
+    Lattice,
+    /// Topological (rubber-band) routing: planar sketch on a Delaunay channel graph, then
+    /// gridless octilinear geometry ([`topo`]); the lattice completes what it leaves open.
+    Topo,
+}
+
+impl Core {
+    /// Parses `lattice` / `topo` (case-insensitive).
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "lattice" => Some(Self::Lattice),
+            "topo" | "topological" => Some(Self::Topo),
+            _ => None,
+        }
+    }
+}
+
 /// Router configuration.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RouterConfig {
+    /// Routing core (default [`Core::Lattice`]).
+    #[serde(default)]
+    pub core: Core,
+    /// Settings of the topological core ([`topo`]).
+    #[serde(default)]
+    pub topo: topo::TopoConfig,
+    /// Pad break-out directions already used by fixed copper of the pad's own net (the
+    /// topological core passes its own to the lattice fallback); empty by default.
+    #[serde(skip)]
+    pub taken_dirs: Vec<(PadId, ferroute_geom::Dir8)>,
     /// Lattice pitch (default: default-class track width + clearance).
     pub pitch: Option<Coord>,
     /// Restrict routing to these copper layers (default: all routable layers).
@@ -181,6 +216,9 @@ const fn default_span_factor() -> f32 {
 impl Default for RouterConfig {
     fn default() -> Self {
         Self {
+            core: Core::default(),
+            topo: topo::TopoConfig::default(),
+            taken_dirs: Vec::new(),
             pitch: None,
             layers: None,
             max_iterations: 50,
@@ -292,6 +330,9 @@ pub struct RouteStats {
     /// Per coupled pair: sections, coupled share, vias per half, skew (`P/N: …`).
     #[serde(default)]
     pub pair_reports: Vec<String>,
+    /// What the topological core did (`None` for the lattice core).
+    #[serde(default)]
+    pub topo: Option<topo::TopoStats>,
 }
 
 /// Wall-clock timings (not deterministic; excluded from reproducibility checks).
@@ -492,6 +533,9 @@ pub fn route(board: &Board, cfg: &RouterConfig) -> Result<RouteOutcome, RouteErr
 }
 
 fn route_passes(board: &Board, cfg: &RouterConfig) -> Result<RouteOutcome, RouteError> {
+    if cfg.core == Core::Topo {
+        return topo::route(board, cfg);
+    }
     // Lattice, links and legality do not depend on the net order: built once for all rounds.
     let t0 = Instant::now();
     let prep = prepare(board, cfg)?;
@@ -574,11 +618,79 @@ pub fn route_once(board: &Board, cfg: &RouterConfig) -> Result<RouteOutcome, Rou
     route_prepared(&prepare(board, cfg)?, cfg)
 }
 
-/// Builds the order-independent part of a routing pass (see [`Prepared`]).
-///
-/// # Errors
-/// [`RouteError`] for invalid boards or impossible lattices.
-pub fn prepare(board: &Board, cfg: &RouterConfig) -> Result<Prepared, RouteError> {
+/// Guarded gridless clean-up of emitted copper: redundant loops, octilinear shortcuts,
+/// via relocation, de-jogging and chamfering. Every pass returns its input unchanged unless
+/// the oracle finds the result at least as good.
+pub(crate) fn polish(original: &Board, edit: &BoardEdit, cfg: &RouterConfig) -> BoardEdit {
+    let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
+    // Redundant same-net copper loops go first, so the passes below see a tree.
+    let lap = Instant::now();
+    let edit = topology::repair(original, edit);
+    let topology_ms = ms(lap);
+    let lap = Instant::now();
+    let edit = straighten::straighten(original, &edit);
+    let straighten1_ms = ms(lap);
+    let lap = Instant::now();
+    // Vias move onto the lines of their traces, then the traces are straightened again.
+    let edit = vias::relocate_vias_for(original, &edit, &|n| {
+        cfg.via_in_pad && cfg.via_in_pad_nets.as_ref().is_none_or(|v| v.contains(&n))
+    });
+    let vias_ms = ms(lap);
+    let lap = Instant::now();
+    let edit = straighten::straighten(original, &edit);
+    let straighten2_ms = ms(lap);
+    let lap = Instant::now();
+    // Short zig-zags and S-jogs next to pads.
+    let edit = straighten::dejog(original, &edit);
+    let dejog_ms = ms(lap);
+    let lap = Instant::now();
+    // No trace bends 90°: every right angle becomes two 45° bends where exactly legal.
+    let edit = chamfer::chamfer(original, &edit);
+    tracing::debug!(
+        topology_ms,
+        straighten1_ms,
+        vias_ms,
+        straighten2_ms,
+        dejog_ms,
+        chamfer_ms = ms(lap),
+        "post-pass timings"
+    );
+    edit
+}
+
+/// Routing-quality counts of `original` with `edit` applied.
+pub(crate) struct Measured {
+    pub(crate) right_angle_bends: usize,
+    pub(crate) near_pad_bends: usize,
+    pub(crate) slivers: usize,
+    pub(crate) via_jogs: usize,
+    pub(crate) via_in_pad: usize,
+    pub(crate) topo: topology::Audit,
+}
+
+pub(crate) fn measure(original: &Board, edit: &BoardEdit) -> Measured {
+    let mut after = original.clone();
+    after.apply(edit);
+    Measured {
+        right_angle_bends: ferroute_drc::quality::right_angles(&after).len(),
+        near_pad_bends: ferroute_drc::quality::near_pad_bends(&after).len(),
+        slivers: ferroute_drc::quality::slivers(&after).len(),
+        via_jogs: ferroute_drc::quality::via_jogs(&after).len(),
+        via_in_pad: edit.new_vias.iter().filter(|v| after.via_in_pad(v).is_some()).count(),
+        topo: topology::audit(&after),
+    }
+}
+
+/// Board-level settings shared by both routing cores.
+pub(crate) struct Setup {
+    pub(crate) grid: Grid,
+    pub(crate) pitch: Coord,
+    pub(crate) vm: vspan::ViaModel,
+    pub(crate) plan: Plan,
+}
+
+/// Validates the board and fixes the routable layers, lattice, via model and plan.
+pub(crate) fn setup(board: &Board, cfg: &RouterConfig) -> Result<Setup, RouteError> {
     board.validate().map_err(|e| RouteError::InvalidBoard(e.to_string()))?;
     let layers: Vec<_> = (0..board.layer_count())
         .map(ferroute_board::LayerId)
@@ -605,9 +717,35 @@ pub fn prepare(board: &Board, cfg: &RouterConfig) -> Result<Prepared, RouteError
     if grid.len() > (1 << 26) {
         return Err(RouteError::GridTooLarge(grid.len()));
     }
-    let t0 = Instant::now();
+    Ok(Setup { grid, pitch, vm, plan })
+}
+
+/// Fixed copper placed before the main search: coupled differential pairs, direct pad
+/// links and area-array escapes.
+pub(crate) struct Prestage {
+    pub(crate) stage: diffpair::PairStage,
+    pub(crate) pair_tracks: Vec<ferroute_board::Track>,
+    /// The input board with the pair stage's copper.
+    pub(crate) pre: Board,
+    /// `pre` plus links and escapes (all `Existing`).
+    pub(crate) work: Board,
+    pub(crate) links: Vec<direct::Link>,
+    pub(crate) taken: Vec<(PadId, ferroute_geom::Dir8)>,
+    pub(crate) escapes: Vec<escape::Escape>,
+}
+
+/// Runs the pair stage (with the given centre-line search), the direct links and the
+/// escape planner.
+pub(crate) fn prestage(
+    board: &Board,
+    cfg: &RouterConfig,
+    grid: &Grid,
+    pitch: Coord,
+    vm: &vspan::ViaModel,
+    search: diffpair::CentreSearch,
+) -> Prestage {
     // Differential pairs first, as coupled units; their copper is fixed for everything else.
-    let stage = diffpair::route_pairs(board, &grid.layers, pitch, cfg.nets.as_deref());
+    let stage = diffpair::route_pairs_with(board, &grid.layers, pitch, cfg.nets.as_deref(), search);
     let pair_tracks = stage.tracks();
     let pair_nets = stage.nets(board);
     let mut pre = board.clone();
@@ -657,13 +795,14 @@ pub fn prepare(board: &Board, cfg: &RouterConfig) -> Result<Prepared, RouteError
             .flat_map(|l| l.vias.iter())
             .map(|v| ferroute_board::Via { origin: ferroute_board::Origin::Existing, ..v.clone() }),
     );
-    let taken: Vec<(PadId, ferroute_geom::Dir8)> = links.iter().flat_map(|l| l.ends).collect();
+    let mut taken: Vec<(PadId, ferroute_geom::Dir8)> = links.iter().flat_map(|l| l.ends).collect();
+    taken.extend(cfg.taken_dirs.iter().copied());
     // Area arrays (BGA/LGA): planned escapes become fixed copper of their nets.
     let mut escapes: Vec<escape::Escape> = Vec::new();
     if cfg.escape {
         let arrays = escape::detect_arrays(&work);
         if !arrays.is_empty() {
-            escapes = plan_escapes(&work, &grid, &vm, &arrays, cfg, &pair_nets);
+            escapes = plan_escapes(&work, grid, vm, &arrays, cfg, &pair_nets);
             for e in &escapes {
                 work.tracks.extend(e.tracks.iter().map(|t| ferroute_board::Track {
                     origin: ferroute_board::Origin::Existing,
@@ -676,6 +815,18 @@ pub fn prepare(board: &Board, cfg: &RouterConfig) -> Result<Prepared, RouteError
             }
         }
     }
+    Prestage { stage, pair_tracks, pre, work, links, taken, escapes }
+}
+
+/// Builds the order-independent part of a routing pass (see [`Prepared`]).
+///
+/// # Errors
+/// [`RouteError`] for invalid boards or impossible lattices.
+pub fn prepare(board: &Board, cfg: &RouterConfig) -> Result<Prepared, RouteError> {
+    let Setup { grid, pitch, vm, plan } = setup(board, cfg)?;
+    let t0 = Instant::now();
+    let Prestage { stage, pair_tracks, pre, work, links, taken, escapes, .. } =
+        prestage(board, cfg, &grid, pitch, &vm, diffpair::CentreSearch::Lattice);
     let board = &work;
     let obs = Obstacles::from_board(board);
     let (accel, accel_name) = build_accel(&grid, &obs, &plan, cfg.accel);
@@ -1132,57 +1283,15 @@ pub fn route_prepared(prep: &Prepared, cfg: &RouterConfig) -> Result<RouteOutcom
     }
     // Gridless clean-up of the emitted copper (guarded by the oracle inside).
     // Redundant same-net copper loops go first, so the passes below see a tree.
-    let lap = Instant::now();
-    let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
-    let gate_loop_ms = ms(t2);
-    let edit = topology::repair(original, &assemble(&per_net, &links, &escapes));
-    let topology_ms = ms(lap);
-    let lap = Instant::now();
-    let edit = straighten::straighten(original, &edit);
-    let straighten1_ms = ms(lap);
-    let lap = Instant::now();
-    // Vias move onto the lines of their traces, then the traces are straightened again.
-    let edit = vias::relocate_vias_for(original, &edit, &|n| {
-        cfg.via_in_pad && cfg.via_in_pad_nets.as_ref().is_none_or(|v| v.contains(&n))
-    });
-    let vias_ms = ms(lap);
-    let lap = Instant::now();
-    let edit = straighten::straighten(original, &edit);
-    let straighten2_ms = ms(lap);
-    let lap = Instant::now();
-    // Short zig-zags and S-jogs the lattice leaves next to pads.
-    let edit = straighten::dejog(original, &edit);
-    let dejog_ms = ms(lap);
-    let lap = Instant::now();
-    // No trace bends 90°: every right angle becomes two 45° bends where exactly legal.
-    let mut edit = chamfer::chamfer(original, &edit);
-    tracing::debug!(
-        gate_loop_ms,
-        topology_ms,
-        straighten1_ms,
-        vias_ms,
-        straighten2_ms,
-        dejog_ms,
-        chamfer_ms = ms(lap),
-        "post-pass timings"
-    );
+    tracing::debug!(gate_loop_ms = t2.elapsed().as_secs_f64() * 1e3, "gate loop");
+    let mut edit = polish(original, &assemble(&per_net, &links, &escapes), cfg);
     let gate_ms = t2.elapsed().as_secs_f64() * 1e3;
     failed.extend(per_net.iter().filter(|e| !e.3).map(|e| e.0));
     failed.extend(link_rips.iter().copied());
     failed.sort_unstable();
     failed.dedup();
-    let (right_angle_bends, near_pad_bends, slivers, via_jogs, via_in_pad, topo) = {
-        let mut after = original.clone();
-        after.apply(&edit);
-        (
-            ferroute_drc::quality::right_angles(&after).len(),
-            ferroute_drc::quality::near_pad_bends(&after).len(),
-            ferroute_drc::quality::slivers(&after).len(),
-            ferroute_drc::quality::via_jogs(&after).len(),
-            edit.new_vias.iter().filter(|v| after.via_in_pad(v).is_some()).count(),
-            topology::audit(&after),
-        )
-    };
+    let Measured { right_angle_bends, near_pad_bends, slivers, via_jogs, via_in_pad, topo } =
+        measure(original, &edit);
     // Coupled pairs are emitted exactly as built: the gridless passes above only saw them
     // as fixed obstacles (they are Existing copper of `original`).
     edit.new_tracks.splice(0..0, pair_tracks.iter().cloned());
@@ -1235,6 +1344,7 @@ pub fn route_prepared(prep: &Prepared, cfg: &RouterConfig) -> Result<RouteOutcom
         lns_accepted: 0,
         detour_excess_mm: 0.0,
         coupled_pairs: stage.coupled.iter().map(|c| board_pairs[c.pair].name(original)).collect(),
+        topo: None,
         pair_reports: stage
             .coupled
             .iter()

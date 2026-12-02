@@ -169,7 +169,7 @@ impl Dynamic {
     }
 
     /// Ids of live segments near `a`–`b` (sorted, deduplicated).
-    fn near(&self, a: Point, b: Point, margin: Coord) -> Vec<u32> {
+    pub(crate) fn near(&self, a: Point, b: Point, margin: Coord) -> Vec<u32> {
         let mut v = Vec::new();
         for r in pieces(a, b, margin) {
             self.query(r, &mut v);

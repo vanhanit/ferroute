@@ -260,7 +260,7 @@ impl Obstacles {
         }
     }
 
-    fn near(&self, q: Rect) -> Vec<u32> {
+    pub(crate) fn near(&self, q: Rect) -> Vec<u32> {
         if self.items.is_empty() {
             return Vec::new();
         }

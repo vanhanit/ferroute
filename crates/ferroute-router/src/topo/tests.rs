@@ -1,0 +1,325 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+use super::*;
+use crate::{Accel, RouteOutcome, RouterConfig, splitmix64};
+use ferroute_board::builder::{BoardBuilder, mm, pt10};
+use ferroute_board::{LayerId, LayerSet, PadId};
+use ferroute_drc::{DrcConfig, check};
+
+fn topo_cfg() -> RouterConfig {
+    RouterConfig {
+        core: Core::Topo,
+        accel: Accel::Cpu,
+        max_iterations: 30,
+        ..RouterConfig::default()
+    }
+}
+
+/// Clean (no introduced violation, no acid trap), octilinear, every track end at a pad
+/// centre or on other copper of its net.
+fn assert_sound(board: &Board, out: &RouteOutcome) -> usize {
+    out.edit.check_invariants(board).expect("INV-EDIT-1");
+    let mut after = board.clone();
+    after.apply(&out.edit);
+    let rep = check(&after, &DrcConfig::default());
+    let introduced: Vec<_> = rep.introduced().collect();
+    assert!(introduced.is_empty(), "introduced violations: {introduced:#?}");
+    let traps = ferroute_drc::quality::acute_angles(&after);
+    if !traps.is_empty() {
+        let at = traps[0].at;
+        let near: Vec<_> = out
+            .edit
+            .new_tracks
+            .iter()
+            .filter(|t| {
+                t.net == traps[0].net
+                    && t.layer == traps[0].layer
+                    && Hull::capsule(t.start, t.end, 0).clearance_violated(&Hull::disk(at, 0), 2)
+            })
+            .map(|t| (t.start, t.end, t.layer, t.net))
+            .collect();
+        let vias: Vec<_> =
+            out.edit.new_vias.iter().filter(|v| v.net == traps[0].net).map(|v| v.pos).collect();
+        panic!("acid traps {traps:?}\nnet copper {near:?}\nvias {vias:?}\n{:?}", out.stats.topo);
+    }
+    assert_eq!(out.stats.drc_gate_rips, 0);
+    for t in &out.edit.new_tracks {
+        assert!((t.end - t.start).is_octilinear(), "non-octilinear {t:?}");
+    }
+    rep.connectivity.connections_missing
+}
+
+/// Random board: `n` two-pin parts on a coarse placement grid with random nets.
+pub(crate) fn random_board(seed: u64, n: usize, layers: u8) -> Board {
+    let mut s = seed;
+    let mut next = |m: u64| {
+        s = splitmix64(s);
+        s % m
+    };
+    let mut b = BoardBuilder::new(mm(40), mm(30), layers);
+    let nets: Vec<_> = (0..(n / 2).max(2)).map(|i| b.net(&format!("N{i}"))).collect();
+    let mut used = std::collections::BTreeSet::new();
+    let mut k = 0;
+    while k < n {
+        let (cx, cy) = (next(7), next(5));
+        if !used.insert((cx, cy)) {
+            continue;
+        }
+        let pos = pt10(
+            50 + i64::try_from(cx).unwrap_or(0) * 50,
+            50 + i64::try_from(cy).unwrap_or(0) * 50,
+        );
+        let rot = if next(2) == 0 { 0.0 } else { 90.0 };
+        let nl = nets.len() as u64;
+        let (na, nb) = (
+            nets[usize::try_from(next(nl)).unwrap_or(0)],
+            nets[usize::try_from(next(nl)).unwrap_or(0)],
+        );
+        b.smd2(&format!("R{k}"), pos, rot, na, nb);
+        k += 1;
+    }
+    b.build()
+}
+
+#[test]
+fn two_parts_one_net_route_topologically() {
+    let mut b = BoardBuilder::new(mm(30), mm(20), 2);
+    let (a, x, y) = (b.net("A"), b.net("X"), b.net("Y"));
+    b.smd2("R1", pt10(60, 100), 0.0, x, a);
+    b.smd2("R2", pt10(220, 130), 0.0, a, y);
+    let board = b.build();
+    let out = route(&board, &topo_cfg()).expect("route");
+    let missing = assert_sound(&board, &out);
+    assert_eq!(missing, 0, "{:?}", out.stats);
+    let t = out.stats.topo.as_ref().expect("topo stats");
+    assert_eq!(t.realised, 1, "{t:?}");
+    assert_eq!(t.fallback_nets, 0, "{t:?}");
+    assert!(!t.lattice_kept);
+}
+
+#[test]
+fn breakout_leaves_the_pad_octagon_on_its_axis() {
+    let h = Hull::polygon(
+        &[
+            Point::new(-450, -475),
+            Point::new(450, -475),
+            Point::new(450, 475),
+            Point::new(-450, 475),
+        ],
+        0,
+    );
+    assert_eq!(breakout(&h, Point::ORIGIN, (1, 0)), Point::new(450, 0));
+    assert_eq!(breakout(&h, Point::ORIGIN, (0, -1)), Point::new(0, -475));
+    let disk = Hull::disk(Point::ORIGIN, 1000);
+    let b = breakout(&disk, Point::ORIGIN, (1, 1));
+    assert_eq!(b.x, b.y);
+    assert!(!Oct::of_hull(&disk, 0).contains_open(b));
+}
+
+#[test]
+fn random_boards_route_soundly() {
+    for seed in 0..6 {
+        for layers in [2u8, 4] {
+            let board = random_board(seed, 14, layers);
+            let out = route(&board, &topo_cfg()).expect("route");
+            assert_sound(&board, &out);
+        }
+    }
+}
+
+#[test]
+fn topo_is_deterministic_and_independent_of_thread_count() {
+    for (seed, layers) in [(21u64, 2u8), (22, 4)] {
+        let board = random_board(seed, 16, layers);
+        let run = |threads: usize| {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().expect("pool");
+            pool.install(|| route(&board, &topo_cfg()).expect("route"))
+        };
+        let (a, b, c) = (run(1), run(4), run(4));
+        assert_eq!(a.edit, b.edit, "seed {seed}: 1 vs 4 threads");
+        assert_eq!(b.edit, c.edit, "seed {seed}: repeated run");
+        assert_eq!(a.stats.topo, b.stats.topo);
+    }
+}
+
+#[test]
+fn core_defaults_to_lattice() {
+    assert_eq!(RouterConfig::default().core, Core::Lattice);
+    assert_eq!(Core::parse("TOPO"), Some(Core::Topo));
+    assert_eq!(Core::parse("grid"), None);
+    let board = random_board(3, 8, 2);
+    let out = crate::route(&board, &RouterConfig { accel: Accel::Cpu, ..RouterConfig::default() })
+        .expect("route");
+    assert!(out.stats.topo.is_none());
+}
+
+/// The sketch stays planar (INV-TOPO-2) under random commits and rip-ups, and unused via
+/// sites never limit a channel.
+#[test]
+fn sketch_stays_planar_under_commits_and_rip_ups() {
+    for seed in 0..4u64 {
+        let board = random_board(seed, 14, 2);
+        let space = Space::new(&board);
+        let layers = [LayerId(0), LayerId(1)];
+        let pads: Vec<PadId> = board.pad_ids().collect();
+        // One break-out terminal per pad (its first entry axis), owned by the pad's piece.
+        let specs: Vec<TermSpec> = pads
+            .iter()
+            .map(|&p| {
+                let core = space
+                    .st
+                    .items
+                    .iter()
+                    .position(|it| it.item == ferroute_drc::ItemRef::Pad(p))
+                    .map_or(NONE, |k| u32::try_from(k).unwrap_or(NONE));
+                let d = crate::access::entry_dirs(&board, p)[0];
+                let at = breakout(&board.pad_hull(p), board.pad_position(p), d);
+                TermSpec { at, layers: LayerSet(0b01), core }
+            })
+            .collect();
+        let g = Graph::build(&space, &layers, &specs, 2_000_000, (600_000, 300_000));
+        for (z, lg) in g.layers.iter().enumerate() {
+            for (e, ed) in lg.edges.iter().enumerate() {
+                if ed.v.iter().any(|&v| matches!(lg.verts[v as usize].kind, tri::VKind::Site(_))) {
+                    let sk = Sketch::new(&g);
+                    assert!(sk.gap_of(&g, z, u32::try_from(e).unwrap_or(0)).is_infinite());
+                }
+            }
+        }
+        let vm = crate::vspan::ViaModel::through_only();
+        let p = Params { unit: 900_000.0, via: 3_600_000.0, pres: 0.6, max_pops: 200_000 };
+        let mut sk = Sketch::new(&g);
+        let mut routes: Vec<Route> = Vec::new();
+        let mut s = seed;
+        let mut next = |m: u64| {
+            s = splitmix64(s);
+            s % m
+        };
+        for k in 0..30u32 {
+            let (a, b) = (
+                usize::try_from(next(pads.len() as u64)).unwrap_or(0),
+                usize::try_from(next(pads.len() as u64)).unwrap_or(0),
+            );
+            if a == b {
+                continue;
+            }
+            let net = board.pad(pads[a]).net;
+            let v = |t: usize, z: usize| g.layers[z].term_vert[t];
+            let req = Request {
+                net,
+                conn: k,
+                room: 450_000.0,
+                clearance: 200_000.0,
+                via_room: 800_000.0,
+                sources: vec![Source { z: 0, v: v(a, 0), heading: None }],
+                targets: vec![Target { z: 0, v: v(b, 0), heading: None }],
+                attach: Vec::new(),
+                plane_sites: Vec::new(),
+                layers: vec![true, true],
+                window: Rect::new(Point::new(-mm(5), -mm(5)), Point::new(mm(45), mm(35))),
+            };
+            if let Some((steps, _)) = sk.search(&g, &vm, &req, &p) {
+                routes.push(sk.commit(&g, &req, &steps));
+            }
+            if next(3) == 0 && !routes.is_empty() {
+                let r = routes.remove(usize::try_from(next(routes.len() as u64)).unwrap_or(0));
+                sk.rip(&r);
+            }
+            assert_eq!(sk.crossings(&g), 0, "seed {seed} step {k}");
+        }
+        assert!(!routes.is_empty());
+    }
+}
+
+#[test]
+fn diff_pair_is_coupled_by_the_topological_core() {
+    let mut b = BoardBuilder::new(mm(40), mm(20), 2);
+    let (p, n) = (b.net("X_P"), b.net("X_N"));
+    b.header("J1", Point::new(mm(5), mm(8)), 0.0, &[p, n]);
+    b.header("J2", Point::new(mm(30), mm(8)), 0.0, &[p, n]);
+    let mut board = b.build();
+    ferroute_board::autopair::resolve_auto_pairs(&mut board);
+    let out = route(&board, &topo_cfg()).expect("route");
+    assert_eq!(out.stats.coupled_pairs, ["X_P/X_N"], "{:?}", out.stats.uncoupled_pairs);
+    assert_eq!(assert_sound(&board, &out), 0);
+}
+
+#[test]
+fn via_kinds_and_via_in_pad_stay_sound() {
+    for seed in 0..3u64 {
+        let board = random_board(seed, 16, 4);
+        for cfg in [
+            RouterConfig {
+                via_policy: ferroute_board::ViaPolicy {
+                    blind: true,
+                    micro: true,
+                    ..Default::default()
+                },
+                ..topo_cfg()
+            },
+            RouterConfig { via_in_pad: true, ..topo_cfg() },
+        ] {
+            let out = crate::route(&board, &cfg).expect("route");
+            assert_sound(&board, &out);
+        }
+    }
+}
+
+/// GND pads on the top layer drop into a bottom-layer GND plane through dog-bone vias.
+#[test]
+fn plane_pads_drop_into_their_pour() {
+    use ferroute_board::{PadConnection, Zone, ZoneFill};
+    use ferroute_geom::Polygon;
+    let mut b = BoardBuilder::new(mm(30), mm(20), 2);
+    let (gnd, s1, s2) = (b.net("GND"), b.net("S1"), b.net("S2"));
+    b.smd2("R1", pt10(80, 100), 0.0, gnd, s1);
+    b.smd2("R2", pt10(220, 100), 0.0, s2, gnd);
+    b.smd2("R3", pt10(150, 60), 90.0, s1, s2);
+    let mut board = b.build();
+    let r = Polygon::new(vec![pt10(10, 10), pt10(290, 10), pt10(290, 190), pt10(10, 190)]);
+    board.zones.push(Zone {
+        net: gnd,
+        layers: LayerSet::single(LayerId(1)),
+        outline: r.clone(),
+        cutouts: Vec::new(),
+        fills: vec![ZoneFill { layer: LayerId(1), polys: vec![r] }],
+        clearance: 300_000,
+        min_thickness: 250_000,
+        priority: 0,
+        pad_connection: PadConnection::ThermalRelief,
+        thermal_gap: Zone::DEFAULT_THERMAL_GAP,
+        thermal_bridge_width: Zone::DEFAULT_THERMAL_BRIDGE_WIDTH,
+        islands: Default::default(),
+        yields: false,
+        fixed: false,
+    });
+    let out = route(&board, &topo_cfg()).expect("route");
+    assert_sound(&board, &out);
+    let gnd_vias = out.edit.new_vias.iter().filter(|v| v.net == gnd).count();
+    assert!(gnd_vias >= 2, "each GND pad gets a dog-bone: {:?}", out.stats.topo);
+}
+
+fn prop_cases() -> u32 {
+    std::env::var("FERROUTE_PROP_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(24)
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig {
+        cases: prop_cases(),
+        rng_seed: proptest::test_runner::RngSeed::Fixed(25),
+        ..proptest::prelude::ProptestConfig::default()
+    })]
+
+    /// The topological core never introduces a DRC violation or an acid trap, keeps every
+    /// segment octilinear, and is never less complete than the lattice alone.
+    #[test]
+    fn topo_never_introduces_violations(seed in 0u64..1_000_000, n in 2usize..24, four in proptest::bool::ANY) {
+        let board = random_board(seed, n, if four { 4 } else { 2 });
+        let out = route(&board, &topo_cfg()).expect("route");
+        let missing = assert_sound(&board, &out);
+        let lattice = crate::route(&board, &RouterConfig { core: Core::Lattice, ..topo_cfg() }).expect("route");
+        let mut after = board;
+        after.apply(&lattice.edit);
+        let lmiss = check(&after, &DrcConfig::default()).connectivity.connections_missing;
+        proptest::prop_assert!(missing <= lmiss, "topo misses {missing}, lattice {lmiss}");
+    }
+}

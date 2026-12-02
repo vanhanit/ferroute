@@ -264,6 +264,74 @@ fn centre_line(probe: &Probe<'_>, e: &Ends) -> Option<(u32, Vec<Point>)> {
     None
 }
 
+/// Gridless centre-line ([`crate::topo::vis`]): the cheapest octilinear path over the
+/// corners of the foreign obstacles grown by the fat pair track, turns of 45° only, the
+/// first run straight out of the start fan and the last run at least `lmin` into the goal.
+/// The cost is in the lattice search's units, so candidates of both searches compare.
+fn centre_line_gridless(probe: &Probe<'_>, e: &Ends) -> Option<(u32, Vec<Point>)> {
+    use crate::topo::vis::{self, Costs, Goal, Query, Seg, Start, Vertex};
+    use ferroute_geom::oct::Oct;
+    let grow = probe.cg.track_radius + probe.cg.clearance;
+    let mut verts: Vec<Vertex> = Vec::new();
+    for k in probe.obs.near(e.window) {
+        let o = &probe.obs.items[k as usize];
+        if !o.layers.contains(probe.layer) || probe.nets.contains(&o.net) {
+            continue;
+        }
+        for c in Oct::of_hull(&o.hull, grow).corners() {
+            if e.window.contains(c.at) {
+                verts.push(Vertex { at: c.at, arrive: vis::line(c.axis) | vis::line(c.diag) });
+            }
+        }
+    }
+    for v in probe.avoid {
+        for c in Oct::of_hull(v, grow).corners() {
+            verts.push(Vertex { at: c.at, arrive: vis::line(c.axis) | vis::line(c.diag) });
+        }
+    }
+    verts.sort_unstable_by_key(|v| (v.at.x, v.at.y));
+    verts.dedup_by_key(|v| v.at);
+    let starts = [Start {
+        at: e.start.0,
+        heading: Some(e.start.1),
+        forced: true,
+        tag: 0,
+        avoid: 0,
+        zone: 0,
+    }];
+    let goals =
+        [Goal { at: e.goal.0, arrive: Some(e.goal.1), lmin: e.lmin, tag: 0, avoid: 0, zone: 0 }];
+    let ok =
+        |a: Point, b: Point, _: Seg| e.window.contains(a) && e.window.contains(b) && probe.ok(a, b);
+    let unit = u64::try_from(e.pitch.max(1)).unwrap_or(1);
+    let bend = u64::from(BEND_COST) * unit / 100;
+    let q = Query {
+        verts: &verts,
+        starts: &starts,
+        goals: &goals,
+        attach: &[],
+        ok: &ok,
+        costs: Costs { bend45: bend, bend90: bend, start_bend: 0, max_turn: 1, short: 0 },
+        max_pops: 200_000,
+        width: 2 * probe.cg.track_radius,
+    };
+    let found = vis::search(&q)?;
+    let pts = simplify(&found.pts);
+    let mut cost = 0u32;
+    let mut prev: Option<Dir8> = Some(e.start.1);
+    for w in pts.windows(2) {
+        let d = w[1] - w[0];
+        let dir = Dir8::from_vector(d)?;
+        let len = d.x.abs().max(d.y.abs());
+        cost = cost.saturating_add(run_cost(len, dir.is_diagonal(), e.pitch));
+        if prev.is_some_and(|p| p != dir) {
+            cost = cost.saturating_add(BEND_COST);
+        }
+        prev = Some(dir);
+    }
+    Some((cost, pts))
+}
+
 const AXES: [(i64, i64); 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)];
 
 /// One end of a coupled section: two side-by-side copper anchors (a matching pad pair or a
@@ -343,6 +411,8 @@ struct Geom {
     /// Uncoupled length (nm) planned for the pair's extra-pad stubs: a section pick keeps the
     /// pair within its uncoupled-length limit including it.
     reserve: Coord,
+    /// Search the centre-line gridless (topological core) instead of on the private lattice.
+    gridless: bool,
 }
 
 /// A fully built candidate, not yet verified.
@@ -394,7 +464,12 @@ fn candidates(
                         lmin: hs.max(g.pitch / 2),
                         window: region.inflate(steps * g.pitch),
                     };
-                    centre_line(&probe, &ends_s)
+                    if g.gridless {
+                        centre_line_gridless(&probe, &ends_s)
+                            .or_else(|| centre_line(&probe, &ends_s))
+                    } else {
+                        centre_line(&probe, &ends_s)
+                    }
                 });
                 let Some((cost, centre)) = found else { continue };
                 if let Some(c) = build(&fa, &fb, &centre, hs, cost, layer) {
@@ -795,6 +870,17 @@ impl PairReport {
     }
 }
 
+/// How the centre-line of a coupled section is searched.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum CentreSearch {
+    /// A* on a private octilinear lattice anchored at the section start.
+    #[default]
+    Lattice,
+    /// The topological core's gridless octilinear visibility search (falls back to the
+    /// lattice search when it finds nothing).
+    Gridless,
+}
+
 /// Routes the pairs of `board` that can be coupled. `layers` are the routable layers,
 /// `pitch` the router's lattice pitch, `only` restricts to pairs whose two nets are listed.
 /// Earlier pairs are fixed copper for later ones.
@@ -804,6 +890,18 @@ pub fn route_pairs(
     layers: &[LayerId],
     pitch: Coord,
     only: Option<&[NetId]>,
+) -> PairStage {
+    route_pairs_with(board, layers, pitch, only, CentreSearch::Lattice)
+}
+
+/// [`route_pairs`] with a choice of centre-line search.
+#[must_use]
+pub fn route_pairs_with(
+    board: &Board,
+    layers: &[LayerId],
+    pitch: Coord,
+    only: Option<&[NetId]>,
+    search: CentreSearch,
 ) -> PairStage {
     let mut stage = PairStage::default();
     let mut work = board.clone();
@@ -816,7 +914,7 @@ pub fn route_pairs(
         if islands[pair.p.idx()].len() < 2 && islands[pair.n.idx()].len() < 2 {
             continue; // already connected (e.g. by the designer's copper)
         }
-        match route_pair(&work, &islands, pair, layers, pitch) {
+        match route_pair(&work, &islands, pair, layers, pitch, search == CentreSearch::Gridless) {
             Ok((copper, report)) => {
                 work = copper.on(&work);
                 stage.coupled.push(CoupledPair {
@@ -848,6 +946,7 @@ fn route_pair(
     pair: &DiffPair,
     layers: &[LayerId],
     pitch: Coord,
+    gridless: bool,
 ) -> Result<(Copper, PairReport), String> {
     let single = |net: NetId| -> Vec<PadId> {
         islands
@@ -917,6 +1016,7 @@ fn route_pair(
         clearance,
         bbox: work.outline.bbox().ok_or("no outline")?,
         reserve: 0,
+        gridless,
     };
     let ends: Vec<End> = nodes.iter().map(|&n| End::of_pads(work, n)).collect();
     let mut why = "no legal coupled route".to_owned();
