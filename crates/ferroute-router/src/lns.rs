@@ -409,7 +409,10 @@ pub(crate) fn replan_with(
                     return Ok(None);
                 }
                 let Some(g) = gate(board, &edit) else { return Ok(None) };
-                if g.missing > cur_gate.missing || g.acute > cur_gate.acute {
+                if g.missing > cur_gate.missing
+                    || g.acute > cur_gate.acute
+                    || g.critical_missing > cur_gate.critical_missing
+                {
                     return Ok(None);
                 }
                 g

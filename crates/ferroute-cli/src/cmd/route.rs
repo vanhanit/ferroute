@@ -319,9 +319,31 @@ pub fn parse_rules(text: &str) -> Result<RuleSet> {
 
 /// Exit status of `route` when connections remain unrouted (and `--allow-incomplete` is off).
 pub const EXIT_INCOMPLETE: u8 = 3;
+/// Exit status when a critical net (tier 0/1: pairs, clocks, high-speed, via-limited) is
+/// left open — even with `--allow-incomplete`, which only tolerates lower tiers.
+pub const EXIT_CRITICAL_OPEN: u8 = 4;
+
+/// Open connections per criticality tier (`policy::criticality`): `(tier, connections
+/// missing, nets)` for every tier that has any.
+fn open_by_tier(
+    board: &ferroute_board::Board,
+    drc: &ferroute_drc::DrcReport,
+) -> Vec<(u8, usize, Vec<String>)> {
+    let mut by: std::collections::BTreeMap<u8, (usize, std::collections::BTreeSet<String>)> =
+        std::collections::BTreeMap::new();
+    for u in &drc.connectivity.unconnected {
+        let tier = ferroute_board::policy::criticality(board, u.net).tier;
+        let e = by.entry(tier).or_default();
+        e.0 += 1;
+        e.1.insert(board.nets[u.net.idx()].name.clone());
+    }
+    by.into_iter().map(|(t, (n, nets))| (t, n, nets.into_iter().collect())).collect()
+}
 
 /// Executes `ferroute route`. Exit status: 0 success, 2 unmet rules with `--strict-rules`
-/// (or an error), [`EXIT_INCOMPLETE`] (3) when connections remain unrouted.
+/// (or an error), [`EXIT_INCOMPLETE`] (3) when connections remain unrouted,
+/// [`EXIT_CRITICAL_OPEN`] (4) when a critical net is open (even with
+/// `--allow-incomplete`).
 pub fn run(a: &RouteArgs) -> Result<ExitCode> {
     let kb = load(&a.input)?;
     let mut doc = kb.doc;
@@ -502,7 +524,14 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
         .with_context(|| format!("writing {}", a.output.display()))?;
     copy_sidecars(&a.input, &a.output)?;
     let m = &res.metrics;
-    let failed = open_nets_summary(&res.board_after, &res.failed_nets);
+    // Open nets as the final connectivity check sees them (pour nets and re-stitch
+    // failures included), not only the router's main-pass failures.
+    let mut open: Vec<ferroute_board::NetId> =
+        res.drc.connectivity.unconnected.iter().map(|u| u.net).collect();
+    open.sort_unstable();
+    open.dedup();
+    let failed = open_nets_summary(&res.board_after, &open);
+    let tiers = open_by_tier(&res.board_after, &res.drc);
     let complete = m.connections_missing == 0;
     let routed = m.connections_total - m.connections_missing;
     let head = format!(
@@ -531,6 +560,10 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
     }
     if res.timed_out {
         out("TIMED OUT: time limit reached; this is the best result found before the deadline");
+    }
+    for (t, n, nets) in &tiers {
+        let what = if *t <= 1 { "CRITICAL OPEN" } else { "open" };
+        out(&format!("{what}: tier {t}: {n} connection(s) on {}", nets.join(", ")));
     }
     if !seed_table.is_empty() {
         out(&format!("seed portfolio ({} seeds), best seed {used_seed}:", seed_table.len()));
@@ -591,6 +624,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
             "complete": complete, "open_connections": m.connections_missing,
             "open_nets": failed, "seeds": seed_table, "best_seed": used_seed,
             "timed_out": res.timed_out,
+            "open_by_tier": tiers.iter().map(|(t, n, nets)| json!({"tier": t, "connections_missing": n, "nets": nets})).collect::<Vec<_>>(),
             "lns_rounds_run": res.rounds, "via_in_pad": via_in_pad_count,
             "via_kinds": via_kinds_json(&kinds),
             "rule_notes": res.rule_notes, "rule_issues": issues, "quality": quality,
@@ -613,7 +647,10 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
             &render_opts(&res.board_after, &res.drc, title),
         )?;
     }
-    Ok(if !complete && !a.allow_incomplete {
+    let critical_open = tiers.iter().any(|(t, _, _)| *t <= 1);
+    Ok(if critical_open {
+        ExitCode::from(EXIT_CRITICAL_OPEN)
+    } else if !complete && !a.allow_incomplete {
         ExitCode::from(EXIT_INCOMPLETE)
     } else if a.strict_rules && !issues.is_empty() {
         ExitCode::from(2)

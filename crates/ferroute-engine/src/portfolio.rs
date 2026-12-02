@@ -32,6 +32,9 @@ pub struct SeedSummary {
     /// The seed ran out of time and returned its best result so far.
     #[serde(default)]
     pub timed_out: bool,
+    /// Open connections of critical nets (tier 0/1).
+    #[serde(default)]
+    pub critical_missing: usize,
 }
 
 impl SeedSummary {
@@ -45,12 +48,14 @@ impl SeedSummary {
             / self.connections_total as f64
     }
 
-    /// Selection key, smaller is better: failed runs last, complete first, then fewer
-    /// missing connections, fewer DRC issues, lower cost, lowest seed.
+    /// Selection key, smaller is better: failed runs last, fewer open critical (tier 0/1)
+    /// connections, complete first, then fewer missing connections, fewer DRC issues, lower
+    /// cost, lowest seed.
     #[must_use]
-    pub fn rank_key(&self) -> (bool, bool, usize, usize, u64, u64) {
+    pub fn rank_key(&self) -> (bool, usize, bool, usize, usize, u64, u64) {
         (
             !self.ok,
+            self.critical_missing,
             !self.complete,
             self.connections_missing,
             self.violations,
@@ -73,6 +78,13 @@ impl SeedSummary {
             cost_um: wl + m.vias as u64 * VIA_COST_UM,
             error: None,
             timed_out: r.timed_out,
+            critical_missing: r
+                .drc
+                .connectivity
+                .unconnected
+                .iter()
+                .filter(|u| ferroute_board::policy::criticality(&r.policy_board, u.net).tier <= 1)
+                .count(),
         }
     }
 
@@ -87,6 +99,7 @@ impl SeedSummary {
             cost_um: u64::MAX,
             error: Some(e.to_string()),
             timed_out: false,
+            critical_missing: usize::MAX,
         }
     }
 }
@@ -147,6 +160,7 @@ mod tests {
             cost_um: cost,
             error: None,
             timed_out: false,
+            critical_missing: 0,
         }
     }
 

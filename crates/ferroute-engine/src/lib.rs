@@ -849,6 +849,12 @@ fn run_once_with(
         // no more unconnected pads than before it.
         let pair_nets: Vec<NetId> =
             ferroute_board::autopair::all_pairs(&policy_board).flat_map(|p| [p.p, p.n]).collect();
+        // Critical (tier 0/1) nets are never ripped for a stitch, and a round may not cost
+        // them a connection.
+        let critical = |n: NetId| ferroute_board::policy::criticality(&policy_board, n).tier <= 1;
+        let critical_missing = |m: &std::collections::BTreeMap<NetId, usize>| -> usize {
+            m.iter().filter(|(n, _)| critical(**n)).map(|(_, c)| c).sum()
+        };
         for round in 0..RESTITCH_ROUNDS {
             if disconnected_nets.is_empty() || router.deadline.expired() {
                 break;
@@ -872,7 +878,10 @@ fn run_once_with(
                 .flat_map(ferroute_drc::refill::PourSplit::movable)
                 .map(|c| c.net)
                 .filter(|n| {
-                    *n != NetId::NONE && !disconnected_nets.contains(n) && !pair_nets.contains(n)
+                    *n != NetId::NONE
+                        && !disconnected_nets.contains(n)
+                        && !pair_nets.contains(n)
+                        && !critical(*n)
                 })
                 .collect();
             rip.sort_unstable();
@@ -952,7 +961,7 @@ fn run_once_with(
             );
             // A round that connects nothing more only adds churn: undo it and stop (the next
             // round would start from the same state).
-            if missing >= base_missing {
+            if missing >= base_missing || critical_missing(&next) > critical_missing(&after) {
                 (board_after, edit) = snapshot;
                 break;
             }
