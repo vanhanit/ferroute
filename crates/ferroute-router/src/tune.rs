@@ -146,6 +146,10 @@ fn runs(edit: &BoardEdit, net: NetId) -> Vec<usize> {
     v.into_iter().map(|(_, i)| i).collect()
 }
 
+/// Runs tried per net and round: meanders create new candidate runs (their own straight
+/// legs), so the per-net loop needs an explicit bound besides "each run once".
+const MAX_RUN_STEPS: usize = 32;
+
 /// Tries to replace run `i` by a meander gaining up to `need`; returns the gain.
 fn tune_run(base: &Board, edit: &mut BoardEdit, i: usize, need: f64, gate: &Gate) -> f64 {
     let seg = edit.new_tracks[i].clone();
@@ -239,10 +243,14 @@ pub fn tune_lengths(base: &Board, edit: &mut BoardEdit) -> Vec<String> {
             let measure = |b: &Board| (net_lengths(b)[net.idx()], net_delays_fs(b)[net.idx()]);
             let (mut have, mut have_d) = measure(&current);
             let mut tried: Vec<(ferroute_geom::Point, ferroute_geom::Point)> = Vec::new();
-            while let Some(i) = runs(edit, net).into_iter().find(|&i| {
-                let t = &edit.new_tracks[i];
-                !tried.contains(&(t.start, t.end))
-            }) {
+            // Every meander creates new straight legs that are candidate runs again, so
+            // `tried` alone does not bound the loop; each step also clones the board.
+            while tried.len() < MAX_RUN_STEPS
+                && let Some(i) = runs(edit, net).into_iter().find(|&i| {
+                    let t = &edit.new_tracks[i];
+                    !tried.contains(&(t.start, t.end))
+                })
+            {
                 let t = &edit.new_tracks[i];
                 // fs ÷ (ps/mm × 1e-3 fs/nm) = nm of extra length on this run's layer.
                 let rate = layer_delay_ps_per_mm(base, t.layer, t.width);
