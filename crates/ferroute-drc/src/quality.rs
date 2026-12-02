@@ -10,7 +10,7 @@ use crate::{BucketGrid, ItemRef, copper_items};
 use ferroute_board::{Board, LayerId, NetId};
 use ferroute_geom::{Coord, Hull, Point, Rect, Segment, orient, segment_segment_dist_lt};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 mod topology;
 pub use topology::*;
@@ -257,6 +257,8 @@ pub fn pad_wraps(board: &Board) -> Vec<PadWrap> {
                 // including the first one beyond `radius`.
                 let mut pts = vec![c];
                 let (mut cur, mut piece) = (c, first);
+                // A same-net loop back into the pad centre would otherwise be walked forever.
+                let mut walked = BTreeSet::from([first]);
                 loop {
                     let s = pieces[piece].seg;
                     let next = if s.a == cur { s.b } else { s.a };
@@ -270,7 +272,7 @@ pub fn pad_wraps(board: &Board) -> Vec<PadWrap> {
                     }
                     let cont = touching(next, Some(piece));
                     let [n] = cont[..] else { break };
-                    if pieces[n].arc {
+                    if pieces[n].arc || !walked.insert(n) {
                         break;
                     }
                     (cur, piece) = (next, n);
@@ -874,6 +876,21 @@ mod tests {
         // The same dip whose return lies beyond the examined radius is not reported.
         let far = pad_board(&[(92, 100), (92, 106), (96, 110), (140, 110), (146, 104), (170, 104)]);
         assert!(pad_wraps(&far).is_empty());
+    }
+
+    #[test]
+    fn a_loop_back_into_the_pad_centre_terminates() {
+        // A closed same-net loop that starts and ends at the pad centre, all within the
+        // examined radius: the chain walk must not go round it forever.
+        let b = pad_board(&[(92, 100), (92, 104), (96, 104), (96, 100), (92, 100)]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(pad_wraps(&b).len());
+        });
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_secs(30)).is_ok(),
+            "pad_wraps must terminate"
+        );
     }
 
     #[test]
