@@ -93,6 +93,7 @@ fn rich_board() -> Board {
         no_pads: true,
         no_footprints: true,
         no_pours: false,
+        owner: None,
     });
     // Slightly different classes
     b.rules.classes.push(ferroute_board::NetClass {

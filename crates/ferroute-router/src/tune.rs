@@ -481,6 +481,7 @@ mod tests {
                 no_pads: false,
                 no_footprints: false,
                 no_pours: false,
+                owner: None,
             });
         }
         let original = edit.clone();

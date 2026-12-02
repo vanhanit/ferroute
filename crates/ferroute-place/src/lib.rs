@@ -74,9 +74,15 @@ impl MovePolicy {
 
 /// Applies `policy` to the board's footprint mobilities. Locked footprints stay
 /// `Locked`; footprints whose pads touch pre-existing copper are auto-`Fixed` so
-/// existing routing is never broken. Returns the number of movable footprints.
+/// existing routing is never broken, and so are footprints that own a rule area (it
+/// stays where KiCad stored it). Returns the number of movable footprints.
 pub fn apply_policy(board: &mut Board, policy: &MovePolicy) -> usize {
-    let touched = footprints_with_existing_copper(board);
+    let mut touched = footprints_with_existing_copper(board);
+    for k in &board.keepouts {
+        if let Some(t) = k.owner.and_then(|f| touched.get_mut(f.idx())) {
+            *t = true;
+        }
+    }
     // An invalid list (reported by `pattern_sets`) moves nothing.
     let (include, exclude) = policy.pattern_sets().unwrap_or_default();
     let mut n = 0;

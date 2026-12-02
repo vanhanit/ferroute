@@ -114,6 +114,7 @@ fn test_board() -> Board {
         no_pads: false,
         no_footprints: false,
         no_pours: false,
+        owner: None,
     });
     b
 }

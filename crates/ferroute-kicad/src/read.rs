@@ -190,15 +190,18 @@ impl Reader {
         })
     }
 
+    /// A zone, at board level (`fp == None`) or inside footprint `fp`. KiCad stores the
+    /// outline of a footprint's zone in *board* coordinates (unlike its pads and
+    /// graphics), so the points are used as they are.
     fn read_zone(
         &mut self,
         node: &SExpr,
-        pl: Option<Placement>,
+        fp: Option<FootprintId>,
         owner: &str,
     ) -> Result<(), KicadError> {
         let layers = self.layers.mask_of(node);
         let Some(ko) = node.child("keepout") else {
-            return self.read_copper_zone(node, pl.is_some(), owner, layers);
+            return self.read_copper_zone(node, fp.is_some(), owner, layers);
         };
         let denied = |k: &str| ko.child(k).and_then(|c| c.atom(1)) == Some("not_allowed");
         let (no_tracks, no_vias, no_pads, no_footprints) =
@@ -210,11 +213,10 @@ impl Reader {
         let Some(poly) = node.child("polygon").and_then(|p| p.child("pts")) else {
             return Err(KicadError::Format("rule area without (polygon (pts ...))".into()));
         };
-        let mut pts = poly_points(poly)?;
-        if let Some(pl) = pl {
-            pts = pts.into_iter().map(|p| pl.apply(p)).collect();
+        let pts = poly_points(poly)?;
+        if fp.is_some() {
             self.warnings.push(format!(
-                "rule area inside {owner} is treated as static at the footprint's original placement"
+                "rule area inside {owner} is treated as static; {owner} is never nudged"
             ));
         }
         if pts.len() >= 3 {
@@ -226,6 +228,7 @@ impl Reader {
                 no_pads,
                 no_footprints,
                 no_pours,
+                owner: fp,
             });
         }
         Ok(())
@@ -462,7 +465,7 @@ impl Reader {
         };
 
         for z in node.children("zone") {
-            self.read_zone(z, Some(placement), &reference)?;
+            self.read_zone(z, Some(id), &reference)?;
         }
 
         self.board.footprints.push(Footprint {

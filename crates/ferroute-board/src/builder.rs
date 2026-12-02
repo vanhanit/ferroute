@@ -245,6 +245,7 @@ impl BoardBuilder {
             no_pads: false,
             no_footprints: false,
             no_pours: false,
+            owner: None,
         });
         self
     }

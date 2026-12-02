@@ -620,6 +620,10 @@ pub struct Keepout {
     /// Copper pours may not fill this area (`(copperpour not_allowed)`).
     #[serde(default)]
     pub no_pours: bool,
+    /// The footprint this rule area belongs to (`None` for a board-level area). The area
+    /// does not follow a nudged footprint, so such footprints never move.
+    #[serde(default)]
+    pub owner: Option<FootprintId>,
 }
 
 /// How a copper zone joins pads of its own net.

@@ -53,6 +53,30 @@ fn policy_respects_locks_and_existing_copper() {
 }
 
 #[test]
+fn footprints_owning_a_rule_area_never_move() {
+    // A rule area does not follow its nudged footprint (KiCad stores it in board
+    // coordinates), so its owner must stay where it is.
+    let mut board = stretched();
+    let owner = board.footprints[2].pads[0];
+    let owner = board.pad(owner).footprint;
+    board.keepouts.push(ferroute_board::Keepout {
+        area: ferroute_geom::Polygon::from_rect(ferroute_geom::Rect::new(
+            Point::new(0, 0),
+            Point::new(mm(1), mm(1)),
+        )),
+        layers: ferroute_board::LayerSet::single(ferroute_board::LayerId(0)),
+        no_tracks: false,
+        no_vias: true,
+        no_pads: false,
+        no_footprints: false,
+        no_pours: false,
+        owner: Some(owner),
+    });
+    assert_eq!(apply_policy(&mut board, &MovePolicy::default()), 1);
+    assert_eq!(board.footprints[owner.idx()].mobility, Mobility::Fixed);
+}
+
+#[test]
 fn negated_movable_patterns_select_the_complement() {
     let policy = |inc: &[&str], exc: &[&str]| MovePolicy {
         include: inc.iter().map(ToString::to_string).collect(),

@@ -169,6 +169,32 @@ fn net_dialects() {
     assert!(kb.warnings.iter().any(|w| w.contains("net code 9")));
 }
 
+/// KiCad stores the rule areas of a footprint in *board* coordinates (unlike its pads and
+/// graphics): a Tag-Connect footprint at (15, 10) on the back with its keep-out around
+/// (15, 10) must keep that keep-out at (15, 10), not at footprint position + (15, 10).
+#[test]
+fn footprint_rule_areas_are_in_board_coordinates() {
+    let kb = read(
+        r#"(footprint "TC2030" (layer "B.Cu") (at 15 10 90)
+             (fp_text reference "J1" (at 0 0) (layer "B.SilkS"))
+             (pad "1" smd circle (at -1.27 0) (size 0.8 0.8) (layers "B.Cu" "B.Mask") (net 1 "N1"))
+             (zone (net 0) (net_name "") (layer "B.Cu") (tstamp 3) (hatch full 0.508)
+               (keepout (tracks allowed) (vias not_allowed) (pads allowed) (copperpour not_allowed) (footprints not_allowed))
+               (polygon (pts (xy 16.27 10.635) (xy 13.73 10.635) (xy 13.73 9.365) (xy 16.27 9.365)))))"#,
+    );
+    let b = &kb.board;
+    assert_eq!(b.keepouts.len(), 1);
+    let k = &b.keepouts[0];
+    let bb = k.area.bbox().unwrap();
+    assert_eq!(
+        (bb.min, bb.max),
+        (Point::new(mm(13.73), mm(9.365)), Point::new(mm(16.27), mm(10.635))),
+        "stored board coordinates are used as they are"
+    );
+    assert!(k.no_vias && k.no_pours && !k.no_tracks);
+    assert_eq!(k.owner, Some(ferroute_board::FootprintId(0)));
+}
+
 #[test]
 fn keepouts_and_outline_features() {
     let kb = read(

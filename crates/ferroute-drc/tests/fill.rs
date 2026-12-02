@@ -166,6 +166,7 @@ fn cutouts_keepouts_and_the_board_edge_stay_empty() {
         no_pads: false,
         no_footprints: false,
         no_pours: true,
+        owner: None,
     });
     let after = generated(&board);
     assert!(!hits(&after, 0, pt10(60, 60)));
