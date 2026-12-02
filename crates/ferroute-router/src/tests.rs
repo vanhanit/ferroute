@@ -182,6 +182,27 @@ proptest! {
         prop_assert!(traps.is_empty(), "seed {} n {}: acid traps {:?}", seed, n, traps);
         prop_assert_eq!(out.stats.drc_gate_rips, 0);
     }
+
+    /// INV-RULE-1: with random via limits (0, 1 or 2) on some nets, no net ever ends up
+    /// with more vias than its limit allows.
+    #[test]
+    fn routing_never_exceeds_via_limits(seed in 0u64..1_000_000, n in 4usize..24) {
+        let mut board = random_board(seed, n);
+        let mut s = seed ^ 0x5eed;
+        for net in board.net_ids().skip(1).collect::<Vec<_>>() {
+            s = splitmix64(s);
+            if s % 3 != 0 {
+                board.nets[net.idx()].constraints.max_vias = Some(u32::try_from(s % 3).unwrap_or(0));
+            }
+        }
+        let out = route(&board, &RouterConfig { accel: Accel::Cpu, max_iterations: 30, ..RouterConfig::default() }).expect("route");
+        for net in board.net_ids().skip(1) {
+            if let Some(m) = board.nets[net.idx()].constraints.max_vias {
+                let have = out.edit.new_vias.iter().filter(|v| v.net == net).count();
+                prop_assert!(have <= m as usize, "seed {} n {}: net {:?} has {} vias > {}", seed, n, net, have, m);
+            }
+        }
+    }
 }
 
 #[test]
