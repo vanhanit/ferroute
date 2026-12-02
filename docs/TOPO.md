@@ -23,24 +23,38 @@ fixture runs twice, with nudging and in fixed placement (`-fixed`).
 
 ## Results
 
-Fixed placement, seed 1, the synthetic `ci` boards (`ferroute gen --suite ci`), both cores
-on the same input. All results are 100 % complete and DRC-clean:
+`ferroute bench --suite ci` (seed 1), with both cores on the same inputs. Each fixture runs
+with nudging and in fixed placement (`-fixed`). Every record is 100 % complete and
+DRC-clean with either core:
 
-| board | core | wirelength (mm) | vias | near-pad bends | s-jogs | self-overlaps | via jogs |
-|---|---|---|---|---|---|---|---|
-| ci-s2-small | lattice | 193.5 | 7 | 4 | 1 | 1 | 3 |
-| ci-s2-small | topo | 195.4 | 5 | 6 | 4 | 2 | 4 |
-| ci-s2-medium | lattice | 421.0 | 10 | 10 | 4 | 1 | 6 |
-| ci-s2-medium | topo | 421.0 | 10 | 10 | 4 | 1 | 6 |
-| ci-s4-medium | lattice | 520.8 | 16 | 12 | 6 | 0 | 10 |
-| ci-s4-medium | topo | 550.4 | 22 | 22 | 11 | 4 | 19 |
+| board | completion lattice / topo | DRC | wirelength lattice → topo (mm) | vias lattice → topo |
+|---|---|---|---|---|
+| ci-s2-medium | 100 % / 100 % | clean | 347.2 → 373.7 (+7.6 %) | 15 → 11 |
+| ci-s2-small | 100 % / 100 % | clean | 166.3 → 184.2 (+10.7 %) | 5 → 0 |
+| ci-s4-medium | 100 % / 100 % | clean | 414.2 → 452.9 (+9.3 %) | 11 → 16 |
+| bga_planes | 100 % / 100 % | clean | 398.8 → 451.2 (+13.1 %) | 50 → 50 |
+| bga_planes-fixed | 100 % / 100 % | clean | 398.8 → 451.2 (+13.1 %) | 50 → 50 |
+| bus_match | 100 % / 100 % | clean | 181.7 → 194.6 (+7.1 %) | 3 → 2 |
+| bus_match-fixed | 100 % / 100 % | clean | 195.1 → 194.6 (-0.2 %) | 2 → 2 |
+| copper_logo | 100 % / 100 % | clean | 317.5 → 322.6 (+1.6 %) | 6 → 7 |
+| copper_logo-fixed | 100 % / 100 % | clean | 349.4 → 355.7 (+1.8 %) | 7 → 7 |
+| demo_2layer | 100 % / 100 % | clean | 321.7 → 330.1 (+2.6 %) | 6 → 7 |
+| demo_2layer-fixed | 100 % / 100 % | clean | 339.4 → 348.1 (+2.6 %) | 8 → 6 |
+| demo_dru | 100 % / 100 % | clean | 314.8 → 307.2 (-2.4 %) | 6 → 9 |
+| demo_dru-fixed | 100 % / 100 % | clean | 354.7 → 347.5 (-2.0 %) | 7 → 7 |
+| diff_pair | 100 % / 100 % | clean | 109.6 → 109.6 (+0.0 %) | 1 → 1 |
+| diff_pair-fixed | 100 % / 100 % | clean | 109.6 → 109.6 (+0.0 %) | 1 → 1 |
+| legacy_v9_numeric | 100 % / 100 % | clean | 18.2 → 18.5 (+1.4 %) | 0 → 0 |
+| legacy_v9_numeric-fixed | 100 % / 100 % | clean | 18.2 → 18.5 (+1.4 %) | 0 → 0 |
+| pour_block | 100 % / 100 % | clean | 18.2 → 18.5 (+1.4 %) | 0 → 0 |
+| pour_block-fixed | 100 % / 100 % | clean | 18.2 → 18.5 (+1.4 %) | 0 → 0 |
+| pour_gnd | 100 % / 100 % | clean | 18.2 → 18.5 (+1.4 %) | 0 → 0 |
+| pour_gnd-fixed | 100 % / 100 % | clean | 18.2 → 18.5 (+1.4 %) | 0 → 0 |
 
-On `ci-s2-medium` the topological result was less complete than the pure lattice pass, so
-the best-of rule kept the lattice result.
+Topo is not longer on 5 of 21 records and uses no more vias on 17 of 21.
 
-The fixture boards (`testdata/boards`, both placement modes) route 100 % complete and
-DRC-clean with `--core topo`. On `bga_planes` every plane ball gets its own dog-bone via,
-as with the lattice (50 vias); wirelength there is 451 mm against the lattice's 399 mm.
+On `bga_planes` both cores give every plane ball its own dog-bone via (50 vias each). The
+topological signal wires are 13 % longer there.
 
 ## Where the topological core stands
 
@@ -48,9 +62,10 @@ as with the lattice (50 vias); wirelength there is 451 mm against the lattice's 
   complete than the lattice. This holds on every benchmark board and in the
   `topo_never_introduces_violations` property test. Its output is deterministic and
   independent of the thread count.
-- **Not yet better.** Wirelength, vias and the quality counts are close to the lattice on
-  two-layer boards but behind it on four layers. The default therefore stays `lattice`
-  (the flip rule is in the opening paragraph).
+- **Not yet better.** The topological core uses no more vias than the lattice on most
+  records (0 instead of 5 on `ci-s2-small`, 11 instead of 15 on `ci-s2-medium`). It is
+  shorter on `demo_dru`, but longer on most other boards (up to +13 %). The default
+  therefore stays `lattice` (the flip rule is in the opening paragraph).
 - **Typical outcome of a round.** About 55–70 % of the sketched connections are realised in
   the first round, and further rounds recover part of the rest. Nets still open after three
   rounds are routed whole by the lattice.
