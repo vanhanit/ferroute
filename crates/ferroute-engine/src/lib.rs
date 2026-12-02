@@ -980,6 +980,27 @@ fn run_once_with(
             }
         }
     }
+    // Dead-end copper (partial routes of failed connections, hairpins of a failed pair)
+    // connects nothing and is never emitted (INV-ROUTE-3).
+    let (trimmed, cut_nm, cut_vias) =
+        ferroute_router::topology::trim_dangling(&policy_board, &edit);
+    if cut_nm > 0.0 || cut_vias > 0 {
+        edit = trimmed;
+        wl_delta_nm -= cut_nm;
+        via_delta -= i64::try_from(cut_vias).unwrap_or(0);
+        let refilled = cfg.refill_zones;
+        board_after = policy_board.clone();
+        board_after.apply(&edit);
+        if refilled {
+            for z in &mut board_after.zones {
+                z.yields = false;
+            }
+        }
+        rule_notes.push(format!(
+            "{:.1} mm of dead-end copper and {cut_vias} via(s) removed (they connected nothing)",
+            cut_nm / 1e6
+        ));
+    }
     debug_assert!(edit.check_invariants(&policy_board).is_ok());
     let mut drc = ferroute_drc::check(&board_after, &DrcConfig::default());
     // Starved thermal reliefs (INV-DRC-2). KiCad refills the pours itself, so a relief is

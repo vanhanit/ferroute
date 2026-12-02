@@ -18,7 +18,7 @@
 //! unchanged if the result is worse in any measured way. [`audit`] reports the same
 //! defects (loops, self-overlaps, S-jogs) for any board.
 
-use crate::straighten::{on_interior, quality, unit};
+use crate::straighten::{on_interior, quality_with_overlaps, unit};
 use ferroute_board::{Board, BoardEdit, LayerId, NetId, Track};
 use ferroute_drc::connectivity::UnionFind;
 use ferroute_geom::{Coord, Hull, Point};
@@ -345,7 +345,9 @@ fn pour_nets(board: &Board) -> BTreeSet<NetId> {
 }
 
 /// Removes redundant same-net copper loops from `edit`'s new tracks (see the module docs).
-/// `base` is the board before `edit`.
+/// `base` is the board before `edit`. All nets' repairs are tried together first; when that
+/// makes the board worse, each net's repair is kept on its own merit (one bad net no longer
+/// costs every other net its repair).
 #[must_use]
 pub fn repair(base: &Board, edit: &BoardEdit) -> BoardEdit {
     let pours = pour_nets(base);
@@ -355,38 +357,158 @@ pub fn repair(base: &Board, edit: &BoardEdit) -> BoardEdit {
             by_net.entry(t.net.0).or_default().push(k);
         }
     }
-    let mut replace: BTreeMap<usize, Vec<Track>> = BTreeMap::new();
-    let mut remove: BTreeSet<usize> = BTreeSet::new();
+    let mut plans: Vec<(NetId, Vec<Track>)> = Vec::new();
     for (net, idxs) in by_net {
         let net = NetId(net);
         let new: Vec<Track> = idxs.iter().map(|&k| edit.new_tracks[k].clone()).collect();
         let plan = plan_net(base, net, &new, &edit.new_vias);
-        if plan.dropped == 0 {
-            continue;
+        if plan.dropped > 0 {
+            plans.push((net, rejoin(&plan)));
         }
-        let first = idxs[0];
-        remove.extend(idxs.iter().copied());
-        replace.insert(first, rejoin(&plan));
     }
-    if replace.is_empty() {
+    if plans.is_empty() {
         return edit.clone();
     }
+    let before = quality_with_overlaps(base, edit);
+    let out = with_net_tracks(edit, &plans);
+    let after = quality_with_overlaps(base, &out);
+    if !after.worse_than(&before) {
+        return out;
+    }
+    tracing::warn!(
+        ?before,
+        ?after,
+        "topology repair of all nets made the result worse; trying net by net"
+    );
+    let (mut cur, mut cur_q) = (edit.clone(), before);
+    for plan in &plans {
+        let cand = with_net_tracks(&cur, std::slice::from_ref(plan));
+        let q = quality_with_overlaps(base, &cand);
+        if !q.worse_than(&cur_q) {
+            (cur, cur_q) = (cand, q);
+        }
+    }
+    cur
+}
+
+/// `edit` with every new track of each listed net replaced by the given tracks (placed
+/// where the net's first new track was).
+fn with_net_tracks(edit: &BoardEdit, plans: &[(NetId, Vec<Track>)]) -> BoardEdit {
     let mut new_tracks = Vec::with_capacity(edit.new_tracks.len());
-    for (k, t) in edit.new_tracks.iter().enumerate() {
-        if let Some(v) = replace.remove(&k) {
-            new_tracks.extend(v);
-        }
-        if !remove.contains(&k) {
-            new_tracks.push(t.clone());
+    let mut placed: BTreeSet<NetId> = BTreeSet::new();
+    for t in &edit.new_tracks {
+        match plans.iter().find(|(n, _)| *n == t.net) {
+            Some((n, v)) => {
+                if placed.insert(*n) {
+                    new_tracks.extend(v.iter().cloned());
+                }
+            }
+            None => new_tracks.push(t.clone()),
         }
     }
-    let out = BoardEdit { new_tracks, ..edit.clone() };
-    let (before, after) = (quality(base, edit), quality(base, &out));
-    if after.0 > before.0 || after.1 > before.1 || after.2 > before.2 {
-        tracing::warn!(?before, ?after, "topology repair made the result worse; keeping the input");
-        return edit.clone();
+    BoardEdit { new_tracks, ..edit.clone() }
+}
+
+/// Removes new copper that connects nothing (INV-ROUTE-3): a new track or arc of a net
+/// without a pour with an end that touches nothing else of its net on that layer (no pad,
+/// via, other track or arc end, and not exactly on another of its segments) is dropped,
+/// repeatedly, so whole dead-end chains go (the partial copper of a failed connection, a
+/// hairpin left by a failed pair). Then new vias of such nets that no copper of the net
+/// touches any more. Never removes copper that joins two anchors, so connectivity is
+/// unchanged. Returns the trimmed edit and the removed track length (nm) and via count.
+#[must_use]
+pub fn trim_dangling(base: &Board, edit: &BoardEdit) -> (BoardEdit, f64, usize) {
+    let pours = pour_nets(base);
+    let mut out = edit.clone();
+    let mut removed_nm = 0.0;
+    let skip = |n: NetId| n == NetId::NONE || pours.contains(&n);
+    loop {
+        let mut after = base.clone();
+        after.apply(&out);
+        let n_tracks = after.tracks.len() - out.new_tracks.len();
+        let n_arcs = after.arcs.len() - out.new_arcs.len();
+        // Does `p` on `layer` touch copper of `net` other than track/arc `me`?
+        let touches = |net: NetId, layer: LayerId, p: Point, me: (bool, usize)| {
+            after.pad_ids().any(|id| {
+                let pad = after.pad(id);
+                pad.net == net
+                    && pad.layers.contains(layer)
+                    && after.pad_hull(id).contains_disk(p, 0)
+            }) || after.vias.iter().any(|v| {
+                v.net == net && v.layers.contains(layer) && v.pos.dist(p) * 2.0 <= v.diameter as f64
+            }) || after.tracks.iter().enumerate().any(|(i, t)| {
+                me != (true, i)
+                    && t.net == net
+                    && t.layer == layer
+                    && (t.start == p
+                        || t.end == p
+                        || ferroute_geom::point_segment_dist_lt(
+                            p,
+                            ferroute_geom::Segment::new(t.start, t.end),
+                            2,
+                        ))
+            }) || after.arcs.iter().enumerate().any(|(i, a)| {
+                me != (false, i) && a.net == net && a.layer == layer && (a.start == p || a.end == p)
+            })
+        };
+        let dead_t: BTreeSet<usize> = out
+            .new_tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| !skip(t.net))
+            .filter(|(k, t)| {
+                let me = (true, n_tracks + k);
+                !touches(t.net, t.layer, t.start, me) || !touches(t.net, t.layer, t.end, me)
+            })
+            .map(|(k, _)| k)
+            .collect();
+        let dead_a: BTreeSet<usize> = out
+            .new_arcs
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| !skip(a.net))
+            .filter(|(k, a)| {
+                let me = (false, n_arcs + k);
+                !touches(a.net, a.layer, a.start, me) || !touches(a.net, a.layer, a.end, me)
+            })
+            .map(|(k, _)| k)
+            .collect();
+        if dead_t.is_empty() && dead_a.is_empty() {
+            break;
+        }
+        removed_nm += dead_t
+            .iter()
+            .map(|&k| out.new_tracks[k].start.dist(out.new_tracks[k].end))
+            .sum::<f64>();
+        out.new_tracks = out
+            .new_tracks
+            .iter()
+            .enumerate()
+            .filter(|(k, _)| !dead_t.contains(k))
+            .map(|(_, t)| t.clone())
+            .collect();
+        out.new_arcs = out
+            .new_arcs
+            .iter()
+            .enumerate()
+            .filter(|(k, _)| !dead_a.contains(k))
+            .map(|(_, a)| a.clone())
+            .collect();
     }
-    out
+    // Vias the trim left touching nothing of their net.
+    let mut after = base.clone();
+    after.apply(&out);
+    let n_vias = out.new_vias.len();
+    out.new_vias.retain(|v| {
+        skip(v.net)
+            || after.tracks.iter().any(|t| t.net == v.net && (t.start == v.pos || t.end == v.pos))
+            || after.arcs.iter().any(|a| a.net == v.net && (a.start == v.pos || a.end == v.pos))
+            || after
+                .pad_ids()
+                .any(|id| after.pad(id).net == v.net && after.pad_hull(id).contains_disk(v.pos, 0))
+    });
+    let vias_removed = n_vias - out.new_vias.len();
+    (out, removed_nm, vias_removed)
 }
 
 /// Counts topology defects of the routed copper of `board`.
@@ -476,6 +598,47 @@ mod tests {
     use ferroute_board::builder::{BoardBuilder, mm};
 
     const W: i64 = 250_000;
+
+    #[test]
+    fn dead_end_copper_is_trimmed_and_connections_stay() {
+        use ferroute_board::builder::pt10;
+        let mut b = BoardBuilder::new(mm(30), mm(20), 2);
+        let n = b.net("N");
+        b.smd2("R1", pt10(100, 100), 0.0, n, NetId::NONE);
+        b.smd2("R2", pt10(200, 100), 0.0, n, NetId::NONE);
+        let board = b.build();
+        let pads: Vec<_> = board.pad_ids().filter(|&p| board.pad(p).net == n).collect();
+        let (a, c) = (board.pad_position(pads[0]), board.pad_position(pads[1]));
+        let t = |s: Point, e: Point| Track {
+            start: s,
+            end: e,
+            width: 150_000,
+            layer: LayerId(0),
+            net: n,
+            locked: false,
+            origin: Origin::Routed,
+        };
+        let p = |dx: i64, dy: i64| Point::new(a.x + dx, a.y + dy);
+        let edit = BoardEdit {
+            new_tracks: vec![
+                // The connection R1.1 -> R2.1 (two segments): kept.
+                t(a, p(0, -mm(3))),
+                t(p(0, -mm(3)), Point::new(c.x, a.y - mm(3))),
+                t(Point::new(c.x, a.y - mm(3)), c),
+                // A hairpin leaving R1.1 downwards and ending nowhere: dropped.
+                t(a, p(0, mm(2))),
+                t(p(0, mm(2)), p(27_000 + 150_000, mm(2))),
+                t(p(27_000 + 150_000, mm(2)), p(27_000 + 150_000, 900_000)),
+            ],
+            ..BoardEdit::default()
+        };
+        let (out, removed, vias) = trim_dangling(&board, &edit);
+        assert_eq!(out.new_tracks, edit.new_tracks[..3].to_vec());
+        assert!(removed > 2_000_000.0, "{removed}");
+        assert_eq!(vias, 0);
+        // Idempotent.
+        assert_eq!(trim_dangling(&board, &out).0, out);
+    }
 
     #[allow(clippy::cast_possible_truncation)]
     fn p(x: f64, y: f64) -> Point {

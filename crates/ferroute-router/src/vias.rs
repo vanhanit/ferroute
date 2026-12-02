@@ -487,11 +487,7 @@ pub fn relocate_vias_for(
         b.apply(e);
         ferroute_drc::quality::slivers(&b).len()
     };
-    if after.0 > before.0
-        || after.1 > before.1
-        || after.2 > before.2
-        || slivers(&cur) > slivers(edit)
-    {
+    if after.worse_than(&before) || slivers(&cur) > slivers(edit) {
         tracing::warn!(?before, ?after, "via relocation made the result worse; keeping the input");
         return edit.clone();
     }

@@ -141,7 +141,7 @@ pub fn chamfer(base: &Board, edit: &BoardEdit) -> BoardEdit {
     }
     let out = rebuild(edit, &chains);
     let (before, after) = (quality(base, edit), quality(base, &out));
-    if after.0 > before.0 || after.1 > before.1 || after.2 > before.2 {
+    if after.worse_than(&before) {
         tracing::error!(?before, ?after, "chamfer made the result worse; keeping the input");
         return edit.clone();
     }

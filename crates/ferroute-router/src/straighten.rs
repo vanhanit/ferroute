@@ -1004,16 +1004,49 @@ fn three_segment_paths(width: Coord, pts: &[Point]) -> Vec<Vec<Point>> {
     out
 }
 
-/// `(introduced violations, acid traps, missing connections)` of `base + edit`.
-pub(crate) fn quality(base: &Board, edit: &BoardEdit) -> (usize, usize, usize) {
+/// What a post-pass must not make worse on `base + edit`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PassQuality {
+    pub introduced: usize,
+    /// Acid traps (INV-ROUTE-3).
+    pub acid: usize,
+    pub missing: usize,
+    /// Non-adjacent same-net copper closer than its width (INV-ROUTE-3); only counted by
+    /// [`quality_with_overlaps`] (passes that accept per net), 0 otherwise.
+    pub overlaps: usize,
+}
+
+impl PassQuality {
+    /// `true` when any count grew from `before`.
+    pub(crate) const fn worse_than(&self, before: &Self) -> bool {
+        self.introduced > before.introduced
+            || self.acid > before.acid
+            || self.missing > before.missing
+            || self.overlaps > before.overlaps
+    }
+}
+
+/// The [`PassQuality`] of `base + edit` (self-overlaps not counted: the passes using it
+/// accept or refuse a whole board, and one overlap would cost every other improvement).
+pub(crate) fn quality(base: &Board, edit: &BoardEdit) -> PassQuality {
+    quality_of(base, edit, false)
+}
+
+/// [`quality`] plus self-overlaps.
+pub(crate) fn quality_with_overlaps(base: &Board, edit: &BoardEdit) -> PassQuality {
+    quality_of(base, edit, true)
+}
+
+fn quality_of(base: &Board, edit: &BoardEdit, overlaps: bool) -> PassQuality {
     let mut after = base.clone();
     after.apply(edit);
     let rep = check(&after, &DrcConfig { courtyards: false, ..DrcConfig::default() });
-    (
-        rep.introduced().count(),
-        ferroute_drc::quality::acute_angles(&after).len(),
-        rep.connectivity.connections_missing,
-    )
+    PassQuality {
+        introduced: rep.introduced().count(),
+        acid: ferroute_drc::quality::acute_angles(&after).len(),
+        missing: rep.connectivity.connections_missing,
+        overlaps: if overlaps { ferroute_drc::quality::self_overlaps(&after).len() } else { 0 },
+    }
 }
 
 /// `base` with the edit's footprint moves applied (borrowed when there are none).
@@ -1089,7 +1122,7 @@ fn straighten_with(base: &Board, edit: &BoardEdit, relaxed: bool) -> BoardEdit {
     let out = rebuild(edit, &chains);
     // Safety net: never return anything the oracle likes less than the input.
     let (before, after) = (quality(base, edit), quality(base, &out));
-    if after.0 > before.0 || after.1 > before.1 || after.2 > before.2 {
+    if after.worse_than(&before) {
         tracing::error!(?before, ?after, "straighten made the result worse; keeping the input");
         return edit.clone();
     }
