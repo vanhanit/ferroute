@@ -553,7 +553,10 @@ fn round(
     plans.sort_by_key(|p| (p.key, p.net));
     let specs: Vec<TermSpec> =
         terms.iter().map(|t| TermSpec { at: t.at, layers: t.layers, core: t.core }).collect();
+    let t_graph = Instant::now();
     let graph = Graph::build(&space, layers, &specs, cfg.topo.sample, default_class);
+    let graph_ms = t_graph.elapsed().as_secs_f64() * 1e3;
+    let t_neg = Instant::now();
     // Plane sites per net: via sites whose via disk lies inside the net's own fill.
     for np in &mut plans {
         let stitching = cfg.stitch_nets.contains(&np.net);
@@ -702,10 +705,15 @@ fn round(
         relax_rounds: cfg.topo.relax_rounds,
         max_pops: 200_000,
     };
+    let negotiate_ms = t_neg.elapsed().as_secs_f64() * 1e3;
+    let t_real = Instant::now();
     let real = realize::realize(&ctx, &mut space, &conns);
     tracing::debug!(
         sketched = conns.len(),
         realised = conns.len() - real.failed.len(),
+        graph_ms,
+        negotiate_ms,
+        realise_ms = t_real.elapsed().as_secs_f64() * 1e3,
         "topo round"
     );
     stats.realised += conns.len() - real.failed.len();
