@@ -830,7 +830,7 @@ pub fn current_width(board: &Board, net: NetId) -> Coord {
     let Some(c) = board.nets.get(net.idx()).map(|n| &n.constraints) else { return 0 };
     let s = &board.stackup;
     let thin = s.copper_thickness.iter().copied().filter(|&t| t > 0).min().unwrap_or(35_000);
-    let external_only = board.layer_count() <= 2;
+    let external_only = outer_only(board, net);
     c.max_current_ma.map_or(0, |i| {
         crate::electrical::width_for_current_model(
             c.current_model,
@@ -842,8 +842,20 @@ pub fn current_width(board: &Board, net: NetId) -> Coord {
     })
 }
 
+/// `true` when every copper layer `net` may route on is an outer layer (always on boards
+/// with ≤ 2 layers): its current-derived width then uses the external IPC-2221 constant.
+fn outer_only(board: &Board, net: NetId) -> bool {
+    let n = board.layer_count();
+    if n <= 2 {
+        return true;
+    }
+    let outer = LayerSet::single(LayerId(0)).0 | LayerSet::single(LayerId(n - 1)).0;
+    let allowed = crate::policy::allowed_layers(board, net);
+    !allowed.is_empty() && allowed.0 & !outer == 0
+}
+
 /// Width (nm) net `net` must have on every layer: the widest of its net-class width, the
-/// current-derived width (internal-layer formula when the board has inner layers — the
+/// current-derived width (internal-layer formula when the net may use an inner layer — the
 /// conservative case), the Hammerstad–Jensen microstrip width (outer layers) and, on
 /// multilayer boards with `Stackup::inner_dielectric`, the Cohn stripline width.
 #[must_use]
@@ -1038,6 +1050,28 @@ mod tests {
         assert!(width_for_current(2000, 35_000, true, 10.0) > ext);
         assert_eq!(width_for_current(0, 35_000, true, 10.0), 0);
         assert_eq!(ext % WIDTH_STEP, 0, "rounded to the fabrication step");
+    }
+
+    #[test]
+    fn current_width_uses_the_external_formula_for_outer_only_nets() {
+        // A 4-layer board: an unrestricted 1 A net may run on an inner layer (conservative
+        // internal formula, ≈0.78 mm); restricted to F.Cu (or F.Cu + B.Cu) it is an outer
+        // trace (external formula, ≈0.30 mm) — a TSOT switch node must fit its 0.55 mm pad.
+        let mut b = BoardBuilder::new(mm(30), mm(20), 4);
+        let sw = b.net("SW");
+        let mut board = b.build();
+        board.nets[sw.idx()].constraints.max_current_ma = Some(1000);
+        let inner = current_width(&board, sw);
+        assert!((770_000..=800_000).contains(&inner), "may use inner layers: {inner}");
+        board.nets[sw.idx()].constraints.layers = Some(LayerSet::single(LayerId(0)));
+        let outer = current_width(&board, sw);
+        assert!((290_000..=310_000).contains(&outer), "F.Cu only: {outer}");
+        board.nets[sw.idx()].constraints.layers =
+            Some(LayerSet(LayerSet::single(LayerId(0)).0 | LayerSet::single(LayerId(3)).0));
+        assert_eq!(current_width(&board, sw), outer, "F.Cu + B.Cu are both outer");
+        board.nets[sw.idx()].constraints.layers =
+            Some(LayerSet(LayerSet::single(LayerId(0)).0 | LayerSet::single(LayerId(2)).0));
+        assert_eq!(current_width(&board, sw), inner, "an inner layer is allowed");
     }
 
     #[test]
