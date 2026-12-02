@@ -158,10 +158,13 @@ pub struct RouteArgs {
     /// `SPI_*,!SPI_CS*` rips SPI nets but not chip selects (`\!` = literal `!`).
     #[arg(long, value_delimiter = ',', value_name = "PATTERN", conflicts_with = "ripup_all")]
     pub ripup_nets: Vec<String>,
-    /// With `--ripup-all` / `--ripup-nets`: also rip up nets that own a copper pour (their
-    /// stitching vias and support tracks). Off by default: pour nets keep their copper so
-    /// pour connectivity survives the refill (also `[routing] ripup_pour_nets = true`).
+    /// With `--ripup-all` / `--ripup-nets`: keep the traces and vias of nets that own a
+    /// copper pour (GND, supplies). By default they are ripped like any other selected net;
+    /// the pours always stay (also `[routing] ripup_pour_nets = false`).
     #[arg(long)]
+    pub keep_pour_net_copper: bool,
+    /// Accepted for compatibility: ripping pour-net copper is now the default.
+    #[arg(long, hide = true)]
     pub ripup_pour_nets: bool,
     /// Batched negotiation (experimental, GPU-shaped): search this many nets at a time
     /// against a frozen congestion snapshot with the integer sweep search. Off by default.
@@ -222,8 +225,8 @@ fn resolve_ripup<S: AsRef<str>>(
 }
 
 /// The pour-net policy: the flag or the rules file switches to [`PourNetPolicy::Rip`].
-fn resolve_pour_policy(flag: bool, from_rules: bool) -> PourNetPolicy {
-    if flag || from_rules { PourNetPolicy::Rip } else { PourNetPolicy::Keep }
+fn resolve_pour_policy(keep: bool, from_rules: Option<bool>) -> PourNetPolicy {
+    if keep || from_rules == Some(false) { PourNetPolicy::Keep } else { PourNetPolicy::Rip }
 }
 
 /// Number of new vias per [`ViaKind`] (in `ViaKind::ALL` order).
@@ -296,7 +299,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
     let mut via_in_pad_budget: Option<u32> = None;
     let mut teardrops = a.teardrops;
     let mut rules_ripup = RipupScope::None;
-    let mut rules_pour_nets = false;
+    let mut rules_pour_nets: Option<bool> = None;
     let mut via_policy = ViaPolicy::default();
     if !a.via_types.is_empty() {
         via_policy = ViaPolicy::from_names(a.via_types.iter().map(String::as_str))
@@ -324,7 +327,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
     if a.ripup_pour_nets && !a.ripup_all && a.ripup_nets.is_empty() {
         anyhow::bail!("--ripup-pour-nets requires --ripup-all or --ripup-nets");
     }
-    let policy = resolve_pour_policy(a.ripup_pour_nets, rules_pour_nets);
+    let policy = resolve_pour_policy(a.keep_pour_net_copper, rules_pour_nets);
     let scope = resolve_ripup(a.ripup_all, &a.ripup_nets, &rules_ripup).context("--ripup-nets")?;
     let rip = ripup_with(&board, &scope, policy);
     if !rip.scope.is_none() {
@@ -609,12 +612,15 @@ mod tests {
     #[test]
     fn pour_policy_from_flag_or_rules() {
         use ferroute_board::PourNetPolicy::{Keep, Rip};
-        assert_eq!(super::resolve_pour_policy(false, false), Keep);
-        assert_eq!(super::resolve_pour_policy(true, false), Rip);
-        assert_eq!(super::resolve_pour_policy(false, true), Rip);
-        let rs = parse_rules("[routing]\nripup_pour_nets = true").expect("rules");
-        assert!(rs.ripup_pour_nets());
-        assert!(!parse_rules("").expect("empty").ripup_pour_nets());
+        // Pour-net copper is ripped by default; the flag or the rules file keep it.
+        assert_eq!(super::resolve_pour_policy(false, None), Rip);
+        assert_eq!(super::resolve_pour_policy(true, None), Keep);
+        assert_eq!(super::resolve_pour_policy(false, Some(false)), Keep);
+        assert_eq!(super::resolve_pour_policy(false, Some(true)), Rip);
+        assert_eq!(super::resolve_pour_policy(true, Some(true)), Keep);
+        let rs = parse_rules("[routing]\nripup_pour_nets = false").expect("rules");
+        assert_eq!(rs.ripup_pour_nets(), Some(false));
+        assert_eq!(parse_rules("").expect("empty").ripup_pour_nets(), None);
     }
 
     #[test]

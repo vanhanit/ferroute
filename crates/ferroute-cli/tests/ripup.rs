@@ -153,12 +153,29 @@ fn rules_file_ripup_applies_and_cli_wins() {
 const POUR: &str = "testdata/boards/pour_gnd.kicad_pcb";
 
 #[test]
-fn ripup_all_keeps_pour_net_copper_and_the_pours_stay_refilled() {
+fn ripup_all_rips_pour_net_copper_by_default_and_the_pour_stays() {
     let dir = tempfile::tempdir().expect("tmp");
     let first = dir.path().join("first.kicad_pcb");
     let second = dir.path().join("second.kicad_pcb");
     route(POUR, &first, &[]);
     let said = route(s(&first), &second, &["--ripup-all"]);
+    assert!(!said.contains("kept: owns a copper pour"), "{said}");
+    assert!(said.contains("kept 0 pour net(s)"), "{said}");
+    assert!(said.contains("pour nets are ripped too"), "{said}");
+    assert!(said.contains("completion 100.0%"), "{said}");
+    assert_drc_clean(&second);
+    let zones =
+        |p: &std::path::Path| std::fs::read_to_string(p).expect("read").matches("(zone").count();
+    assert_eq!(zones(&first), zones(&second), "the pours are preserved");
+}
+
+#[test]
+fn keep_pour_net_copper_spares_their_tracks_and_vias() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let first = dir.path().join("first.kicad_pcb");
+    let second = dir.path().join("second.kicad_pcb");
+    route(POUR, &first, &[]);
+    let said = route(s(&first), &second, &["--ripup-all", "--keep-pour-net-copper"]);
     assert!(said.contains("kept: owns a copper pour"), "{said}");
     assert!(said.contains("kept 1 pour net(s) (GND)"), "{said}");
     assert!(said.contains("completion 100.0%"), "{said}");
@@ -212,12 +229,12 @@ fn negated_ripup_pattern_rips_everything_but_the_named_net() {
 }
 
 #[test]
-fn negated_ripup_pattern_still_keeps_pour_nets() {
+fn negated_ripup_pattern_keeps_pour_nets_with_keep_pour_net_copper() {
     let dir = tempfile::tempdir().expect("tmp");
     let first = dir.path().join("first.kicad_pcb");
     let second = dir.path().join("second.kicad_pcb");
     route(POUR, &first, &[]);
-    let said = route(s(&first), &second, &["--ripup-nets", "!NOPE"]);
+    let said = route(s(&first), &second, &["--ripup-nets", "!NOPE", "--keep-pour-net-copper"]);
     assert!(said.contains("kept 1 pour net(s) (GND)"), "{said}");
     assert!(said.contains("excludes no net"), "{said}");
     assert!(!said.contains("--ripup-nets names pour net"), "GND was not named: {said}");

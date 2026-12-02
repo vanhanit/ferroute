@@ -73,14 +73,15 @@ impl RipupScope {
 
 /// What to do with nets that own a copper pour (a zone with that net on any layer).
 ///
-/// Their stitching vias and short support tracks keep the pour connected after the refill
-/// (INV-CONN-1), so removing them is opt-in.
+/// Their traces and vias are ripped like any other selected net's by default: the pours
+/// themselves are never removed and are regenerated around the new copper, and the router
+/// re-creates the plane connections (dog-bone vias). `Keep` leaves that copper as it is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PourNetPolicy {
-    /// Never remove copper of a net that owns a pour (default).
-    #[default]
+    /// Never remove copper of a net that owns a pour (`--keep-pour-net-copper`).
     Keep,
-    /// Treat pour nets like any other selected net.
+    /// Treat pour nets like any other selected net (default; the pours stay).
+    #[default]
     Rip,
 }
 
@@ -196,13 +197,13 @@ impl RipupReport {
         }
         if !self.kept_pour_nets.is_empty() {
             w.push(format!(
-                "kept: owns a copper pour (use --ripup-pour-nets to include): {}",
+                "kept: owns a copper pour (--keep-pour-net-copper): {}",
                 self.kept_pour_nets.join(", ")
             ));
         }
         if !self.named_pour_nets.is_empty() {
             w.push(format!(
-                "--ripup-nets names pour net(s) {}: their copper is still kept because they own a copper pour; pass --ripup-pour-nets to rip them (pour connectivity then depends on the router's plane fan-out)",
+                "--ripup-nets names pour net(s) {}: their copper is kept because --keep-pour-net-copper is set",
                 self.named_pour_nets.join(", ")
             ));
         }
@@ -235,11 +236,11 @@ fn drop_indices<T>(v: &mut Vec<T>, gone: &[usize]) {
     });
 }
 
-/// Removes unlocked existing tracks, arcs and vias of the nets selected by `scope`,
-/// keeping pour nets ([`PourNetPolicy::Keep`]).
+/// Removes unlocked existing tracks, arcs and vias of the nets selected by `scope`, pour
+/// nets included ([`PourNetPolicy::Rip`]); zones are never removed.
 #[must_use]
 pub fn ripup(board: &Board, scope: &RipupScope) -> Ripup {
-    ripup_with(board, scope, PourNetPolicy::Keep)
+    ripup_with(board, scope, PourNetPolicy::Rip)
 }
 
 /// [`ripup`] with an explicit [`PourNetPolicy`].
@@ -533,9 +534,20 @@ mod tests {
     }
 
     #[test]
-    fn keep_policy_spares_pour_nets_on_all() {
+    fn default_ripup_removes_pour_net_copper_but_keeps_the_pours() {
         let b = pour_board();
         let r = ripup(&b, &RipupScope::All);
+        assert!(r.board.tracks.is_empty() && r.board.vias.is_empty());
+        assert_eq!(r.report.nets, ["GND", "SIG"]);
+        assert!(r.report.kept_pour_nets.is_empty());
+        assert_eq!(r.board.zones, b.zones, "pours are never ripped");
+        assert!(r.removed.check_invariants(&b, &r.scope).is_ok());
+    }
+
+    #[test]
+    fn keep_policy_spares_pour_nets_on_all() {
+        let b = pour_board();
+        let r = ripup_with(&b, &RipupScope::All, PourNetPolicy::Keep);
         assert_eq!(names(&r.board), ["GND"]);
         assert_eq!(r.board.vias.len(), 1);
         assert_eq!(r.report.nets, ["SIG"]);
@@ -556,7 +568,7 @@ mod tests {
     #[test]
     fn explicit_pour_net_pattern_is_kept_with_a_clear_warning() {
         let b = pour_board();
-        let r = ripup(&b, &RipupScope::Nets(vec!["GND".into()]));
+        let r = ripup_with(&b, &RipupScope::Nets(vec!["GND".into()]), PourNetPolicy::Keep);
         assert!(r.removed.is_empty());
         assert_eq!(r.report.named_pour_nets, ["GND"]);
         assert!(r.report.warnings().iter().any(|w| w.contains("--ripup-nets names pour net")));

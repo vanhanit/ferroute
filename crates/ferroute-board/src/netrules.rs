@@ -50,8 +50,8 @@ pub struct RoutingSpec {
     /// Rip up existing copper before routing: `"all"`, or a list of net globs
     /// (`["USB_*", "GND"]`). The `--ripup-all` / `--ripup-nets` flags override it.
     pub ripup: Option<RipupSpec>,
-    /// Also rip up copper of nets that own a copper pour (default `false`: kept).
-    /// `--ripup-pour-nets` overrides it.
+    /// Rip up copper (traces and vias) of nets that own a copper pour too (default `true`;
+    /// the pours themselves always stay). `false` keeps it, as `--keep-pour-net-copper`.
     pub ripup_pour_nets: Option<bool>,
     /// Discover differential pairs by net name (`X+/X-`, `X_P/X_N`, `X_DP/X_DN`, `XP/XN`)
     /// where no `[[pair]]` covers them (default `true`; see [`crate::autopair`]).
@@ -401,10 +401,10 @@ impl RuleSet {
         }
     }
 
-    /// `[routing] ripup_pour_nets` (`false` when absent).
+    /// `[routing] ripup_pour_nets` (`None` when absent: pour-net copper is ripped).
     #[must_use]
-    pub fn ripup_pour_nets(&self) -> bool {
-        self.routing.as_ref().and_then(|r| r.ripup_pour_nets).unwrap_or(false)
+    pub fn ripup_pour_nets(&self) -> Option<bool> {
+        self.routing.as_ref().and_then(|r| r.ripup_pour_nets)
     }
 
     /// `[routing] teardrops` (`false` when absent).

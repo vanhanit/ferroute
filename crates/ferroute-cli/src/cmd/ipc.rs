@@ -63,8 +63,12 @@ pub enum IpcCommand {
         /// (`!PATTERN` excludes, see `ferroute route --ripup-nets`).
         #[arg(long, value_delimiter = ',', value_name = "PATTERN", conflicts_with = "ripup_all")]
         ripup_nets: Vec<String>,
-        /// Also rip up nets that own a copper pour (see `ferroute route --ripup-pour-nets`).
+        /// Keep the traces and vias of nets that own a copper pour (see `ferroute route
+        /// --keep-pour-net-copper`); by default they are ripped too, the pours stay.
         #[arg(long)]
+        keep_pour_net_copper: bool,
+        /// Accepted for compatibility: ripping pour-net copper is now the default.
+        #[arg(long, hide = true)]
         ripup_pour_nets: bool,
     },
     /// KiCad 11+: export the open (or given) board to SVG via the IPC job API.
@@ -134,6 +138,7 @@ pub fn run(c: &IpcCommand) -> Result<ExitCode> {
             teardrops,
             ripup_all,
             ripup_nets,
+            keep_pour_net_copper,
             ripup_pour_nets,
         } => {
             let mut client = connect(socket.as_ref(), Duration::from_secs(30))?;
@@ -173,9 +178,10 @@ pub fn run(c: &IpcCommand) -> Result<ExitCode> {
                 micro_in_pad: false,
                 teardrops: *teardrops,
                 no_refill_zones: false,
-                fill: super::route::FillArg::Refill,
+                fill: super::route::FillArg::Generate,
                 ripup_all: *ripup_all,
                 ripup_nets: ripup_nets.clone(),
+                keep_pour_net_copper: *keep_pour_net_copper,
                 ripup_pour_nets: *ripup_pour_nets,
                 batch: None,
             };
