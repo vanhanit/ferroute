@@ -311,3 +311,22 @@ fn inner_rings_escape_clean_when_asked() {
     assert!(rep.introduced().next().is_none());
     assert!(ferroute_drc::quality::acute_angles(&after).is_empty());
 }
+
+#[test]
+fn topological_core_routes_from_escape_ends() {
+    // Escaped balls start at their escape ends; the topological core routes them itself
+    // instead of handing every escaped net to the lattice fallback.
+    let board = bga6();
+    let tcfg = RouterConfig { core: crate::Core::Topo, ..cfg() };
+    let out = crate::route(&board, &tcfg).expect("route");
+    assert_eq!(out.stats.escape_balls, 20, "{:?}", out.stats);
+    let mut after = board;
+    after.apply(&out.edit);
+    let rep = check(&after, &DrcConfig::default());
+    assert!(rep.introduced().next().is_none(), "{:#?}", rep.introduced().collect::<Vec<_>>());
+    assert_eq!(rep.connectivity.connections_missing, 0, "{:?}", rep.connectivity.unconnected);
+    // The bound records what still falls back (it may only go down): before escape ends
+    // were reachable, all 20 escaped nets did.
+    let topo = out.stats.topo.clone().expect("topo stats");
+    assert!(topo.fallback_nets <= 2, "escaped nets went to the lattice: {topo:?}");
+}

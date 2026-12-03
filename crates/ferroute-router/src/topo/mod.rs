@@ -437,9 +437,22 @@ fn round(
     let routable = LayerSet(layers.iter().fold(0, |m, l| m | LayerSet::single(*l).0));
     // Piece of every pad (the channel graph lists the space's static items first).
     let mut pad_piece: std::collections::BTreeMap<PadId, u32> = std::collections::BTreeMap::new();
+    // Piece of every fixed track end (an escape end lies on its last escape track).
+    let mut end_piece: std::collections::BTreeMap<(Point, LayerId, NetId), u32> =
+        std::collections::BTreeMap::new();
     for (k, it) in space.st.items.iter().enumerate() {
-        if let ferroute_drc::ItemRef::Pad(p) = it.item {
-            pad_piece.insert(p, u32::try_from(k).unwrap_or(NONE));
+        let k = u32::try_from(k).unwrap_or(NONE);
+        match it.item {
+            ferroute_drc::ItemRef::Pad(p) => {
+                pad_piece.insert(p, k);
+            }
+            ferroute_drc::ItemRef::Track(ti) => {
+                let t = &work.tracks[ti as usize];
+                for p in [t.start, t.end] {
+                    end_piece.entry((p, t.layer, t.net)).or_insert(k);
+                }
+            }
+            _ => {}
         }
     }
     let detail = crate::island_detail(work, &cfg.stitch_nets);
@@ -468,18 +481,31 @@ fn round(
                 let id = |terms: &Vec<Term>| u32::try_from(terms.len()).unwrap_or(NONE);
                 if let Some(e) = escapes.iter().find(|e| e.pad == pad) {
                     if routable.contains(e.end.layer) && !used_ends.contains(&e.end.point) {
+                        // The end lies inside its last escape track's octagon: the terminal
+                        // is where the continuation leaves it (owned by that track, as a pad
+                        // break-out by its pad), else every channel from it is closed. The
+                        // anchor stub continues the escape straight to it.
+                        let heading = e.end.heading.opposite();
+                        let core = end_piece
+                            .get(&(e.end.point, e.end.layer, net))
+                            .copied()
+                            .unwrap_or(NONE);
+                        let at = space.st.items.get(core as usize).map_or(e.end.point, |it| {
+                            let (dx, dy) = heading.delta();
+                            breakout(&it.hull, e.end.point, (i64::from(dx), i64::from(dy)))
+                        });
                         ts.push(id(&terms));
                         terms.push(Term {
                             net,
                             island: gi,
                             pad: Some(pad),
-                            at: e.end.point,
+                            at,
                             layers: LayerSet::single(e.end.layer),
-                            heading: Some(e.end.heading.opposite()),
-                            anchor: None,
+                            heading: Some(heading),
+                            anchor: (at != e.end.point).then_some(e.end.point),
                             via_in_pad: false,
                             axes: 0,
-                            core: NONE,
+                            core,
                         });
                     }
                     continue;
@@ -673,6 +699,7 @@ fn round(
             neg.sk.overflow(&graph, unit, ref_geom.clearance as f64, f64::from(cfg.hist_fac));
         stats.overflow = over;
         let unrouted: usize = net_failed.iter().sum();
+        tracing::debug!(unrouted, overflow = over, pres, "topo negotiation iteration");
         // Done when nothing overflows and no more connections were won this iteration.
         if over <= 0.0 && (unrouted == 0 || unrouted >= last_unrouted) {
             break;
