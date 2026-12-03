@@ -323,3 +323,38 @@ proptest::proptest! {
         proptest::prop_assert!(missing <= lmiss, "topo misses {missing}, lattice {lmiss}");
     }
 }
+
+/// A second stub may leave a pad centre that a realised wire of its net already ends at,
+/// when the two meet there at 90° or more (adjacent copper, no acid trap); a sharper angle
+/// stays illegal.
+#[test]
+fn stubs_share_their_pad_centre_at_right_angles() {
+    let mut b = BoardBuilder::new(mm(20), mm(20), 2);
+    let n = b.net("N");
+    b.smd2("R1", Point::new(mm(10), mm(10)), 0.0, n, NetId::NONE);
+    let board = b.build();
+    let pad = board.pad_ids().find(|&p| board.pad(p).net == n).expect("pad");
+    let c = board.pad_position(pad);
+    let mut space = Space::new(&board);
+    let w = 250_000;
+    let track = |a: Point, e: Point| Track {
+        start: a,
+        end: e,
+        width: w,
+        layer: LayerId(0),
+        net: n,
+        locked: false,
+        origin: Origin::Routed,
+    };
+    // A realised wire leaves the pad centre to the north.
+    space.add_track(&track(c, c + Point::new(0, -mm(3))));
+    // Directions away from the resistor's other pad (net NONE, to the east).
+    let anchors = [c];
+    let west = c + Point::new(-mm(1), 0);
+    let south = c + Point::new(0, mm(1));
+    let north_west = c + Point::new(-mm(1), -mm(1));
+    assert!(space.track_ok(n, LayerId(0), west, c, w, &anchors), "90° at the pad centre");
+    assert!(space.track_ok(n, LayerId(0), south, c, w, &anchors), "180° at the pad centre");
+    assert!(!space.track_ok(n, LayerId(0), north_west, c, w, &anchors), "45° is an acid trap");
+    assert!(!space.track_ok(n, LayerId(0), west, c, w, &[]), "only at an anchor");
+}

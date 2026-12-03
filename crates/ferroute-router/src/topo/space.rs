@@ -27,6 +27,22 @@ fn same_net(a: NetId, b: NetId) -> bool {
     a == b && a != NetId::NONE
 }
 
+/// Do two same-net segments only meet at a shared end that is an anchor (a pad centre),
+/// at 90° or more? Such copper is adjacent (one node, no overlap) and forms no acid trap;
+/// two straight segments diverging at ≥ 90° touch nowhere else.
+fn meets_square_at_anchor(s: (Point, Point), o: (Point, Point), anchors: &[Point]) -> bool {
+    [(s.0, s.1), (s.1, s.0)].into_iter().any(|(p, sf)| {
+        anchors.contains(&p)
+            && [(o.0, o.1), (o.1, o.0)].into_iter().any(|(q, of)| {
+                let (u, v) = (sf - p, of - p);
+                q == p
+                    && u != Point::ORIGIN
+                    && v != Point::ORIGIN
+                    && i128::from(u.x) * i128::from(v.x) + i128::from(u.y) * i128::from(v.y) <= 0
+            })
+    })
+}
+
 /// Fixed obstacles plus the copper realised so far.
 pub struct Space<'a> {
     pub(crate) st: Statics<'a>,
@@ -222,7 +238,10 @@ impl<'a> Space<'a> {
                 if self.reservation.get(id as usize).copied().unwrap_or(false) {
                     continue;
                 }
-                if sh.clearance_violated(&hull, 0) && !foot.is_some_and(|f| covers(&sh, f)) {
+                if sh.clearance_violated(&hull, 0)
+                    && !foot.is_some_and(|f| covers(&sh, f))
+                    && !meets_square_at_anchor((a, b), (s.a, s.b), anchors)
+                {
                     return false;
                 }
             } else {
