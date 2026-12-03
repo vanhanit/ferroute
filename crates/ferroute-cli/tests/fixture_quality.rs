@@ -167,3 +167,21 @@ fn synthetic_ci_suite_pad_wraps_are_bounded() {
         check_wraps(&spec.name, &res.board_after, 0);
     }
 }
+
+#[test]
+fn topo_core_meets_the_fixture_rules() {
+    // `--core topo` keeps every fixture's electrical rules (strict) and stays free of acid
+    // traps, in fixed placement and with nudging, wherever the lattice core does.
+    for name in ["demo_2layer", "bus_match", "diff_pair"] {
+        let rules = format!("testdata/rules/{name}.toml");
+        let base = ["--core", "topo", "--rules", rules.as_str(), "--strict-rules"];
+        for extra in [&[][..], &["--allow-move"][..]] {
+            if name == "bus_match" && !extra.is_empty() {
+                continue; // nudging changes the reachable match lengths (as for the lattice)
+            }
+            let args: Vec<&str> = base.iter().chain(extra).copied().collect();
+            let b = route(name, &args);
+            assert!(ferroute_drc::quality::acute_angles(&b).is_empty(), "{name} {extra:?}");
+        }
+    }
+}

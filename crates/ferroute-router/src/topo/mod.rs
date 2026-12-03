@@ -949,10 +949,12 @@ pub fn route(board: &Board, cfg: &RouterConfig) -> Result<RouteOutcome, RouteErr
     out.failed.sort_unstable();
     out.failed.dedup();
     out.timings.negotiation_ms = t0.elapsed().as_secs_f64() * 1e3;
-    // Never less complete than the lattice alone.
-    if !out.failed.is_empty() && cfg.topo.fallback {
+    // Never less complete than the lattice alone, and never breaking a hard rule the
+    // lattice keeps (the lattice fallback on top of topological copper can detour).
+    let own = grade(board, &out.edit);
+    if (own.missing > 0 || own.hard_rules > 0) && cfg.topo.fallback {
         let lat = crate::route_passes(board, &lattice_cfg)?;
-        if missing(board, &lat.edit) < missing(board, &out.edit) {
+        if grade(board, &lat.edit) < own {
             let mut lat = lat;
             let mut s = out.stats.topo.take().unwrap_or_default();
             s.lattice_kept = true;
@@ -986,8 +988,18 @@ fn pad_axes_used(board: &Board, tracks: &[Track]) -> Vec<(PadId, Dir8)> {
     out
 }
 
-/// Connections still missing on `board` with `edit` applied.
-fn missing(board: &Board, edit: &BoardEdit) -> usize {
+/// How good a routed result is, best first: missing connections, then hard rule
+/// violations (lengths beyond `length_max`, via counts beyond `max_vias`; length tuning
+/// cannot repair either).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Grade {
+    missing: usize,
+    hard_rules: usize,
+}
+
+/// Grades `board` with `edit` applied.
+fn grade(board: &Board, edit: &BoardEdit) -> Grade {
+    use ferroute_drc::rules::IssueKind;
     let mut after = board.clone();
     after.apply(edit);
     let rep = ferroute_drc::check(
@@ -1002,7 +1014,15 @@ fn missing(board: &Board, edit: &BoardEdit) -> usize {
             ..ferroute_drc::DrcConfig::default()
         },
     );
-    rep.connectivity.connections_missing
+    let hard_rules = ferroute_drc::rules::check_constraints(&after)
+        .iter()
+        .filter(|i| match i.kind {
+            IssueKind::Length { actual, max, .. } => max.is_some_and(|m| actual > m),
+            IssueKind::ViaCount { .. } => true,
+            _ => false,
+        })
+        .count();
+    Grade { missing: rep.connectivity.connections_missing, hard_rules }
 }
 
 #[cfg(test)]
