@@ -11,6 +11,7 @@ NATIVE       ?= 0
 KICAD_IMAGE  ?= kicad/kicad:10.0.8@sha256:3f4a01786dfbe803a65f345c3342b765db9add913f5e9448f8356793714ddc34
 NODE_IMAGE   ?= node:24.22.3-trixie-slim@sha256:af02d57b57719b9657a45199a79264a9437940cd55b3c7b3fc99615654f124a0
 RUNTIME_TAG  ?= ferroute:local
+CORE         ?= lattice
 BOARDS       := $(basename $(notdir $(wildcard testdata/boards/*.kicad_pcb)))
 UID_GID      := $(shell id -u):$(shell id -g)
 PWD_         := $(CURDIR)
@@ -91,8 +92,8 @@ sonar-up: ## Start local SonarQube (http://localhost:9000)
 sonar-down: ## Stop local SonarQube
 	$(DOCKER) compose --profile sonar down
 
-e2e: ## Route every testdata board (with testdata/rules/<board>.toml if present), then run ferroute's DRC
-	$(call RUN,cargo build --release --locked -p ferroute-cli && mkdir -p out && for f in testdata/boards/*.kicad_pcb; do n=$$(basename $$f .kicad_pcb); echo "== $$n"; r=""; [ -f testdata/rules/$$n.toml ] && r="--rules testdata/rules/$$n.toml --strict-rules"; $(TGT)/release/ferroute route $$f -o out/$$n.routed.kicad_pcb --report out/$$n.json --svg out/$$n.svg --seed 1 $$r || exit 1; $(TGT)/release/ferroute drc out/$$n.routed.kicad_pcb --fail-on-violation; done)
+e2e: ## Route every testdata board (with testdata/rules/<board>.toml if present; CORE=topo for the topological core), then run ferroute's DRC
+	$(call RUN,cargo build --release --locked -p ferroute-cli && mkdir -p out && for f in testdata/boards/*.kicad_pcb; do n=$$(basename $$f .kicad_pcb); echo "== $$n"; r=""; [ -f testdata/rules/$$n.toml ] && r="--rules testdata/rules/$$n.toml --strict-rules"; $(TGT)/release/ferroute route $$f -o out/$$n.routed.kicad_pcb --report out/$$n.json --svg out/$$n.svg --seed 1 --core $(CORE) $$r || exit 1; $(TGT)/release/ferroute drc out/$$n.routed.kicad_pcb --fail-on-violation; done)
 
 kicad10-drc: ## Independent KiCad 10 DRC on routed boards (run `make e2e` first)
 	@test -n "$(BOARDS)" || { echo "no boards in testdata/boards"; exit 1; }

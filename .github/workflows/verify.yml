@@ -153,6 +153,8 @@ jobs:
             rules=()
             [ -f "testdata/rules/$n.toml" ] && rules=(--rules "testdata/rules/$n.toml" --strict-rules)
             ./bin/ferroute route "$f" -o "out/$n.routed.kicad_pcb" --report "out/$n.json" --svg "out/$n.svg" --seed 1 "${rules[@]}"
+            # The opt-in topological core must produce KiCad-clean boards too.
+            ./bin/ferroute route "$f" -o "out/$n-topo.routed.kicad_pcb" --report "out/$n-topo.json" --seed 1 --core topo "${rules[@]}"
           done
       - name: KiCad DRC
         shell: bash
