@@ -86,13 +86,27 @@ The whole suite takes 16.0 min with the lattice and 66.6 min with topo.
   finish lower.
 - **Runtime.** Topo is 2–11× slower on the BGA and mixed boards.
 
+### KiCad 10 DRC
+
+`kicad-cli pcb drc` (KiCad 10.0.8, error severity) reports no violation and no unconnected
+item on 39 topo-routed boards:
+- every fixture in fixed placement, with its `testdata/rules` file and `--strict-rules`;
+- every fixture with nudging;
+- the 21 records of the ci bench (`--write-boards`), each checked with its fixture's
+  project rules.
+
+The required `kicad10` CI lane routes every fixture with both cores and checks both
+(`make e2e kicad10-drc CORE=topo` locally).
+
 ## Where the topological core stands
 
 - **Sound.** The core introduces no DRC violation and no acid trap on any benchmark board
   or in the `topo_never_introduces_violations` property test. One router call is never
   less complete than the lattice on the same input (best-of). The engine's later passes
   (nudge/LNS rounds, the escape best-of, pour repair) start from that result, so the
-  pipeline's final completion can still differ from a lattice-only run. The output is
+  pipeline's final completion can still differ from a lattice-only run. Best-of also
+  counts hard rule violations (beyond `length_max` or `max_vias`), so every ruled fixture
+  routes under `--strict-rules` with topo, as it does with the lattice. The output is
   deterministic and independent of the thread count.
 - **Not yet better.** The topological core uses no more vias than the lattice on most
   records (0 instead of 5 on `ci-s2-small`, 11 instead of 15 on `ci-s2-medium`). It is
@@ -121,4 +135,3 @@ The whole suite takes 16.0 min with the lattice and 66.6 min with topo.
 - **Runtime on dense boards.** Profile the rounds on `bga_256_4l` and `bga_484_6l`
   (`--log ferroute_router::topo=debug` prints `graph_ms`, `negotiate_ms` and `realise_ms`
   per round) and cut the work that does not reach the final result.
-- **KiCad DRC lane.** Add `--core topo` outputs to `make kicad10-drc`.

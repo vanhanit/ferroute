@@ -390,9 +390,10 @@ wire is octilinear, and legality stays the oracle's exact predicates.
 * **Fallback and best-of.** A net the core leaves incomplete loses its topological copper
   and is routed whole by the lattice on top of the rest. Pad axes already used are passed
   as `taken_dirs`, and a lattice route never joins topological copper of its own net. If
-  the outcome is still incomplete, a pure lattice pass runs and the more complete result
-  wins. One router call is therefore never less complete than the lattice on the same
-  input. The engine's later passes (nudge/LNS rounds, the escape best-of, pour repair)
+  the outcome is still incomplete, or breaks a hard rule (a length beyond `length_max`, a
+  via count beyond `max_vias`), a pure lattice pass runs. The better result by (missing
+  connections, hard rule violations) wins. One router call is therefore never less
+  complete than the lattice on the same input, nor worse on those rules. The engine's later passes (nudge/LNS rounds, the escape best-of, pour repair)
   start from that result and can still end lower than a lattice-only pipeline (seen on
   `bga_484_6l` before the negotiation stall-limit fix, `docs/TOPO.md`).
 
