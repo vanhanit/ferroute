@@ -414,8 +414,9 @@ struct Round {
 const SKETCH_POPS: usize = 80_000;
 /// Search effort of one wire realisation (popped states).
 const WIRE_POPS: usize = 40_000;
-/// Negotiation iterations without improvement before it stops.
-const STALE_ITERATIONS: u32 = 3;
+/// Negotiation iterations without improvement before it stops. Small boards can still
+/// improve after several flat iterations (`demo_dru` needs five), so keep a margin.
+const STALE_ITERATIONS: u32 = 6;
 
 /// One topological round on `work` (whose copper is all fixed): terminals, channel graph,
 /// negotiated sketch and realisation for `nets` (all when `None`).
@@ -820,8 +821,6 @@ pub fn route(board: &Board, cfg: &RouterConfig) -> Result<RouteOutcome, RouteErr
     let real_vias: Vec<Via> =
         acc_vias.into_iter().filter(|v| !incomplete.contains(&v.net)).collect();
     let fills = ferroute_drc::zones::fill_polys(&work);
-    let all = work.all_layers();
-    let _ = all;
     // The core's copper (links and escapes come with it), polished by the guarded passes.
     let mut topo_edit = BoardEdit {
         new_tracks: links
