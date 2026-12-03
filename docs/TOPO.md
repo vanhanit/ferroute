@@ -27,29 +27,29 @@ fixture runs twice, with nudging and in fixed placement (`-fixed`).
 with nudging and in fixed placement (`-fixed`). Every record is 100 % complete and
 DRC-clean with either core:
 
-| board | completion lattice / topo | DRC | wirelength lattice → topo (mm) | vias lattice → topo |
-|---|---|---|---|---|
-| ci-s2-medium | 100 % / 100 % | clean | 347.2 → 373.7 (+7.6 %) | 15 → 11 |
-| ci-s2-small | 100 % / 100 % | clean | 166.3 → 184.2 (+10.7 %) | 5 → 0 |
-| ci-s4-medium | 100 % / 100 % | clean | 414.2 → 452.9 (+9.3 %) | 11 → 16 |
-| bga_planes | 100 % / 100 % | clean | 398.8 → 451.2 (+13.1 %) | 50 → 50 |
-| bga_planes-fixed | 100 % / 100 % | clean | 398.8 → 451.2 (+13.1 %) | 50 → 50 |
-| bus_match | 100 % / 100 % | clean | 181.7 → 194.6 (+7.1 %) | 3 → 2 |
-| bus_match-fixed | 100 % / 100 % | clean | 195.1 → 194.6 (-0.2 %) | 2 → 2 |
-| copper_logo | 100 % / 100 % | clean | 317.5 → 322.6 (+1.6 %) | 6 → 7 |
-| copper_logo-fixed | 100 % / 100 % | clean | 349.4 → 355.7 (+1.8 %) | 7 → 7 |
-| demo_2layer | 100 % / 100 % | clean | 321.7 → 330.1 (+2.6 %) | 6 → 7 |
-| demo_2layer-fixed | 100 % / 100 % | clean | 339.4 → 348.1 (+2.6 %) | 8 → 6 |
-| demo_dru | 100 % / 100 % | clean | 314.8 → 307.2 (-2.4 %) | 6 → 9 |
-| demo_dru-fixed | 100 % / 100 % | clean | 354.7 → 347.5 (-2.0 %) | 7 → 7 |
-| diff_pair | 100 % / 100 % | clean | 109.6 → 109.6 (+0.0 %) | 1 → 1 |
-| diff_pair-fixed | 100 % / 100 % | clean | 109.6 → 109.6 (+0.0 %) | 1 → 1 |
-| legacy_v9_numeric | 100 % / 100 % | clean | 18.2 → 18.5 (+1.4 %) | 0 → 0 |
-| legacy_v9_numeric-fixed | 100 % / 100 % | clean | 18.2 → 18.5 (+1.4 %) | 0 → 0 |
-| pour_block | 100 % / 100 % | clean | 18.2 → 18.5 (+1.4 %) | 0 → 0 |
-| pour_block-fixed | 100 % / 100 % | clean | 18.2 → 18.5 (+1.4 %) | 0 → 0 |
-| pour_gnd | 100 % / 100 % | clean | 18.2 → 18.5 (+1.4 %) | 0 → 0 |
-| pour_gnd-fixed | 100 % / 100 % | clean | 18.2 → 18.5 (+1.4 %) | 0 → 0 |
+| board | completion lattice / topo | DRC | wirelength lattice → topo (mm) | vias lattice → topo | runtime lattice → topo (s) |
+|---|---|---|---|---|---|
+| ci-s2-medium | 100 % / 100 % | clean | 347.2 → 373.7 (+7.6 %) | 15 → 11 | 1.1 → 1.3 |
+| ci-s2-small | 100 % / 100 % | clean | 166.3 → 184.2 (+10.7 %) | 5 → 0 | 0.7 → 0.4 |
+| ci-s4-medium | 100 % / 100 % | clean | 414.2 → 452.9 (+9.3 %) | 11 → 16 | 2.0 → 1.2 |
+| bga_planes | 100 % / 100 % | clean | 398.8 → 451.2 (+13.1 %) | 50 → 50 | 3.6 → 4.4 |
+| bga_planes-fixed | 100 % / 100 % | clean | 398.8 → 451.2 (+13.1 %) | 50 → 50 | 1.9 → 4.5 |
+| bus_match | 100 % / 100 % | clean | 181.7 → 194.6 (+7.1 %) | 3 → 2 | 0.5 → 0.2 |
+| bus_match-fixed | 100 % / 100 % | clean | 195.1 → 194.6 (−0.2 %) | 2 → 2 | 0.3 → 0.1 |
+| copper_logo | 100 % / 100 % | clean | 317.5 → 322.6 (+1.6 %) | 6 → 7 | 1.2 → 1.5 |
+| copper_logo-fixed | 100 % / 100 % | clean | 349.4 → 355.8 (+1.8 %) | 7 → 7 | 0.8 → 0.7 |
+| demo_2layer | 100 % / 100 % | clean | 321.7 → 330.1 (+2.6 %) | 6 → 7 | 0.9 → 0.7 |
+| demo_2layer-fixed | 100 % / 100 % | clean | 339.4 → 348.1 (+2.6 %) | 8 → 6 | 0.6 → 0.4 |
+| demo_dru | 100 % / 100 % | clean | 314.8 → 307.2 (−2.4 %) | 6 → 9 | 1.7 → 0.7 |
+| demo_dru-fixed | 100 % / 100 % | clean | 354.7 → 347.5 (−2.0 %) | 7 → 7 | 0.9 → 0.4 |
+| diff_pair | 100 % / 100 % | clean | 109.6 → 109.6 (+0.0 %) | 1 → 1 | 0.0 → 0.0 |
+| diff_pair-fixed | 100 % / 100 % | clean | 109.6 → 109.6 (+0.0 %) | 1 → 1 | 0.0 → 0.0 |
+| legacy_v9_numeric | 100 % / 100 % | clean | 18.2 → 18.5 (+1.4 %) | 0 → 0 | 0.0 → 0.0 |
+| legacy_v9_numeric-fixed | 100 % / 100 % | clean | 18.2 → 18.5 (+1.4 %) | 0 → 0 | 0.0 → 0.0 |
+| pour_block | 100 % / 100 % | clean | 18.2 → 18.5 (+1.4 %) | 0 → 0 | 0.0 → 0.0 |
+| pour_block-fixed | 100 % / 100 % | clean | 18.2 → 18.5 (+1.4 %) | 0 → 0 | 0.0 → 0.0 |
+| pour_gnd | 100 % / 100 % | clean | 18.2 → 18.5 (+1.4 %) | 0 → 0 | 0.0 → 0.0 |
+| pour_gnd-fixed | 100 % / 100 % | clean | 18.2 → 18.5 (+1.4 %) | 0 → 0 | 0.0 → 0.0 |
 
 Topo is not longer on 5 of 21 records and uses no more vias on 17 of 21.
 
@@ -58,10 +58,12 @@ topological signal wires are 13 % longer there.
 
 ## Where the topological core stands
 
-- **Sound.** The core introduces no DRC violation and no acid trap, and is never less
-  complete than the lattice. This holds on every benchmark board and in the
-  `topo_never_introduces_violations` property test. Its output is deterministic and
-  independent of the thread count.
+- **Sound.** The core introduces no DRC violation and no acid trap on any benchmark board
+  or in the `topo_never_introduces_violations` property test. One router call is never
+  less complete than the lattice on the same input (best-of). The engine's later passes
+  (nudge/LNS rounds, the escape best-of, pour repair) start from that result, so the
+  pipeline's final completion can still differ from a lattice-only run. The output is
+  deterministic and independent of the thread count.
 - **Not yet better.** The topological core uses no more vias than the lattice on most
   records (0 instead of 5 on `ci-s2-small`, 11 instead of 15 on `ci-s2-medium`). It is
   shorter on `demo_dru`, but longer on most other boards (up to +13 %). The default
