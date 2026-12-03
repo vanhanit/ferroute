@@ -56,6 +56,36 @@ Topo is not longer on 5 of 21 records and uses no more vias on 17 of 21.
 On `bga_planes` both cores give every plane ball its own dog-bone via (50 vias each). The
 topological signal wires are 13 % longer there.
 
+### Dense suite
+
+`ferroute bench --suite dense` (seed 1, nudging), with both cores. Every record is
+DRC-clean with either core:
+
+| board | completion lattice / topo | DRC | wirelength lattice → topo (mm) | vias lattice → topo | runtime lattice → topo (s) |
+|---|---|---|---|---|---|
+| bga_256_4l | 95.7 % / 97.3 % | clean | 1351.1 → 1693.4 (+25.3 %) | 392 → 437 | 80.7 → 913.1 |
+| bga_484_6l | 99.7 % / 99.7 % | clean | 1445.1 → 1445.1 (+0.0 %) | 611 → 611 | 794.2 → 2916.5 |
+| mixed_8l | 100 % / 100 % | clean | 5161.9 → 5419.6 (+5.0 %) | 377 → 407 | 83.0 → 162.7 |
+| qfn_dense_2l | 100 % / 100 % | clean | 567.7 → 531.1 (−6.4 %) | 34 → 34 | 4.9 → 5.1 |
+
+The whole suite takes 16.0 min with the lattice and 66.6 min with topo.
+
+- **Topo wins:**
+  - On `bga_256_4l`, topo routes six more connections (361 instead of 355 of 371).
+  - On `qfn_dense_2l`, its wires are 6.4 % shorter with the same via count.
+- **Topo loses:**
+  - On `bga_256_4l`, its copper is 25 % longer and it uses 45 more vias. Part of this is
+    the six extra connections. The engine also moved no parts with topo, against 123 with
+    the lattice.
+  - On `mixed_8l`, it is 5 % longer and uses 30 more vias.
+- **`bga_484_6l`** ends with exactly the lattice's result (completion, wirelength and
+  vias) after 3.7× the runtime.
+- **Pipeline effect.** Before the negotiation stall-limit fix (stall limit 3),
+  `bga_484_6l` ended at 99.1 % with topo against 99.7 % with the lattice. Best-of holds per
+  router call. The engine's later passes start from a different first result and can
+  finish lower.
+- **Runtime.** Topo is 2–11× slower on the BGA and mixed boards.
+
 ## Where the topological core stands
 
 - **Sound.** The core introduces no DRC violation and no acid trap on any benchmark board
@@ -66,10 +96,13 @@ topological signal wires are 13 % longer there.
   deterministic and independent of the thread count.
 - **Not yet better.** The topological core uses no more vias than the lattice on most
   records (0 instead of 5 on `ci-s2-small`, 11 instead of 15 on `ci-s2-medium`). It is
-  shorter on `demo_dru`, but longer on most other boards (up to +13 %). The default
-  therefore stays `lattice` (the flip rule is in the opening paragraph).
-- **Typical outcome of a round.** About 55–70 % of the sketched connections are realised in
-  the first round, and further rounds recover part of the rest. Nets still open after three
+  shorter on `demo_dru`, `demo_dru-fixed`, `bus_match-fixed` and `qfn_dense_2l`, but longer
+  on most other boards (up to +13 % on ci, +25 % on `bga_256_4l`). It is also 2–11× slower
+  on the dense BGA and mixed boards. The default therefore stays `lattice` (the flip rule
+  is in the opening paragraph).
+- **Typical outcome of a round.** On the ci boards, about 55–70 % of the sketched
+  connections are realised in the first round, and further rounds recover part of the
+  rest. Nets still open after three
   rounds are routed whole by the lattice.
 
 ## Next steps (task #25)
@@ -85,4 +118,7 @@ topological signal wires are 13 % longer there.
 - **Pairs as fat sketch wires.** Coupled pairs are routed before the sketch, with the
   gridless centre-line, as fixed copper. Sketching them as one fat wire (room
   `2w + g + c`) would let the negotiation trade space between pairs and single nets.
+- **Runtime on dense boards.** Profile the rounds on `bga_256_4l` and `bga_484_6l`
+  (`--log ferroute_router::topo=debug` prints `graph_ms`, `negotiate_ms` and `realise_ms`
+  per round) and cut the work that does not reach the final result.
 - **KiCad DRC lane.** Add `--core topo` outputs to `make kicad10-drc`.

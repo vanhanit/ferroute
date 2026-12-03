@@ -393,8 +393,8 @@ wire is octilinear, and legality stays the oracle's exact predicates.
   the outcome is still incomplete, a pure lattice pass runs and the more complete result
   wins. One router call is therefore never less complete than the lattice on the same
   input. The engine's later passes (nudge/LNS rounds, the escape best-of, pour repair)
-  start from that result and can still end lower than a lattice-only pipeline
-  (`bga_484_6l` in `docs/TOPO.md`).
+  start from that result and can still end lower than a lattice-only pipeline (seen on
+  `bga_484_6l` before the negotiation stall-limit fix, `docs/TOPO.md`).
 
 **Invariants.**
 * INV-TOPO-1: every topological segment and via is exactly legal against everything placed
