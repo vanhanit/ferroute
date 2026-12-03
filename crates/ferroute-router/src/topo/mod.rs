@@ -405,7 +405,17 @@ struct Round {
     vias: Vec<Via>,
     /// Nets the round could not complete.
     incomplete: Vec<NetId>,
+    /// Connections sketched and realised in this round.
+    sketched: usize,
+    realised: usize,
 }
+
+/// Search effort of one sketch search (popped states).
+const SKETCH_POPS: usize = 80_000;
+/// Search effort of one wire realisation (popped states).
+const WIRE_POPS: usize = 40_000;
+/// Negotiation iterations without improvement before it stops.
+const STALE_ITERATIONS: u32 = 3;
 
 /// One topological round on `work` (whose copper is all fixed): terminals, channel graph,
 /// negotiated sketch and realisation for `nets` (all when `None`).
@@ -617,13 +627,15 @@ fn round(
     stats.via_sites += graph.sites.len();
     let mut pres = f64::from(cfg.pres_fac_first);
     let mut last_unrouted = usize::MAX;
+    let mut best = (usize::MAX, u64::MAX);
+    let mut stale = 0u32;
     for _ in 0..cfg.max_iterations.max(1) {
         stats.iterations += 1;
         let p = Params {
             unit: unit * 2.0,
             via: f64::from(cfg.via_cost) * unit,
             pres,
-            max_pops: 400_000,
+            max_pops: SKETCH_POPS,
         };
         neg.ripped_now.fill(0);
         for (k, &r) in redo.iter().enumerate() {
@@ -665,6 +677,19 @@ fn round(
             break;
         }
         last_unrouted = unrouted;
+        // Stop when neither overflow nor unrouted connections improve for a while (dense
+        // boards would otherwise run every iteration without converging).
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let now = (unrouted, (over * 1000.0).round() as u64);
+        if now < best {
+            best = now;
+            stale = 0;
+        } else {
+            stale += 1;
+            if stale >= STALE_ITERATIONS {
+                break;
+            }
+        }
         // Nets on overflow, and nets left incomplete (a rip-up may have freed their way).
         redo = plans
             .iter()
@@ -703,7 +728,7 @@ fn round(
         },
         window: cfg.topo.window,
         relax_rounds: cfg.topo.relax_rounds,
-        max_pops: 200_000,
+        max_pops: WIRE_POPS,
     };
     let negotiate_ms = t_neg.elapsed().as_secs_f64() * 1e3;
     let t_real = Instant::now();
@@ -725,7 +750,13 @@ fn round(
     incomplete.extend(plans.iter().zip(&net_failed).filter(|(_, f)| **f > 0).map(|(p, _)| p.net));
     incomplete.sort_unstable();
     incomplete.dedup();
-    Round { tracks: real.tracks, vias: real.vias, incomplete }
+    Round {
+        tracks: real.tracks,
+        vias: real.vias,
+        incomplete,
+        sketched: conns.len(),
+        realised: conns.len() - real.failed.len(),
+    }
 }
 
 /// Routes `board` with the topological core (see the module docs).
@@ -772,6 +803,11 @@ pub fn route(board: &Board, cfg: &RouterConfig) -> Result<RouteOutcome, RouteErr
         acc_vias.extend(r.vias);
         incomplete = r.incomplete;
         if incomplete.is_empty() {
+            break;
+        }
+        // A later round that realises little of its sketch will not finish the board:
+        // leave the rest to the lattice instead of spending more rounds.
+        if stats.rounds > 1 && r.realised * 4 < r.sketched {
             break;
         }
         nets = Some(incomplete.clone());
