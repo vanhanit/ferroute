@@ -358,3 +358,31 @@ fn stubs_share_their_pad_centre_at_right_angles() {
     assert!(!space.track_ok(n, LayerId(0), north_west, c, w, &anchors), "45° is an acid trap");
     assert!(!space.track_ok(n, LayerId(0), west, c, w, &[]), "only at an anchor");
 }
+
+/// Existing copper of a net is an attach target: a wire joins the free end of a dangling
+/// existing track (straight on) instead of running back to the pad it leaves from.
+#[test]
+fn wires_attach_to_existing_copper() {
+    let mut b = BoardBuilder::new(mm(40), mm(30), 2);
+    let (a, x, y) = (b.net("A"), b.net("X"), b.net("Y"));
+    b.smd2("R1", Point::new(mm(5), mm(10)), 0.0, x, a);
+    b.smd2("R2", Point::new(mm(30), mm(20)), 0.0, a, y);
+    // R1's A pad (at 5.8, 10) already has a track 15 mm east, ending free at (20.8, 10).
+    b.track(
+        Point::new(5_800_000, mm(10)),
+        Point::new(20_800_000, mm(10)),
+        250_000,
+        0,
+        a,
+        Origin::Existing,
+    );
+    let board = b.build();
+    let out = route(&board, &topo_cfg()).expect("route");
+    assert_eq!(assert_sound(&board, &out), 0, "{:?}", out.stats);
+    let t = out.stats.topo.as_ref().expect("topo stats");
+    assert_eq!(t.fallback_nets, 0, "{t:?}");
+    // From the track end to R2's A pad (29.2, 20) is about 12.6 mm octile; from R1's pad
+    // it is about 27.6 mm.
+    let len: f64 = out.edit.new_tracks.iter().map(|t| t.start.dist(t.end)).sum();
+    assert!(len < 16e6, "new copper {:.2} mm: {:?}", len / 1e6, out.edit.new_tracks);
+}

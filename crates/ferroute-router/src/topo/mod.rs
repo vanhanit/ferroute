@@ -410,6 +410,121 @@ struct Round {
     realised: usize,
 }
 
+/// An attach terminal on fixed copper of a net.
+struct CopperTerm {
+    /// Terminal vertex, clear of the track's copper by one wire half-width.
+    at: Point,
+    /// Direction the wire leaves along (straight on from a free end, or square to the
+    /// track for a T-foot).
+    heading: Dir8,
+    /// Point on the track's centre line the stub starts from.
+    anchor: Point,
+    layer: LayerId,
+    /// Channel-graph piece of the track.
+    core: u32,
+}
+
+/// Attach terminals on the fixed copper of island `gi` of `net`: the straight continuation
+/// of every free track end, and T-feet square to the track (both sides) every `sample`
+/// along octilinear tracks long enough to keep them clear of the track's ends. Each sits
+/// one wire half-width clear of the track's copper, so a following bend (≤ 90°) neither
+/// overlaps it nor forms an acid trap; points other same-net copper covers are skipped.
+fn copper_terms(
+    work: &Board,
+    net: NetId,
+    gi: usize,
+    detail: &crate::IslandDetail,
+    track_piece: &std::collections::BTreeMap<u32, u32>,
+    width: Coord,
+    sample: Coord,
+) -> Vec<CopperTerm> {
+    let mine: Vec<usize> = (0..work.tracks.len())
+        .filter(|&k| work.tracks[k].net == net && detail.track_island[k] == Some(gi))
+        .collect();
+    if mine.is_empty() {
+        return Vec::new();
+    }
+    // The net's copper: (track index or none, layers, hull).
+    let copper: Vec<(Option<usize>, LayerSet, Hull)> = work
+        .tracks
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.net == net)
+        .map(|(k, t)| (Some(k), LayerSet::single(t.layer), t.hull()))
+        .chain(work.vias.iter().filter(|v| v.net == net).map(|v| (None, v.layers, v.hull())))
+        .chain(
+            work.pad_ids()
+                .filter(|&id| work.pad(id).net == net)
+                .map(|id| (None, work.pad(id).layers, work.pad_hull(id))),
+        )
+        .collect();
+    // Other same-net copper covering `p` on `layer` (besides track `own`).
+    let covered = |p: Point, layer: LayerId, own: usize| {
+        let dot = Hull::disk(p, 0);
+        copper.iter().any(|(k, ls, h)| {
+            *k != Some(own) && ls.contains(layer) && h.clearance_violated(&dot, 0)
+        })
+    };
+    let mut out = Vec::new();
+    for k in mine {
+        let t = &work.tracks[k];
+        let Some(&core) = track_piece.get(&u32::try_from(k).unwrap_or(NONE)) else { continue };
+        let Some(dir) = Dir8::from_vector(t.end - t.start) else { continue };
+        let clear = (t.width + width) / 2 + 1;
+        // Steps of `d` (unit grid steps) that reach at least `len` nm.
+        let steps = |d: Dir8, len: Coord| {
+            if d.is_diagonal() { (len * 1000).div_euclid(1414) + 1 } else { len }
+        };
+        let off = |p: Point, d: Dir8, n: Coord| {
+            let (dx, dy) = d.delta();
+            p + Point::new(Coord::from(dx) * n, Coord::from(dy) * n)
+        };
+        for (p, d) in [(t.end, dir), (t.start, dir.opposite())] {
+            if !covered(p, t.layer, k) {
+                out.push(CopperTerm {
+                    at: off(p, d, steps(d, clear)),
+                    heading: d,
+                    anchor: p,
+                    layer: t.layer,
+                    core,
+                });
+            }
+        }
+        // T-feet: grid steps along the track, kept 2·(clear + width) from both ends.
+        let n = (t.end - t.start).x.abs().max((t.end - t.start).y.abs());
+        let margin = steps(dir, 2 * (clear + width));
+        let gap = steps(dir, sample.max(1));
+        if n < 2 * margin {
+            continue;
+        }
+        let mut at = margin;
+        let mut feet = Vec::new();
+        while at <= n - margin {
+            feet.push(at);
+            at += gap;
+        }
+        if feet.is_empty() {
+            feet.push(n / 2);
+        }
+        for s in feet {
+            let m = off(t.start, dir, s);
+            if covered(m, t.layer, k) {
+                continue;
+            }
+            for d in [Dir8::ALL[(dir.index() + 2) % 8], Dir8::ALL[(dir.index() + 6) % 8]] {
+                out.push(CopperTerm {
+                    at: off(m, d, steps(d, clear)),
+                    heading: d,
+                    anchor: m,
+                    layer: t.layer,
+                    core,
+                });
+            }
+        }
+    }
+    out
+}
+
 /// Search effort of one sketch search (popped states).
 const SKETCH_POPS: usize = 80_000;
 /// Search effort of one wire realisation (popped states).
@@ -440,6 +555,7 @@ fn round(
     // Piece of every fixed track end (an escape end lies on its last escape track).
     let mut end_piece: std::collections::BTreeMap<(Point, LayerId, NetId), u32> =
         std::collections::BTreeMap::new();
+    let mut track_piece: std::collections::BTreeMap<u32, u32> = std::collections::BTreeMap::new();
     for (k, it) in space.st.items.iter().enumerate() {
         let k = u32::try_from(k).unwrap_or(NONE);
         match it.item {
@@ -447,6 +563,7 @@ fn round(
                 pad_piece.insert(p, k);
             }
             ferroute_drc::ItemRef::Track(ti) => {
+                track_piece.insert(ti, k);
                 let t = &work.tracks[ti as usize];
                 for p in [t.start, t.end] {
                     end_piece.entry((p, t.layer, t.net)).or_insert(k);
@@ -555,6 +672,26 @@ fn round(
                         });
                     }
                 }
+            }
+            // The island's fixed copper is an attach target too.
+            let escape_ends: Vec<Point> = escapes.iter().map(|e| e.end.point).collect();
+            for ct in copper_terms(work, net, gi, &detail, &track_piece, g.width, cfg.topo.sample) {
+                if !routable.contains(ct.layer) || escape_ends.contains(&ct.anchor) {
+                    continue;
+                }
+                ts.push(u32::try_from(terms.len()).unwrap_or(NONE));
+                terms.push(Term {
+                    net,
+                    island: gi,
+                    pad: None,
+                    at: ct.at,
+                    layers: LayerSet::single(ct.layer),
+                    heading: Some(ct.heading),
+                    anchor: Some(ct.anchor),
+                    via_in_pad: false,
+                    axes: 0,
+                    core: ct.core,
+                });
             }
             islands.push(ts);
         }

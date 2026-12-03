@@ -390,7 +390,7 @@ pub fn pad_islands_with_planes(board: &Board) -> (Vec<Vec<Vec<PadId>>>, Vec<Vec<
 }
 
 /// Pad islands with plane contact and the fill structure behind it ([`island_detail`]).
-struct IslandDetail {
+pub(crate) struct IslandDetail {
     groups: Vec<Vec<Vec<PadId>>>,
     on_plane: Vec<Vec<bool>>,
     /// Union-find root of every island (parallel to `groups`).
@@ -399,6 +399,9 @@ struct IslandDetail {
     fill_root: Vec<u32>,
     /// Per net: root of the largest fill component (hub of a re-stitch), if any.
     main_root: Vec<Option<u32>>,
+    /// Per board track: index of the island (in its net's `groups`) it belongs to, if its
+    /// copper reaches a pad of its net.
+    pub(crate) track_island: Vec<Option<usize>>,
 }
 
 /// Islands of `board`. For the nets in `stitch`, `on_plane` is true only for islands joined
@@ -483,7 +486,18 @@ fn island_detail(board: &Board, stitch: &[NetId]) -> IslandDetail {
                     .collect()
             })
             .collect();
-    IslandDetail { groups, on_plane, group_root: root_of, fill_root, main_root }
+    let mut track_island: Vec<Option<usize>> = vec![None; board.tracks.len()];
+    for (k, it) in items.iter().enumerate() {
+        let ItemRef::Track(t) = it.item else { continue };
+        if it.net == NetId::NONE {
+            continue;
+        }
+        let r = uf.find(u32::try_from(k).unwrap_or(u32::MAX));
+        if let Some(slot) = track_island.get_mut(t as usize) {
+            *slot = root_of[it.net.idx()].iter().position(|&x| x == r);
+        }
+    }
+    IslandDetail { groups, on_plane, group_root: root_of, fill_root, main_root, track_island }
 }
 
 /// Routes `board` (pads at their current placements; existing copper is kept fixed).
