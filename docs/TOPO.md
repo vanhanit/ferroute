@@ -195,13 +195,27 @@ The required `kicad10` CI lane routes every fixture with both cores and checks b
 ## Next steps (task #25)
 
 - **Engine trajectory with topo.** On `bga_484_6l` the topo pipeline ends 17 % longer than
-  the lattice pipeline at equal completion, because it keeps the unmoved placement. Trace
-  the nudge rounds and the final comparison per candidate (failed nets, quality cost) for
-  both cores, then make the engine's choices monotone in the router's best-of.
+  the lattice pipeline at equal completion, because it keeps the unmoved placement. The
+  traces (`--log ferroute_engine=debug,ferroute_router::topo=debug`) show:
+  - each topo router call leaves 8–64 fewer connections open than the lattice pass on the
+    same placement, at an 8–49 % higher quality cost;
+  - the engine's candidates are very sensitive to the seed. The lattice's own nudge rounds
+    leave 14, 51 and 67 nets failed, and the window re-routes on the winner close most of
+    them: 14 failed nets ended at 2 open connections, and in the topo pipeline 23 ended at
+    2 and 29 at 11.
+
+  A one-seed dense comparison is therefore mostly noise in the engine's choices. Next:
+  rank candidates by what the window re-routes leave (or run them on the best few), and
+  compare cores over several seeds.
 - **Runtime on dense boards.** The topo share of a router call is mostly sketch
-  negotiation. Later rounds sketch many nets and realise few. Cut that work where it does
-  not reach the final result: profile with `--log ferroute_router::topo=debug`, which
-  prints `graph_ms`, `negotiate_ms` and `realise_ms` per round.
+  negotiation: 40–170 s per call on `bga_484_6l`, about 8 s per iteration. Tried and not
+  merged: stopping negotiation from the fifth iteration when overflow exceeds ten wire
+  widths per wire. It separated the boards cleanly (ci and fixtures stay ≤ 1.2 per wire,
+  dense BGAs 45–150) and left every small board byte-identical. But on `bga_484_6l` round 2
+  then negotiated more (the first call's total was unchanged), that call left 32 more
+  connections open, and the pipeline ended at 96.7 % instead of 99.7 %. The time has to
+  come from cheaper iterations (sketch search effort, incremental overflow), not from
+  fewer.
 - **Sketch topology.** Negotiated planarity sometimes sends a net through two vias where a
   straight link on one layer exists (`bus_match` GND), and the best-of then keeps the
   lattice. Cheaper crossings for nets whose detour would cost vias, or a via-aware
