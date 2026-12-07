@@ -200,6 +200,12 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
             topo_cost = topo.route.quality_cost_um(),
             lattice_missing = lat.metrics.connections_missing,
             lattice_cost = lat.route.quality_cost_um(),
+            topo_mm = topo.metrics.wirelength_mm,
+            lattice_mm = lat.metrics.wirelength_mm,
+            topo_vias = topo.metrics.vias,
+            lattice_vias = lat.metrics.vias,
+            topo_defects = ?defect_counts(&topo),
+            lattice_defects = ?defect_counts(&lat),
             keep,
             "core guard"
         );
