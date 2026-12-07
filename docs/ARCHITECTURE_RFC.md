@@ -329,7 +329,10 @@ wire is octilinear, and legality stays the oracle's exact predicates.
   `bulk_load_stable` of sorted vertices). Its vertices are:
   * obstacle octagon corners;
   * pad break-outs (where each entry axis leaves the pad's octagon);
-  * escape ends;
+  * escape ends, half a track width past the escape track's octagon;
+  * attach terminals on the fixed copper of a net's island, half a track width clear of
+    that copper: the straight continuation of every free track end, and T-feet square to
+    octilinear tracks;
   * candidate via sites: dog-bone points next to pads, plus circumcentres and incentres of
     roomy triangles, kept where an exact via check passes on a layer.
 
@@ -352,8 +355,13 @@ wire is octilinear, and legality stays the oracle's exact predicates.
   with how often their net was ripped up. Those nets are then ripped up and re-queued, and
   the route is searched again without crossings. Committed sketches are therefore always
   planar (INV-TOPO-2).
+
+  A via site holds one net, and plane drops pay for occupied sites like vias do. When
+  negotiation stops with a site still shared, a legalisation pass keeps each site for its
+  first net (the smallest id) and re-sketches the other nets with those sites closed.
 * **Rubber-band realisation** (`topo::realize`, `topo::vis`).
-  * Vias are placed first, exactly checked.
+  * Vias are placed first, exactly checked. Connections of one net that share a site
+    share its via.
   * Every used break-out reserves its stub (one pitch beyond the pad edge) for its net.
   * Wires are realised outermost first. Each is the cheapest octilinear path over the
     clearance-grown octagon corners of its sleeve's obstacles and of realised copper. The
@@ -367,6 +375,10 @@ wire is octilinear, and legality stays the oracle's exact predicates.
   * The path stays inside its topology. It may not cross a sleeve side between two real
     obstacles, and it crosses each channel inside its own *spoke slot*, which keeps the
     room of the wires ordered on either side.
+  * Same-net copper the wire does not join keeps the net's own clearance where it runs
+    alongside, so no sliver forms. Overlap is allowed only at an anchor: pad and via
+    anchors admit the segments next to the wire's ends, and an anchor on a track admits
+    only its stub.
   * Consecutive wires with disjoint regions run as parallel batches, committed in order
     (INV-DET-1).
   * Gauss–Seidel relaxation re-realises every unpinned wire against all others and keeps
@@ -374,7 +386,7 @@ wire is octilinear, and legality stays the oracle's exact predicates.
 * **Rounds.** A wire that cannot be realised leaves its connection open. The next round
   rebuilds the space and the channel graph with all realised copper fixed, so channel gaps
   are exact, and re-sketches only the open nets (three rounds by default). Partial copper
-  is kept, and later wires join it at free pad break-outs.
+  is kept, and later wires join it at free pad break-outs or at its attach terminals.
 * **Everything else is reused.**
   * Differential pairs are routed first as fixed copper. The diff-pair machinery (fans,
     offsets, via pairs, skew meanders, verification) is unchanged. Only the centre-line

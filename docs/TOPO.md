@@ -29,32 +29,73 @@ DRC-clean with either core:
 
 | board | completion lattice / topo | DRC | wirelength lattice → topo (mm) | vias lattice → topo | runtime lattice → topo (s) |
 |---|---|---|---|---|---|
-| ci-s2-medium | 100 % / 100 % | clean | 347.2 → 373.7 (+7.6 %) | 15 → 11 | 1.1 → 1.3 |
-| ci-s2-small | 100 % / 100 % | clean | 166.3 → 184.2 (+10.7 %) | 5 → 0 | 0.7 → 0.4 |
-| ci-s4-medium | 100 % / 100 % | clean | 414.2 → 452.9 (+9.3 %) | 11 → 16 | 2.0 → 1.2 |
-| bga_planes | 100 % / 100 % | clean | 398.8 → 451.2 (+13.1 %) | 50 → 50 | 3.6 → 4.4 |
-| bga_planes-fixed | 100 % / 100 % | clean | 398.8 → 451.2 (+13.1 %) | 50 → 50 | 1.9 → 4.5 |
-| bus_match | 100 % / 100 % | clean | 181.7 → 194.6 (+7.1 %) | 3 → 2 | 0.5 → 0.2 |
-| bus_match-fixed | 100 % / 100 % | clean | 195.1 → 194.6 (−0.2 %) | 2 → 2 | 0.3 → 0.1 |
-| copper_logo | 100 % / 100 % | clean | 317.5 → 322.6 (+1.6 %) | 6 → 7 | 1.2 → 1.5 |
-| copper_logo-fixed | 100 % / 100 % | clean | 349.4 → 355.8 (+1.8 %) | 7 → 7 | 0.8 → 0.7 |
-| demo_2layer | 100 % / 100 % | clean | 321.7 → 330.1 (+2.6 %) | 6 → 7 | 0.9 → 0.7 |
-| demo_2layer-fixed | 100 % / 100 % | clean | 339.4 → 348.1 (+2.6 %) | 8 → 6 | 0.6 → 0.4 |
-| demo_dru | 100 % / 100 % | clean | 314.8 → 307.2 (−2.4 %) | 6 → 9 | 1.7 → 0.7 |
-| demo_dru-fixed | 100 % / 100 % | clean | 354.7 → 347.5 (−2.0 %) | 7 → 7 | 0.9 → 0.4 |
-| diff_pair | 100 % / 100 % | clean | 109.6 → 109.6 (+0.0 %) | 1 → 1 | 0.0 → 0.0 |
-| diff_pair-fixed | 100 % / 100 % | clean | 109.6 → 109.6 (+0.0 %) | 1 → 1 | 0.0 → 0.0 |
-| legacy_v9_numeric | 100 % / 100 % | clean | 18.2 → 18.5 (+1.4 %) | 0 → 0 | 0.0 → 0.0 |
-| legacy_v9_numeric-fixed | 100 % / 100 % | clean | 18.2 → 18.5 (+1.4 %) | 0 → 0 | 0.0 → 0.0 |
-| pour_block | 100 % / 100 % | clean | 18.2 → 18.5 (+1.4 %) | 0 → 0 | 0.0 → 0.0 |
-| pour_block-fixed | 100 % / 100 % | clean | 18.2 → 18.5 (+1.4 %) | 0 → 0 | 0.0 → 0.0 |
-| pour_gnd | 100 % / 100 % | clean | 18.2 → 18.5 (+1.4 %) | 0 → 0 | 0.0 → 0.0 |
-| pour_gnd-fixed | 100 % / 100 % | clean | 18.2 → 18.5 (+1.4 %) | 0 → 0 | 0.0 → 0.0 |
+| ci-s2-medium | 100 % / 100 % | clean | 347.2 → 353.4 (+1.8 %) | 15 → 14 | 1.1 → 1.3 |
+| ci-s2-small | 100 % / 100 % | clean | 166.3 → 190.6 (+14.6 %) | 5 → 1 | 0.6 → 0.6 |
+| ci-s4-medium | 100 % / 100 % | clean | 414.2 → 414.2 (+0.0 %) | 11 → 11 | 1.9 → 3.8 |
+| bga_planes | 100 % / 100 % | clean | 398.8 → 403.1 (+1.1 %) | 50 → 52 | 3.2 → 6.8 |
+| bga_planes-fixed | 100 % / 100 % | clean | 398.8 → 403.1 (+1.1 %) | 50 → 52 | 1.6 → 2.3 |
+| bus_match | 100 % / 100 % | clean | 181.5 → 194.6 (+7.2 %) | 3 → 2 | 0.4 → 0.2 |
+| bus_match-fixed | 100 % / 100 % | clean | 195.1 → 194.6 (−0.2 %) | 2 → 2 | 0.2 → 0.1 |
+| copper_logo | 100 % / 100 % | clean | 317.5 → 312.4 (−1.6 %) | 6 → 7 | 1.1 → 1.7 |
+| copper_logo-fixed | 100 % / 100 % | clean | 341.3 → 342.8 (+0.4 %) | 7 → 8 | 0.7 → 0.9 |
+| demo_2layer | 100 % / 100 % | clean | 313.8 → 318.6 (+1.5 %) | 5 → 7 | 1.2 → 1.2 |
+| demo_2layer-fixed | 100 % / 100 % | clean | 339.4 → 340.5 (+0.3 %) | 8 → 6 | 0.5 → 0.6 |
+| demo_dru | 100 % / 100 % | clean | 314.8 → 308.8 (−1.9 %) | 6 → 8 | 1.2 → 1.3 |
+| demo_dru-fixed | 100 % / 100 % | clean | 351.2 → 348.1 (−0.9 %) | 7 → 6 | 0.7 → 0.7 |
+| diff_pair | 100 % / 100 % | clean | 109.6 → 109.6 (+0.0 %) | 1 → 1 | 0.1 → 0.0 |
+| diff_pair-fixed | 100 % / 100 % | clean | 109.6 → 109.6 (+0.0 %) | 1 → 1 | 0.1 → 0.0 |
+| legacy_v9_numeric | 100 % / 100 % | clean | 18.2 → 11.0 (−39.5 %) | 0 → 0 | 0.0 → 0.0 |
+| legacy_v9_numeric-fixed | 100 % / 100 % | clean | 18.2 → 11.0 (−39.5 %) | 0 → 0 | 0.0 → 0.0 |
+| pour_block | 100 % / 100 % | clean | 18.2 → 11.0 (−39.5 %) | 0 → 0 | 0.0 → 0.0 |
+| pour_block-fixed | 100 % / 100 % | clean | 18.2 → 11.0 (−39.5 %) | 0 → 0 | 0.0 → 0.0 |
+| pour_gnd | 100 % / 100 % | clean | 18.2 → 11.0 (−39.5 %) | 0 → 0 | 0.0 → 0.0 |
+| pour_gnd-fixed | 100 % / 100 % | clean | 18.2 → 11.0 (−39.5 %) | 0 → 0 | 0.0 → 0.0 |
 
-Topo is not longer on 5 of 21 records and uses no more vias on 17 of 21.
+Topo is not longer on 13 of 21 records and uses no more vias on 15 of 21. Over the whole
+suite it is 0.04 % longer (4408.6 → 4410.3 mm) with one more via (177 → 178), and it takes
+21.7 s against 14.7 s.
 
-On `bga_planes` both cores give every plane ball its own dog-bone via (50 vias each). The
-topological signal wires are 13 % longer there.
+- **Shorter:** the three small fixtures in both modes (−39.5 %: their existing track ends
+  free, and the wire joins it there instead of running back to its pad), `copper_logo`,
+  `demo_dru`, `demo_dru-fixed` and `bus_match-fixed`.
+- **Longer:** `ci-s2-small` (+14.6 %, but 1 via instead of 5) and `bus_match` (+7.2 %).
+  Every other record is within 2 %.
+- On `bga_planes` both cores give every plane ball its own dog-bone via. Topo uses two more
+  vias and 1.1 % more copper there.
+
+### Quality counts
+
+`ferroute route --seed 1` on the three ci boards and every fixture (with its
+`testdata/rules` file), each with nudging and in fixed placement (48 routes per core). The
+table gives the totals of the router's quality counts. The self-overlap totals leave out
+the 83 overlaps per route that the three small fixtures already have in their input copper
+(498 per core).
+
+| count | lattice | topo |
+|---|---|---|
+| wirelength (mm) | 5544.2 | 5564.1 |
+| vias | 209 | 212 |
+| slivers | 10 | 7 |
+| right-angle bends | 1 | 9 |
+| via jogs | 62 | 71 |
+| near-pad bends | 12 | 26 |
+| s-jogs | 63 | 68 |
+| self-overlaps | 15 | 30 |
+
+Two recent fixes closed most of the gap:
+- **Same-net clearance.** Topological wires used to hug their own net's copper at half a
+  track width. They now keep the net's own clearance unless they join it, which took
+  slivers from 36 to 7 and self-overlaps from 53 to 30.
+- **Metric fix.** Two connections meeting at a pad centre are no longer counted as a
+  near-pad bend. This took near-pad bends from 81 to 12 (lattice) and from 105 to 26
+  (topo).
+
+The remaining excess comes from three sources:
+- **Via sites:** triangle incentres and corners that do not line up with the traces they
+  join.
+- **Steps and knots:** sub-width steps between parallel runs, and dips around spoke slot
+  ends.
+- **Right angles:** a few around tight slot ends.
 
 ### Dense suite
 
@@ -108,16 +149,22 @@ The required `kicad10` CI lane routes every fixture with both cores and checks b
   counts hard rule violations (beyond `length_max` or `max_vias`), so every ruled fixture
   routes under `--strict-rules` with topo, as it does with the lattice. The output is
   deterministic and independent of the thread count.
-- **Not yet better.** The topological core uses no more vias than the lattice on most
-  records (0 instead of 5 on `ci-s2-small`, 11 instead of 15 on `ci-s2-medium`). It is
-  shorter on `demo_dru`, `demo_dru-fixed`, `bus_match-fixed` and `qfn_dense_2l`, but longer
-  on most other boards (up to +13 % on ci, +25 % on `bga_256_4l`). It is also 2–11× slower
-  on the dense BGA and mixed boards. The default therefore stays `lattice` (the flip rule
-  is in the opening paragraph).
+- **Not yet better.** On the ci suite topo is at parity on length and vias:
+  - 0.04 % longer over the suite, and not longer on 13 of 21 records;
+  - one via more.
+
+  Its quality counts are still worse: right-angle bends, via jogs, near-pad bends, s-jogs
+  and self-overlaps (only slivers are better). It is also about 1.5× slower on ci, and
+  2–11× slower on the dense BGA and mixed boards (dense table below). The default
+  therefore stays `lattice` (the flip rule is in the opening paragraph).
 - **Typical outcome of a round.** On the ci boards, about 55–70 % of the sketched
   connections are realised in the first round, and further rounds recover part of the
-  rest. Nets still open after three
-  rounds are routed whole by the lattice.
+  rest. Nets still open after three rounds are routed whole by the lattice. On
+  `bga_256_4l` the first round realised only 26 % of its sketch: plane drops of GND and
+  VCC piled onto shared via sites, and realisation dropped every connection whose site was
+  already taken (about 200 of 356). Sites now hold one net (a legalisation pass after
+  negotiation), plane drops pay for occupied sites, and drops of one net share a via.
+  The rest of the misses are wires that do not fit their channel (next steps).
 
 ## Next steps (task #25)
 
@@ -126,12 +173,17 @@ The required `kicad10` CI lane routes every fixture with both cores and checks b
   than the Delaunay gap model predicts. They are retried in later rounds around the
   realised copper; whatever still fails is routed by the lattice, net by net. A
   gap model that accounts for 45° crossings would reduce these misses.
-- **Attach to existing copper.** Islands joined by the board's existing copper are
-  reached only through free pad break-outs; T-attaches onto that copper would shorten
-  such connections.
 - **Pairs as fat sketch wires.** Coupled pairs are routed before the sketch, with the
   gridless centre-line, as fixed copper. Sketching them as one fat wire (room
   `2w + g + c`) would let the negotiation trade space between pairs and single nets.
+- **Via sites in line with their traces.** Sketch via sites are triangle incentres and
+  corners. A site on the line of the trace that reaches it, or on a pad axis for fan-outs,
+  would remove most of the extra via jogs.
+- **Self-overlaps and s-jogs.** The extra ones are sub-width steps between two parallel
+  runs, plus small knots where a wire dips around a spoke slot end and the polish
+  post-passes straighten the dip. Some steps are forced: the end pads are offset by less
+  than a track width, so both cores leave a step. The knots are not forced. Realising
+  them without the dip needs slot ends that allow the taut line.
 - **Runtime on dense boards.** Profile the rounds on `bga_256_4l` and `bga_484_6l`
   (`--log ferroute_router::topo=debug` prints `graph_ms`, `negotiate_ms` and `realise_ms`
   per round) and cut the work that does not reach the final result.
