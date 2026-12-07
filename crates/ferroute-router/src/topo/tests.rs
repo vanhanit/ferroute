@@ -503,3 +503,18 @@ fn plane_drops_of_a_ball_grid_share_their_dog_bone_vias() {
     // Drops beside their ball and drops sharing a via are realised, not handed on.
     assert!(4 * t.realised >= 3 * t.sketched, "{t:?}");
 }
+
+/// Negotiation that keeps its first overflow (a dense ball grid) stops after a few
+/// iterations; one that rises first and then falls (a small board) goes on.
+#[test]
+fn negotiation_without_overflow_progress_stops_early() {
+    let stops_at = |seq: &[f64]| {
+        (1..=seq.len()).find(|&k| not_converging(seq[0], seq[k - 1], u32::try_from(k).unwrap()))
+    };
+    let dense = [10_604.9, 11_428.3, 11_264.5, 9_688.1, 10_418.3, 10_237.5, 10_652.6];
+    assert_eq!(stops_at(&dense), Some(5));
+    let small = [8.09, 10.26, 10.85, 6.80, 2.47, 2.47, 2.47, 2.13];
+    assert_eq!(stops_at(&small), None);
+    assert_eq!(stops_at(&[17.7, 3.7, 3.3, 0.0]), None);
+    assert_eq!(stops_at(&[0.0; 8]), None, "nothing overflows: the stall rule decides");
+}

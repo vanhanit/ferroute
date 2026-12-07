@@ -537,6 +537,19 @@ const WIRE_POPS: usize = 40_000;
 /// Negotiation iterations without improvement before it stops. Small boards can still
 /// improve after several flat iterations (`demo_dru` needs five), so keep a margin.
 const STALE_ITERATIONS: u32 = 6;
+/// From this iteration on, negotiation whose overflow is still above
+/// [`CONVERGE_SHARE`] of its first iteration's is not converging (dense ball grids keep
+/// thousands of wires of overflow while the present cost grows a hundredfold): it stops,
+/// and realisation, the later rounds and the lattice take what it has. Small boards can
+/// rise for a few iterations before they fall (`demo_2layer` peaks at the third).
+const CONVERGE_ITERATIONS: u32 = 5;
+const CONVERGE_SHARE: f64 = 0.9;
+
+/// Has negotiation failed to converge after `iteration` iterations, with `first` the
+/// overflow after the first one and `now` the current one?
+fn not_converging(first: f64, now: f64, iteration: u32) -> bool {
+    iteration >= CONVERGE_ITERATIONS && now > 0.0 && now > CONVERGE_SHARE * first
+}
 
 /// One topological round on `work` (whose copper is all fixed): terminals, channel graph,
 /// negotiated sketch and realisation for `nets` (all when `None`).
@@ -800,7 +813,8 @@ fn round(
     let mut last_unrouted = usize::MAX;
     let mut best = (usize::MAX, u64::MAX);
     let mut stale = 0u32;
-    for _ in 0..cfg.max_iterations.max(1) {
+    let mut first_over = None;
+    for iteration in 1..=cfg.max_iterations.max(1) {
         stats.iterations += 1;
         let p = Params {
             unit: unit * 2.0,
@@ -847,6 +861,10 @@ fn round(
         tracing::debug!(unrouted, overflow = over, pres, "topo negotiation iteration");
         // Done when nothing overflows and no more connections were won this iteration.
         if over <= 0.0 && (unrouted == 0 || unrouted >= last_unrouted) {
+            break;
+        }
+        if not_converging(*first_over.get_or_insert(over), over, iteration) {
+            tracing::debug!(iteration, overflow = over, "topo negotiation not converging");
             break;
         }
         last_unrouted = unrouted;
