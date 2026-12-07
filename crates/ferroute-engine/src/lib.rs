@@ -181,18 +181,11 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
     // winning pass.
     let t0 = Instant::now();
     let mut res = if cfg.router.core == ferroute_router::Core::Topo && cfg.router.topo.best_of {
-        // Each topological router call is already never worse than the lattice on its own
-        // input, but the nudge rounds, window re-routes and pour repairs downstream start
-        // from different results with each core and can end worse. The whole lattice
-        // pipeline runs alongside (both are pure functions of their inputs).
-        let lattice = PipelineConfig {
-            router: ferroute_router::RouterConfig {
-                core: ferroute_router::Core::Lattice,
-                ..cfg.router.clone()
-            },
-            ..cfg.clone()
-        };
-        let (topo, lat) = rayon::join(|| run_passes(board, cfg), || run_passes(board, &lattice));
+        // The nudge rounds, window re-routes and pour repairs downstream start from
+        // different results with each core and can end worse, so the comparison is between
+        // whole pipelines (both pure functions of their inputs), run side by side.
+        let (own, lattice) = guard_pipelines(cfg);
+        let (topo, lat) = rayon::join(|| run_passes(board, &own), || run_passes(board, &lattice));
         let (topo, lat) = (topo?, lat?);
         let keep = topo_wins(&topo, &lat);
         tracing::debug!(
@@ -219,6 +212,20 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
 
 /// Quality counts an engineer checks by eye: slivers, right angles, via jogs, near-pad
 /// bends, s-jogs and self-overlaps.
+/// The two pipelines the core guard compares: the topological core with its own copper in
+/// every router call, and the lattice alone. The per-call best-of
+/// ([`ferroute_router::topo::TopoConfig::best_of`]) is off in the first: kept lattice copper
+/// would steer the topological pipeline down the lattice's own trajectory (on `mixed_8l`
+/// it then ended identical to the lattice), and the guard already keeps the lattice result
+/// wherever topo's is not better.
+fn guard_pipelines(cfg: &PipelineConfig) -> (PipelineConfig, PipelineConfig) {
+    let mut own = cfg.clone();
+    own.router.topo.best_of = false;
+    let mut lattice = cfg.clone();
+    lattice.router.core = ferroute_router::Core::Lattice;
+    (own, lattice)
+}
+
 fn defect_counts(r: &PipelineResult) -> [usize; 6] {
     let s = &r.route;
     [s.slivers, s.right_angle_bends, s.via_jogs, s.near_pad_bends, s.s_jogs, s.self_overlaps]
@@ -1219,6 +1226,21 @@ mod refill_tests {
 mod core_guard_tests {
     use super::*;
     use ferroute_board::builder::{BoardBuilder, mm, pt10};
+
+    /// The guard compares whole pipelines: topo's own copper in every call (no per-call
+    /// lattice pass, which would steer the topo pipeline down the lattice's trajectory)
+    /// against the lattice alone, everything else equal.
+    #[test]
+    fn the_guard_compares_topo_own_pipeline_with_the_lattice_pipeline() {
+        let mut cfg = PipelineConfig::default();
+        cfg.router.core = ferroute_router::Core::Topo;
+        cfg.router.max_iterations = 17;
+        let (own, lat) = guard_pipelines(&cfg);
+        assert_eq!(own.router.core, ferroute_router::Core::Topo);
+        assert!(!own.router.topo.best_of);
+        assert_eq!(lat.router.core, ferroute_router::Core::Lattice);
+        assert_eq!((own.router.max_iterations, lat.router.max_iterations), (17, 17));
+    }
 
     /// A routed result to vary: two parts joined by one net.
     fn result() -> PipelineResult {
