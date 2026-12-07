@@ -974,10 +974,41 @@ fn round(
 ///
 /// # Errors
 /// [`RouteError`] for invalid boards.
-#[allow(clippy::too_many_lines)]
 pub fn route(board: &Board, cfg: &RouterConfig) -> Result<RouteOutcome, RouteError> {
-    let t0 = Instant::now();
     let lattice_cfg = RouterConfig { core: Core::Lattice, ..cfg.clone() };
+    if !cfg.topo.best_of {
+        return route_own(board, cfg, &lattice_cfg);
+    }
+    // Never less complete than the lattice alone, never breaking a hard rule the lattice
+    // keeps (the lattice fallback on top of topological copper can detour), and, equally
+    // good on those, never worse by the quality cost. The pure lattice pass does not depend
+    // on the topological one, so both run at once (each is a pure function of its inputs).
+    let (out, lat) = rayon::join(
+        || route_own(board, cfg, &lattice_cfg),
+        || crate::route_passes(board, &lattice_cfg),
+    );
+    let (out, mut lat) = (out?, lat?);
+    let own = (grade(board, &out.edit), out.stats.quality_cost_um());
+    let theirs = (grade(board, &lat.edit), lat.stats.quality_cost_um());
+    tracing::debug!(?own, lattice = ?theirs, lattice_kept = theirs < own, "topo best-of");
+    if theirs < own {
+        let mut s = out.stats.topo.unwrap_or_default();
+        s.lattice_kept = true;
+        lat.stats.topo = Some(s);
+        return Ok(lat);
+    }
+    Ok(out)
+}
+
+/// The topological core alone: rounds, then the lattice fallback for the nets it leaves
+/// incomplete.
+#[allow(clippy::too_many_lines)]
+fn route_own(
+    board: &Board,
+    cfg: &RouterConfig,
+    lattice_cfg: &RouterConfig,
+) -> Result<RouteOutcome, RouteError> {
+    let t0 = Instant::now();
     let Setup { grid, pitch, vm, .. } = crate::setup(board, cfg)?;
     let layers: Vec<LayerId> = grid.layers.clone();
     let Prestage { stage, pair_tracks, pre, work, links, taken, escapes, .. } =
@@ -1159,22 +1190,6 @@ pub fn route(board: &Board, cfg: &RouterConfig) -> Result<RouteOutcome, RouteErr
     out.failed.sort_unstable();
     out.failed.dedup();
     out.timings.negotiation_ms = t0.elapsed().as_secs_f64() * 1e3;
-    // Never less complete than the lattice alone, never breaking a hard rule the lattice
-    // keeps (the lattice fallback on top of topological copper can detour), and, equally
-    // good on those, never worse by the quality cost.
-    if cfg.topo.best_of {
-        let own = (grade(board, &out.edit), out.stats.quality_cost_um());
-        let lat = crate::route_passes(board, &lattice_cfg)?;
-        let theirs = (grade(board, &lat.edit), lat.stats.quality_cost_um());
-        tracing::debug!(?own, lattice = ?theirs, lattice_kept = theirs < own, "topo best-of");
-        if theirs < own {
-            let mut lat = lat;
-            let mut s = out.stats.topo.take().unwrap_or_default();
-            s.lattice_kept = true;
-            lat.stats.topo = Some(s);
-            return Ok(lat);
-        }
-    }
     Ok(out)
 }
 
