@@ -52,6 +52,9 @@ pub struct TopoConfig {
     pub window: i64,
     /// Complete what the topological core leaves open with the lattice router.
     pub fallback: bool,
+    /// Also route with the lattice alone and keep the better result: more complete, fewer
+    /// hard-rule violations, then the lower [`crate::RouteStats::quality_cost_um`].
+    pub best_of: bool,
     /// Topological rounds (each re-sketches the nets still incomplete around the copper
     /// realised before).
     pub rounds: u32,
@@ -59,7 +62,14 @@ pub struct TopoConfig {
 
 impl Default for TopoConfig {
     fn default() -> Self {
-        Self { relax_rounds: 3, sample: 2_000_000, window: 5_000_000, fallback: true, rounds: 3 }
+        Self {
+            relax_rounds: 3,
+            sample: 2_000_000,
+            window: 5_000_000,
+            fallback: true,
+            best_of: true,
+            rounds: 3,
+        }
     }
 }
 
@@ -85,7 +95,7 @@ pub struct TopoStats {
     pub batches: usize,
     /// Nets the lattice fallback routed or completed.
     pub fallback_nets: usize,
-    /// The pure lattice pass was more complete and was kept instead.
+    /// The pure lattice pass was better (see [`TopoConfig::best_of`]) and was kept instead.
     pub lattice_kept: bool,
     /// Topological rounds run.
     pub rounds: u32,
@@ -1141,12 +1151,13 @@ pub fn route(board: &Board, cfg: &RouterConfig) -> Result<RouteOutcome, RouteErr
     out.failed.sort_unstable();
     out.failed.dedup();
     out.timings.negotiation_ms = t0.elapsed().as_secs_f64() * 1e3;
-    // Never less complete than the lattice alone, and never breaking a hard rule the
-    // lattice keeps (the lattice fallback on top of topological copper can detour).
-    let own = grade(board, &out.edit);
-    if (own.missing > 0 || own.hard_rules > 0) && cfg.topo.fallback {
+    // Never less complete than the lattice alone, never breaking a hard rule the lattice
+    // keeps (the lattice fallback on top of topological copper can detour), and, equally
+    // good on those, never worse by the quality cost.
+    if cfg.topo.best_of {
+        let own = (grade(board, &out.edit), out.stats.quality_cost_um());
         let lat = crate::route_passes(board, &lattice_cfg)?;
-        if grade(board, &lat.edit) < own {
+        if (grade(board, &lat.edit), lat.stats.quality_cost_um()) < own {
             let mut lat = lat;
             let mut s = out.stats.topo.take().unwrap_or_default();
             s.lattice_kept = true;

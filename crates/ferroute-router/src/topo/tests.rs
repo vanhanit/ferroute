@@ -316,7 +316,8 @@ proptest::proptest! {
     })]
 
     /// The topological core never introduces a DRC violation or an acid trap, keeps every
-    /// segment octilinear, and is never less complete than the lattice alone.
+    /// segment octilinear, is never less complete than the lattice alone and, equally
+    /// complete, never costs more by the quality measure.
     #[test]
     fn topo_never_introduces_violations(seed in 0u64..1_000_000, n in 2usize..24, four in proptest::bool::ANY) {
         let board = random_board(seed, n, if four { 4 } else { 2 });
@@ -327,6 +328,10 @@ proptest::proptest! {
         after.apply(&lattice.edit);
         let lmiss = check(&after, &DrcConfig::default()).connectivity.connections_missing;
         proptest::prop_assert!(missing <= lmiss, "topo misses {missing}, lattice {lmiss}");
+        if missing == lmiss {
+            let (own, lat) = (out.stats.quality_cost_um(), lattice.stats.quality_cost_um());
+            proptest::prop_assert!(own <= lat, "topo costs {own} µm, lattice {lat} µm");
+        }
     }
 }
 
@@ -488,11 +493,13 @@ fn plane_drops_of_a_ball_grid_share_their_dog_bone_vias() {
             fixed: false,
         });
     }
-    let out = route(&board, &topo_cfg()).expect("route");
+    // The core's own result (no best-of against the lattice).
+    let cfg =
+        RouterConfig { topo: TopoConfig { best_of: false, ..TopoConfig::default() }, ..topo_cfg() };
+    let out = route(&board, &cfg).expect("route");
     assert_eq!(assert_sound(&board, &out), 0, "{:?}", out.stats.topo);
     let t = out.stats.topo.as_ref().expect("topo stats");
     assert_eq!(t.via_conflicts, 0, "{t:?}");
-    assert!(!t.lattice_kept, "{t:?}");
     // Drops beside their ball and drops sharing a via are realised, not handed on.
     assert!(4 * t.realised >= 3 * t.sketched, "{t:?}");
 }
