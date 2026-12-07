@@ -359,6 +359,13 @@ wire is octilinear, and legality stays the oracle's exact predicates.
   A via site holds one net, and plane drops pay for occupied sites like vias do. When
   negotiation stops with a site still shared, a legalisation pass keeps each site for its
   first net (the smallest id) and re-sketches the other nets with those sites closed.
+
+  Negotiation stops at `max_iterations`, after six iterations without progress, or when
+  overflow after five iterations is still above 90 % of the first iteration's. Dense ball
+  grids keep thousands of wires of overflow while the present cost grows a hundredfold.
+  There the stop hands what the sketch has to legalisation, realisation, the later rounds
+  and the lattice. All three stop rules are iteration counts, so the result stays
+  deterministic.
 * **Rubber-band realisation** (`topo::realize`, `topo::vis`).
   * Vias are placed first, exactly checked. Connections of one net that share a site
     share its via.
@@ -375,10 +382,20 @@ wire is octilinear, and legality stays the oracle's exact predicates.
   * The path stays inside its topology. It may not cross a sleeve side between two real
     obstacles, and it crosses each channel inside its own *spoke slot*, which keeps the
     room of the wires ordered on either side.
+  * A headed end (a pad break-out) adds vertices on its break-out ray: where its no-turn
+    zone ends, and where the ray meets an octilinear line through the other end. A wire can
+    then turn towards a via just beside its pad without an obstacle corner to turn at.
+  * A drop to a via that other connections of its net already reach may T-attach to their
+    wires instead of running alongside them. If such a wire is given up, every connection
+    attached to it is given up too, so no copper is left dangling.
   * Same-net copper the wire does not join keeps the net's own clearance where it runs
     alongside, so no sliver forms. Overlap is allowed only at an anchor: pad and via
     anchors admit the segments next to the wire's ends, and an anchor on a track admits
     only its stub.
+  * A wire that fails inside its sleeve plus one ring of faces is retried once in the
+    sleeve plus three rings without spoke slots. A further 5 mm window try was dropped:
+    on `bga_256_4l` it took 16.7 of the 31 s of round-1 realisation and saved 4 of 440
+    wires, and on the ci boards and fixtures it changed no copper.
   * Consecutive wires with disjoint regions run as parallel batches, committed in order
     (INV-DET-1).
   * Gauss–Seidel relaxation re-realises every unpinned wire against all others and keeps
@@ -401,13 +418,20 @@ wire is octilinear, and legality stays the oracle's exact predicates.
   * The guarded gridless post-passes (`polish`) clean the result.
 * **Fallback and best-of.** A net the core leaves incomplete loses its topological copper
   and is routed whole by the lattice on top of the rest. Pad axes already used are passed
-  as `taken_dirs`, and a lattice route never joins topological copper of its own net. If
-  the outcome is still incomplete, or breaks a hard rule (a length beyond `length_max`, a
-  via count beyond `max_vias`), a pure lattice pass runs. The better result by (missing
-  connections, hard rule violations) wins. One router call is therefore never less
-  complete than the lattice on the same input, nor worse on those rules. The engine's later passes (nudge/LNS rounds, the escape best-of, pour repair)
-  start from that result and can still end lower than a lattice-only pipeline (seen on
-  `bga_484_6l` before the negotiation stall-limit fix, `docs/TOPO.md`).
+  as `taken_dirs`, and a lattice route never joins topological copper of its own net.
+  A pure lattice pass then runs as well (`TopoConfig::best_of`, on by default). The better
+  result wins by, in order:
+  * missing connections;
+  * hard rule violations (a length beyond `length_max`, a via count beyond `max_vias`);
+  * the quality cost `RouteStats::quality_cost_um`, the measure the engine ranks its
+    candidates by: wire length plus 4 mm per via and 2 mm per sliver, right angle, via
+    jog and near-pad bend.
+
+  One router call is therefore never less complete than the lattice on the same input,
+  never worse on those rules and, equal on both, never costlier. The engine's later
+  passes (nudge/LNS rounds, the escape best-of, pour repair) start from that result and
+  can still end lower than a lattice-only pipeline (seen on `bga_484_6l` before the
+  negotiation stall-limit fix, `docs/TOPO.md`).
 
 **Invariants.**
 * INV-TOPO-1: every topological segment and via is exactly legal against everything placed
@@ -418,7 +442,8 @@ wire is octilinear, and legality stays the oracle's exact predicates.
   * no introduced violation;
   * no acid trap;
   * octilinear segments;
-  * completion ≥ the lattice's.
+  * completion ≥ the lattice's;
+  * at equal completion, a quality cost ≤ the lattice's.
 
 **Status.** The core is opt-in. `docs/TOPO.md` compares it with the lattice on the
 benchmark suites. Lattice stays the default until the topological core beats it on every

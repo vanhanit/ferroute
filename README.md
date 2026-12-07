@@ -206,7 +206,8 @@ Useful `route` flags: `--allow-move`, `--movable 'R*,C*,J5'`, `--exclude 'C1*'`,
 `--accel auto|cpu|gpu|none`, `--iterations 50`, `--lns-rounds 2`, `--seed N`,
 `--rules rules.toml`, `--strict-rules`, `--via-types through,blind,micro`,
 `--core lattice|topo` (routing core: negotiated-congestion lattice, the default, or
-topological rubber-band routing with lattice fallback; also `[routing] core = "topo"` in
+topological rubber-band routing; topo completes the nets it leaves open with the lattice
+and keeps a pure lattice result where that is better; also `[routing] core = "topo"` in
 `--rules`, the flag wins),
 `--allow-via-in-pad`, `--teardrops`, `--no-refill-zones`.
 
