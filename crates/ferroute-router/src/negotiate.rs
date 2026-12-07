@@ -115,6 +115,8 @@ struct State {
     /// Per node: in-use stubs of other nets conflicting with a stub ending at the node.
     sextra: Vec<u16>,
     sconf: Vec<Vec<u32>>,
+    /// Stubs of the same net whose copper overlaps ([`crate::access::stub_clashes`]).
+    sclash: Vec<Vec<u32>>,
     snode: Vec<NodeIdx>,
     /// Number of nets whose base set contains the node.
     nb: Vec<u16>,
@@ -358,12 +360,17 @@ struct TerminalRef {
     heading: Option<Dir8>,
 }
 
-/// `true` when terminal stub `s` would duplicate a break-out already used by the route:
-/// same pad and entry direction but a different stub (overlapping copper → acid trap).
-fn duplicates_breakout(stubs: &[Stub], used: &[u32], s: Option<u32>) -> bool {
+/// `true` when stub `s` cannot join the stubs `used` of its net: it duplicates a break-out
+/// in use (same pad and direction), or its copper runs over or crosses one of them
+/// (`clash`, see [`crate::access::stub_clashes`]).
+fn unusable_breakout(stubs: &[Stub], clash: &[Vec<u32>], used: &[u32], s: Option<u32>) -> bool {
     let Some(s) = s else { return false };
     let (pad, dir) = (stubs[s as usize].pad, stubs[s as usize].dir);
-    used.iter().any(|&u| u != s && stubs[u as usize].pad == pad && stubs[u as usize].dir == dir)
+    used.iter().any(|&u| {
+        u != s
+            && ((stubs[u as usize].pad == pad && stubs[u as usize].dir == dir)
+                || clash[s as usize].contains(&u))
+    })
 }
 
 /// Headings into the stubs a route uses, at their terminal nodes.
@@ -543,7 +550,7 @@ fn route_one(
                 got.push(t.island);
                 continue;
             };
-            if !want(t.island) || duplicates_breakout(stubs, used, Some(s)) {
+            if !want(t.island) || unusable_breakout(stubs, &st.sclash, used, Some(s)) {
                 continue;
             }
             if let Some(h) = t.heading {
@@ -577,7 +584,7 @@ fn route_one(
         let ctx = Ctx { own_nodes: &own_nodes, own_edges: &own_edges, ..base };
         let (tree_nodes, tree_edges) = tree_geometry(&route.paths);
         let blocked = |s: Option<u32>| {
-            duplicates_breakout(stubs, &used_stubs, s)
+            unusable_breakout(stubs, &st.sclash, &used_stubs, s)
                 || s.is_some_and(|s| {
                     let st = &stubs[s as usize];
                     st.keepout_nodes.iter().any(|n| tree_nodes.contains(n))
@@ -678,6 +685,7 @@ pub fn negotiate(
         stub_used: vec![0; stubs.len()],
         sextra: vec![0; grid.len()],
         sconf: stub_conflicts.to_vec(),
+        sclash: crate::access::stub_clashes(stubs),
         snode: stubs.iter().map(|s| s.node).collect(),
         nb: vec![0; grid.len()],
         occ: vec![0; grid.len()],

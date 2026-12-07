@@ -124,3 +124,56 @@ fn plane_nets_reach_their_pour_with_dog_bone_vias() {
     assert!(rep.introduced().next().is_none(), "{:#?}", rep.violations);
     assert_eq!(rep.connectivity.connections_missing, 0, "{:?}", rep.connectivity);
 }
+
+/// A 4 × 4 checkerboard of GND and VCC balls (1.27 mm pitch) over non-yielding GND (In1)
+/// and VCC (In2) planes: through vias of either net would cut the other plane, so the
+/// balls join on the top layer. Connections of one net never cross each other there at
+/// 45° (INV-ROUTE-3: no acid traps), even when the route stays incomplete.
+#[test]
+fn same_net_connections_never_cross_at_an_acute_angle() {
+    use ferroute_board::builder::PadSpec;
+    use ferroute_board::{PadShape, Side};
+    use ferroute_geom::Point;
+    let mut b = BoardBuilder::new(mm(20), mm(20), 4);
+    let (gnd, vcc) = (b.net("GND"), b.net("VCC"));
+    let pitch = 1_270_000;
+    let mut pads = Vec::new();
+    for i in 0..4i64 {
+        for j in 0..4i64 {
+            pads.push(PadSpec {
+                number: format!("{}", i * 4 + j + 1),
+                local_pos: Point::new((2 * i - 3) * pitch / 2, (2 * j - 3) * pitch / 2),
+                shape: PadShape::Circle { diameter: 500_000 },
+                drill: None,
+                net: if (i + j) % 2 == 0 { gnd } else { vcc },
+            });
+        }
+    }
+    b.footprint("U1", pt10(100, 100), 0.0, Side::Front, &pads);
+    let mut board = b.build();
+    for (net, layer) in [(gnd, LayerId(1)), (vcc, LayerId(2))] {
+        board.zones.push(Zone {
+            net,
+            layers: LayerSet::single(layer),
+            outline: rect(5, 5, 195, 195),
+            cutouts: Vec::new(),
+            fills: vec![ZoneFill { layer, polys: vec![rect(5, 5, 195, 195)] }],
+            clearance: 200_000,
+            min_thickness: 200_000,
+            priority: 0,
+            pad_connection: PadConnection::ThermalRelief,
+            thermal_gap: Zone::DEFAULT_THERMAL_GAP,
+            thermal_bridge_width: Zone::DEFAULT_THERMAL_BRIDGE_WIDTH,
+            islands: Default::default(),
+            yields: false,
+            fixed: false,
+        });
+    }
+    let out = route(&board, &RouterConfig { max_iterations: 30, ..cfg() }).expect("route");
+    let mut after = board.clone();
+    after.apply(&out.edit);
+    let traps = ferroute_drc::quality::acute_angles(&after);
+    assert!(traps.is_empty(), "acid traps {traps:?}");
+    let rep = check(&after, &DrcConfig::default());
+    assert_eq!(rep.introduced().count(), 0);
+}
