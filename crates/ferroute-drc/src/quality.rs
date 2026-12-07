@@ -145,7 +145,8 @@ fn unit(v: Point) -> (i64, i64) {
 /// next to a pad? It is when `v` lies within a same-net pad's hull inflated by the track
 /// width plus clearance and the pad accepts leaving its centre directly along the
 /// post-bend direction (`Board::pad_entry_dirs`). The pad-side leg is the one whose far
-/// end is nearer the pad centre.
+/// end is nearer the pad centre. A junction at the pad centre itself is no bend: both legs
+/// already leave the centre directly (two connections of the pad).
 #[must_use]
 pub fn avoidable_pad_bend(
     board: &Board,
@@ -167,6 +168,9 @@ pub fn avoidable_pad_bend(
             return false;
         }
         let c = board.pad_position(id);
+        if v == c {
+            return false;
+        }
         let post = if prev.dist(c) <= next.dist(c) { next - v } else { prev - v };
         board.pad_entry_dirs(id).contains(&unit(post))
     })
@@ -639,6 +643,14 @@ mod tests {
     fn bend_forced_by_rectangular_pad_axes_is_fine() {
         // Square pin 1 only leaves along its axes; the diagonal after the bend is forced.
         let b = header_board(&[((100, 100), (110, 100)), ((110, 100), (150, 140))]);
+        assert!(near_pad_bends(&b).is_empty());
+    }
+
+    #[test]
+    fn two_stubs_meeting_at_the_pad_centre_are_no_bend() {
+        // Two connections leave square pin 1's centre along two of its axes (west and
+        // north): each already leaves the centre directly, so nothing is avoidable.
+        let b = header_board(&[((100, 100), (60, 100)), ((100, 100), (100, 60))]);
         assert!(near_pad_bends(&b).is_empty());
     }
 
