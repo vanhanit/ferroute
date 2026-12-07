@@ -133,21 +133,9 @@ struct Candidate {
     place: Option<PlaceResult>,
 }
 
-/// Weight of one via in the candidate cost, as equivalent trace length (µm).
-const VIA_COST_UM: u64 = 4_000;
-/// Weight of one routing-quality defect (sliver, right angle, via jog, pad-edge bend).
-const DEFECT_COST_UM: u64 = 2_000;
-
 fn quality(c: &Candidate) -> (usize, u64) {
-    // Fewer failed nets first; then one weighted cost an expert would use: wire length plus
-    // a few millimetres per via and per quality defect (vias and defects are not worth any
-    // amount of extra wire).
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let wl = (c.out.stats.wirelength_nm / 1e3) as u64;
-    let st = &c.out.stats;
-    let defects = (st.slivers + st.right_angle_bends + st.via_jogs + st.near_pad_bends) as u64;
-    let cost = wl + st.vias as u64 * VIA_COST_UM + defects * DEFECT_COST_UM;
-    (c.out.failed.len(), cost)
+    // Fewer failed nets first; then the router's weighted quality cost.
+    (c.out.failed.len(), c.out.stats.quality_cost_um())
 }
 
 fn moves_between(policy_board: &Board, placed: &Board) -> Vec<FootprintMove> {

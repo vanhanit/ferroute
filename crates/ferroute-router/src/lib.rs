@@ -335,6 +335,25 @@ pub struct RouteStats {
     pub topo: Option<topo::TopoStats>,
 }
 
+/// Weight of one via in [`RouteStats::quality_cost_um`], as equivalent trace length (µm).
+pub const VIA_COST_UM: u64 = 4_000;
+/// Weight of one routing-quality defect (sliver, right angle, via jog, pad-edge bend).
+pub const DEFECT_COST_UM: u64 = 2_000;
+
+impl RouteStats {
+    /// One weighted cost an expert would use (µm, lower is better): wire length plus a few
+    /// millimetres per via and per quality defect (sliver, right angle, via jog, pad-edge
+    /// bend). Vias and defects are not worth any amount of extra wire.
+    #[must_use]
+    pub fn quality_cost_um(&self) -> u64 {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let wl = (self.wirelength_nm / 1e3) as u64;
+        let defects =
+            (self.slivers + self.right_angle_bends + self.via_jogs + self.near_pad_bends) as u64;
+        wl + self.vias as u64 * VIA_COST_UM + defects * DEFECT_COST_UM
+    }
+}
+
 /// Wall-clock timings (not deterministic; excluded from reproducibility checks).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Timings {
