@@ -1165,7 +1165,9 @@ pub fn route(board: &Board, cfg: &RouterConfig) -> Result<RouteOutcome, RouteErr
     if cfg.topo.best_of {
         let own = (grade(board, &out.edit), out.stats.quality_cost_um());
         let lat = crate::route_passes(board, &lattice_cfg)?;
-        if (grade(board, &lat.edit), lat.stats.quality_cost_um()) < own {
+        let theirs = (grade(board, &lat.edit), lat.stats.quality_cost_um());
+        tracing::debug!(?own, lattice = ?theirs, lattice_kept = theirs < own, "topo best-of");
+        if theirs < own {
             let mut lat = lat;
             let mut s = out.stats.topo.take().unwrap_or_default();
             s.lattice_kept = true;

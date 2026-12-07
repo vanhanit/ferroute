@@ -138,6 +138,18 @@ fn quality(c: &Candidate) -> (usize, u64) {
     (c.out.failed.len(), c.out.stats.quality_cost_um())
 }
 
+fn log_candidate(what: &str, c: &Candidate, kept: bool) {
+    let (failed, cost_um) = quality(c);
+    tracing::debug!(
+        moves = c.moves.len(),
+        failed,
+        cost_um,
+        vias = c.out.stats.vias,
+        kept,
+        "{what}"
+    );
+}
+
 fn moves_between(policy_board: &Board, placed: &Board) -> Vec<FootprintMove> {
     policy_board
         .footprints
@@ -443,6 +455,7 @@ fn run_once_with(
     let (placed, place) = nudge(&policy_board, Vec::new(), 0);
     let out = ferroute_router::route(&placed, &router)?;
     let mut best = Candidate { moves: moves_between(&policy_board, &placed), placed, out, place };
+    log_candidate("nudge round 0", &best, true);
     let mut rounds = 1;
     if cfg.nudge.is_some() {
         for round in 1..=cfg.lns_rounds {
@@ -458,7 +471,9 @@ fn run_once_with(
             )?;
             let cand =
                 Candidate { moves: moves_between(&policy_board, &placed), placed, out, place };
-            if quality(&cand) < quality(&best) {
+            let better = quality(&cand) < quality(&best);
+            log_candidate("nudge round", &cand, better);
+            if better {
                 best = cand;
             }
         }
@@ -467,7 +482,9 @@ fn run_once_with(
         // Nudging may only help: after the LNS rounds, the un-nudged placement competes too.
         let out = ferroute_router::route(&policy_board, &router)?;
         let fixed = Candidate { moves: Vec::new(), placed: policy_board.clone(), out, place: None };
-        if quality(&fixed) < quality(&best) {
+        let better = quality(&fixed) < quality(&best);
+        log_candidate("un-nudged", &fixed, better);
+        if better {
             best = fixed;
         }
     }
