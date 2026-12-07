@@ -180,9 +180,63 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
     // Wall time of the whole pipeline (escape, plain and pour-repair passes), not only of the
     // winning pass.
     let t0 = Instant::now();
-    let mut res = run_passes(board, cfg)?;
+    let mut res = if cfg.router.core == ferroute_router::Core::Topo && cfg.router.topo.best_of {
+        // Each topological router call is already never worse than the lattice on its own
+        // input, but the nudge rounds, window re-routes and pour repairs downstream start
+        // from different results with each core and can end worse. The whole lattice
+        // pipeline runs alongside (both are pure functions of their inputs).
+        let lattice = PipelineConfig {
+            router: ferroute_router::RouterConfig {
+                core: ferroute_router::Core::Lattice,
+                ..cfg.router.clone()
+            },
+            ..cfg.clone()
+        };
+        let (topo, lat) = rayon::join(|| run_passes(board, cfg), || run_passes(board, &lattice));
+        let (topo, lat) = (topo?, lat?);
+        let keep = topo_wins(&topo, &lat);
+        tracing::debug!(
+            topo_missing = topo.metrics.connections_missing,
+            topo_cost = topo.route.quality_cost_um(),
+            lattice_missing = lat.metrics.connections_missing,
+            lattice_cost = lat.route.quality_cost_um(),
+            keep,
+            "core guard"
+        );
+        if keep { topo } else { lat }
+    } else {
+        run_passes(board, cfg)?
+    };
     res.metrics.runtime_ms = t0.elapsed().as_secs_f64() * 1e3;
     Ok(res)
+}
+
+/// Quality counts an engineer checks by eye: slivers, right angles, via jogs, near-pad
+/// bends, s-jogs and self-overlaps.
+fn defect_counts(r: &PipelineResult) -> [usize; 6] {
+    let s = &r.route;
+    [s.slivers, s.right_angle_bends, s.via_jogs, s.near_pad_bends, s.s_jogs, s.self_overlaps]
+}
+
+/// Does the topological pipeline's result beat the lattice pipeline's? It must be clean
+/// and, in order, leave fewer connections open or break fewer per-net rules; at equal
+/// completion and rule issues it must be no longer, use no more vias, have no more of any
+/// defect, and be strictly cheaper by the quality cost. Anything else keeps the lattice
+/// result, so `--core topo` never ends worse on any count.
+fn topo_wins(topo: &PipelineResult, lat: &PipelineResult) -> bool {
+    let key = |r: &PipelineResult| {
+        (!r.metrics.drc_clean, r.metrics.connections_missing, r.metrics.constraint_issues)
+    };
+    match key(topo).cmp(&key(lat)) {
+        std::cmp::Ordering::Less => true,
+        std::cmp::Ordering::Greater => false,
+        std::cmp::Ordering::Equal => {
+            topo.metrics.wirelength_mm <= lat.metrics.wirelength_mm
+                && topo.metrics.vias <= lat.metrics.vias
+                && defect_counts(topo).iter().zip(defect_counts(lat)).all(|(a, b)| *a <= b)
+                && topo.route.quality_cost_um() < lat.route.quality_cost_um()
+        }
+    }
 }
 
 fn run_passes(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteError> {
