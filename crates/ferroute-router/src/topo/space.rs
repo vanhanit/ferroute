@@ -11,7 +11,10 @@
 //!
 //! Same-net copper is never allowed to overlap new copper except where it covers one of
 //! the caller's *anchor* points (the pad centre a stub starts from, the foot of a
-//! T-attach, the via a run starts at): connections join only where they are meant to.
+//! T-attach, the via a run starts at): connections join only where they are meant to. An
+//! anchor on a track admits only the segment that starts there (the stub), and copper that
+//! does not join keeps the net's own clearance where it runs alongside (no slivers,
+//! [`ferroute_drc::quality::is_sliver`]).
 
 use crate::straighten::{Dynamic, Seg, Statics, covers};
 use ferroute_board::custom::{ItemCtx, ItemType};
@@ -41,6 +44,13 @@ fn meets_square_at_anchor(s: (Point, Point), o: (Point, Point), anchors: &[Point
                     && i128::from(u.x) * i128::from(v.x) + i128::from(u.y) * i128::from(v.y) <= 0
             })
     })
+}
+
+/// May new copper `(a, b)` overlap the same-net item `hull` because of an anchor? Pads and
+/// vias admit any segment near an anchor they cover (the caller limits that to the wire's
+/// ends); a track admits only a segment that starts at the anchor on it (the stub).
+fn anchored_item(hull: &Hull, is_track: bool, (a, b): (Point, Point), anchors: &[Point]) -> bool {
+    anchors.iter().any(|&p| covers(hull, p) && (!is_track || p == a || p == b))
 }
 
 /// Fixed obstacles plus the copper realised so far.
@@ -202,6 +212,8 @@ impl<'a> Space<'a> {
             return false;
         }
         let anchored = |h: &Hull| anchors.iter().any(|&p| covers(h, p));
+        let own_cl = board.clearance_between(net, net);
+        let sliver = |h: &Hull| ferroute_drc::quality::is_sliver(&hull, h, own_cl);
         let margin = width / 2 + self.reach + 1;
         let window = Rect::new(a, b).inflate(margin);
         for k in self.st.query_holes(window) {
@@ -218,7 +230,11 @@ impl<'a> Space<'a> {
                 continue;
             }
             if same_net(it.net, net) {
-                if hull.clearance_violated(&it.hull, 0) && !anchored(&it.hull) {
+                let is_track = matches!(it.item, ItemRef::Track(_));
+                if (hull.clearance_violated(&it.hull, 0)
+                    && !anchored_item(&it.hull, is_track, (a, b), anchors))
+                    || sliver(&it.hull)
+                {
                     return false;
                 }
             } else {
@@ -238,9 +254,10 @@ impl<'a> Space<'a> {
                 if self.reservation.get(id as usize).copied().unwrap_or(false) {
                     continue;
                 }
-                if sh.clearance_violated(&hull, 0)
+                if (sh.clearance_violated(&hull, 0)
                     && !foot.is_some_and(|f| covers(&sh, f))
-                    && !meets_square_at_anchor((a, b), (s.a, s.b), anchors)
+                    && !meets_square_at_anchor((a, b), (s.a, s.b), anchors))
+                    || sliver(&sh)
                 {
                     return false;
                 }
@@ -255,7 +272,9 @@ impl<'a> Space<'a> {
             let v = &self.vias[id as usize];
             let vh = v.hull();
             if same_net(v.net, net) {
-                if v.layers.contains(layer) && vh.clearance_violated(&hull, 0) && !anchored(&vh) {
+                if v.layers.contains(layer)
+                    && ((vh.clearance_violated(&hull, 0) && !anchored(&vh)) || sliver(&vh))
+                {
                     return false;
                 }
                 continue;
@@ -299,6 +318,8 @@ impl<'a> Space<'a> {
         }
         let anchored = |h: &Hull| anchors.iter().any(|&p| covers(h, p));
         let net = via.net;
+        let own_cl = board.clearance_between(net, net);
+        let sliver = |h: &Hull| ferroute_drc::quality::is_sliver(&hull, h, own_cl);
         let window = Rect::new(via.pos, via.pos).inflate(via.diameter / 2 + self.reach + 1);
         let h2h = |other: NetId| {
             if self.custom {
@@ -326,7 +347,9 @@ impl<'a> Space<'a> {
             let it = &self.st.items[k as usize];
             let shared = LayerSet(it.layers.0 & via.layers.0);
             if same_net(it.net, net) {
-                if !shared.is_empty() && hull.clearance_violated(&it.hull, 0) && !anchored(&it.hull)
+                if !shared.is_empty()
+                    && ((hull.clearance_violated(&it.hull, 0) && !anchored(&it.hull))
+                        || sliver(&it.hull))
                 {
                     return false;
                 }
@@ -350,7 +373,8 @@ impl<'a> Space<'a> {
             let s = &self.tracks.segs[id as usize];
             let sh = s.hull();
             if same_net(s.net, net) {
-                if via.layers.contains(s.layer) && hull.clearance_violated(&sh, 0) && !anchored(&sh)
+                if via.layers.contains(s.layer)
+                    && ((hull.clearance_violated(&sh, 0) && !anchored(&sh)) || sliver(&sh))
                 {
                     return false;
                 }
@@ -376,7 +400,9 @@ impl<'a> Space<'a> {
             }
             let shared = LayerSet(v.layers.0 & via.layers.0);
             if same_net(v.net, net) {
-                if !shared.is_empty() && hull.clearance_violated(&vh, 0) && !anchored(&vh) {
+                if !shared.is_empty()
+                    && ((hull.clearance_violated(&vh, 0) && !anchored(&vh)) || sliver(&vh))
+                {
                     return false;
                 }
                 continue;

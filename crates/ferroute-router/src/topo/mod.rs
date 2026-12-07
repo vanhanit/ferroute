@@ -424,6 +424,17 @@ struct CopperTerm {
     core: u32,
 }
 
+/// Unit grid steps along `d` that reach at least `len` nm.
+fn steps(d: Dir8, len: Coord) -> Coord {
+    if d.is_diagonal() { (len * 1000).div_euclid(1414) + 1 } else { len }
+}
+
+/// `p` moved `n` unit grid steps along `d`.
+fn off(p: Point, d: Dir8, n: Coord) -> Point {
+    let (dx, dy) = d.delta();
+    p + Point::new(Coord::from(dx) * n, Coord::from(dy) * n)
+}
+
 /// Attach terminals on the fixed copper of island `gi` of `net`: the straight continuation
 /// of every free track end, and T-feet square to the track (both sides) every `sample`
 /// along octilinear tracks long enough to keep them clear of the track's ends. Each sits
@@ -471,14 +482,6 @@ fn copper_terms(
         let Some(&core) = track_piece.get(&u32::try_from(k).unwrap_or(NONE)) else { continue };
         let Some(dir) = Dir8::from_vector(t.end - t.start) else { continue };
         let clear = (t.width + width) / 2 + 1;
-        // Steps of `d` (unit grid steps) that reach at least `len` nm.
-        let steps = |d: Dir8, len: Coord| {
-            if d.is_diagonal() { (len * 1000).div_euclid(1414) + 1 } else { len }
-        };
-        let off = |p: Point, d: Dir8, n: Coord| {
-            let (dx, dy) = d.delta();
-            p + Point::new(Coord::from(dx) * n, Coord::from(dy) * n)
-        };
         for (p, d) in [(t.end, dir), (t.start, dir.opposite())] {
             if !covered(p, t.layer, k) {
                 out.push(CopperTerm {
@@ -600,8 +603,9 @@ fn round(
                     if routable.contains(e.end.layer) && !used_ends.contains(&e.end.point) {
                         // The end lies inside its last escape track's octagon: the terminal
                         // is where the continuation leaves it (owned by that track, as a pad
-                        // break-out by its pad), else every channel from it is closed. The
-                        // anchor stub continues the escape straight to it.
+                        // break-out by its pad), else every channel from it is closed. It sits
+                        // half a width past that octagon, so only the anchor stub, which
+                        // continues the escape straight to it, touches the escape copper.
                         let heading = e.end.heading.opposite();
                         let core = end_piece
                             .get(&(e.end.point, e.end.layer, net))
@@ -609,7 +613,8 @@ fn round(
                             .unwrap_or(NONE);
                         let at = space.st.items.get(core as usize).map_or(e.end.point, |it| {
                             let (dx, dy) = heading.delta();
-                            breakout(&it.hull, e.end.point, (i64::from(dx), i64::from(dy)))
+                            let b = breakout(&it.hull, e.end.point, (i64::from(dx), i64::from(dy)));
+                            off(b, heading, steps(heading, g.width / 2 + 1))
                         });
                         ts.push(id(&terms));
                         terms.push(Term {

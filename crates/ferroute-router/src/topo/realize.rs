@@ -142,13 +142,8 @@ fn piece_inflation(
             }
         }
         PieceKind::Fill => space.board().clearance_between(net, other).max(rules.max_clearance()),
-        PieceKind::Pad(_) | PieceKind::Copper => {
-            if same {
-                half
-            } else {
-                space.board().clearance_between(net, other)
-            }
-        }
+        // Own copper is hugged at the net's own clearance (closer would be a sliver).
+        PieceKind::Pad(_) | PieceKind::Copper => space.board().clearance_between(net, other),
     }
 }
 
@@ -264,11 +259,7 @@ impl Ctx<'_> {
             if s.layer != layer {
                 continue;
             }
-            let c = if s.net == t.net {
-                g.width / 2
-            } else {
-                space.board().clearance_between(t.net, s.net)
-            };
+            let c = space.board().clearance_between(t.net, s.net);
             corners_of(&Oct::of_hull(&s.hull(), g.width / 2 + c), &mut verts);
         }
         for id in space.vias_in(r0) {
@@ -276,11 +267,7 @@ impl Ctx<'_> {
             if !v.layers.contains(layer) {
                 continue;
             }
-            let c = if v.net == t.net {
-                g.width / 2
-            } else {
-                space.board().clearance_between(t.net, v.net)
-            };
+            let c = space.board().clearance_between(t.net, v.net);
             corners_of(&Oct::of_hull(&v.hull(), g.width / 2 + c), &mut verts);
         }
         verts.sort_unstable_by_key(|v| (v.at.x, v.at.y, v.arrive));

@@ -386,3 +386,43 @@ fn wires_attach_to_existing_copper() {
     let len: f64 = out.edit.new_tracks.iter().map(|t| t.start.dist(t.end)).sum();
     assert!(len < 16e6, "new copper {:.2} mm: {:?}", len / 1e6, out.edit.new_tracks);
 }
+
+/// Same-net copper either joins where it is meant to or keeps the net's own clearance
+/// where it runs alongside: a parallel run closer than that is a sliver
+/// (`ferroute_drc::quality::slivers`).
+#[test]
+fn same_net_copper_keeps_its_clearance_alongside() {
+    let mut b = BoardBuilder::new(mm(30), mm(20), 2);
+    let n = b.net("N");
+    let w = 250_000;
+    b.track(Point::new(mm(5), mm(10)), Point::new(mm(25), mm(10)), w, 0, n, Origin::Existing);
+    let board = b.build();
+    let cl = board.clearance_between(n, n);
+    let space = Space::new(&board);
+    // Centre-line offsets: touching-free but closer than the clearance, and exactly clear.
+    let close = w + cl / 2;
+    let clear = w + cl;
+    let run = |dy: i64| (Point::new(mm(8), mm(10) - dy), Point::new(mm(20), mm(10) - dy));
+    let (a, e) = run(close);
+    assert!(!space.track_ok(n, LayerId(0), a, e, w, &[]), "sliver alongside own copper");
+    let (a, e) = run(clear);
+    assert!(space.track_ok(n, LayerId(0), a, e, w, &[]), "clear of own copper");
+}
+
+/// An anchor on an existing track (a copper-attach terminal) lets only the stub that starts
+/// there touch the track: the rest of the wire may not run back over it.
+#[test]
+fn an_anchor_on_a_track_admits_only_its_stub() {
+    let mut b = BoardBuilder::new(mm(30), mm(20), 2);
+    let n = b.net("N");
+    let w = 250_000;
+    b.track(Point::new(mm(5), mm(10)), Point::new(mm(25), mm(10)), w, 0, n, Origin::Existing);
+    let board = b.build();
+    let space = Space::new(&board);
+    let anchor = Point::new(mm(15), mm(10));
+    let at = Point::new(mm(15), mm(10) - w - 1);
+    assert!(space.track_ok(n, LayerId(0), anchor, at, w, &[anchor]), "the stub");
+    // A diagonal from beside the stub back across the track.
+    let (p, q) = (Point::new(mm(14), mm(9)), Point::new(mm(16), mm(11)));
+    assert!(!space.track_ok(n, LayerId(0), p, q, w, &[anchor]), "crosses the anchored track");
+}
