@@ -435,16 +435,13 @@ wire is octilinear, and legality stays the oracle's exact predicates.
   escape best-of, pour repair) start from different results with each core and can still
   end worse than a lattice-only pipeline. On `bga_484_6l` the topological pipeline alone
   ended 17 % longer at equal completion. With `--core topo`, `ferroute_engine::run`
-  therefore runs the lattice pipeline concurrently and keeps the topological result only
-  if it is clean and, in order:
-  * leaves fewer connections open, or
-  * breaks fewer per-net rules, or
-  * at equal completion and rule issues: is no longer, uses no more vias, has no more of
-    any defect (slivers, right angles, via jogs, near-pad bends, s-jogs, self-overlaps),
-    and is strictly cheaper by the quality cost.
+  therefore runs the lattice pipeline concurrently. It keeps the topological result only
+  if it is clean, no worse on any count of the flip rule, and strictly better on at least
+  one. The counts are open connections, per-net rule issues, wirelength, vias, and each
+  of slivers, right angles, via jogs, near-pad bends, s-jogs and self-overlaps.
 
   `--core topo` thus never ends worse than `--core lattice` on any count. Its cost is
-  runtime: at most 2.0× the lattice's on the ci records and 1.9–3.9× on the dense suite.
+  runtime: at most 2.0× the lattice's on the ci records and 1.9–3.7× on the dense suite.
 
 **Invariants.**
 * INV-TOPO-1: every topological segment and via is exactly legal against everything placed
@@ -459,15 +456,18 @@ wire is octilinear, and legality stays the oracle's exact predicates.
   * at equal completion, a quality cost ≤ the lattice's.
 
 **Status.** The default (`docs/TOPO.md` compares it with the lattice on the benchmark
-suites). It flipped once it beat the lattice on every record, in the engine's order:
-* DRC clean;
+suites). It flipped once it beat the lattice on every record under the flip rule:
 * completion not lower;
-* at equal completion: wirelength not longer, vias within +5 %, quality counts no worse;
-* runtime within the bench gate.
+* DRC clean;
+* wirelength not longer;
+* vias within +5 %;
+* quality counts no worse.
 
-It is better on seven records: `bga_256_4l` completion (97.0 % vs 95.7 %) and the
-wirelength of six small-fixture records (−39.5 %). On the rest it returns the lattice
-result. `--core lattice` stays available as the faster option.
+Runtime also stays within the bench gate. Topo is better on six records (the small
+fixtures' wirelength, −39.5 %) and returns the lattice result on the rest. On
+`bga_256_4l` topo's own pipeline completes more (97.0 % vs 95.7 %) but with 5.9 % more
+copper, which the rule does not accept. `--core lattice` stays available as the faster
+option.
 
 ---
 

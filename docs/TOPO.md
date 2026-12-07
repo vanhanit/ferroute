@@ -4,23 +4,23 @@
 [RFC §4.8](ARCHITECTURE_RFC.md#48-topological-core---core-topo-task-25) by default
 (`--core topo`). `--core lattice` routes with the lattice alone and is faster.
 
-The default was flipped once topo beat the lattice on every benchmark record, record by
-record, in the order the engine ranks results:
+The default stays topo only while the topological core beats the lattice on every
+benchmark record. That is the flip rule, unchanged since the core was opt-in:
 
-1. DRC is clean;
-2. completion is not lower (higher completion wins outright: every open connection is
-   manual work, and routing more connections takes more copper);
-3. at equal completion: wirelength is not longer, vias are within +5 %, and the quality
-   counts (slivers, right angles, via jogs, near-pad bends, s-jogs, self-overlaps) are no
-   worse;
-4. runtime is within the bench gate (5× the lattice, or the lattice + 2 s);
-5. and the result is better somewhere.
+- completion is not lower;
+- DRC is clean;
+- wirelength is not longer;
+- vias are within +5 %;
+- the quality counts are no worse.
 
-Topo meets this by construction plus measurement. Each topo router call also routes with
-the lattice alone and keeps the better result, and the engine runs the whole lattice
-pipeline alongside the topological one and keeps topo's result only where it wins under
-1–3 (see [Best-of](#best-of)). Both lattice runs execute concurrently with the topological
-work, which keeps the runtime within the gate.
+The plan for task #25 adds two conditions: runtime within the bench gate (5× the lattice,
+or the lattice + 2 s), and the result better in aggregate.
+
+Topo meets the rule by construction plus measurement. Each topo router call also routes
+with the lattice alone and keeps the better result. The engine also runs the whole lattice
+pipeline alongside the topological one, and keeps topo's result only where it is no worse
+on every count above and better on one (see [Best-of](#best-of)). Both lattice runs
+execute concurrently with the topological work, which keeps the runtime within the gate.
 
 ## How to reproduce
 
@@ -95,11 +95,10 @@ Two levels make sure topo never ends worse than the lattice:
   repairs start from different results with each core and can still end worse. On
   `bga_484_6l` the topological pipeline alone ended 17.2 % longer at equal completion. The
   engine therefore runs the lattice pipeline alongside and keeps the topological result
-  only if it is clean and, in order:
-  - leaves fewer connections open, or
-  - breaks fewer per-net rules, or
-  - at equal completion and rule issues: is no longer, uses no more vias, has no more of
-    any defect, and is strictly cheaper by the quality cost.
+  only if it is clean, no worse on any count of the flip rule (open connections, per-net
+  rule issues, wirelength, vias, and each of slivers, right angles, via jogs, near-pad
+  bends, s-jogs and self-overlaps), and strictly better on at least one. A more complete
+  but longer result does not win: the flip rule asks for both.
 
   `ferroute-engine/tests/core_guard.rs` checks it on `ci-s2-small` in fixed placement,
   where the topological pipeline alone ends 5 % longer.
@@ -136,22 +135,23 @@ the same 4-core container. Every record is DRC-clean with either core:
 
 | board | completion lattice / topo | DRC | wirelength lattice → topo (mm) | vias lattice → topo | runtime lattice → topo (s) |
 |---|---|---|---|---|---|
-| bga_256_4l | 95.7 % / 97.0 % | clean | 1351.1 → 1430.4 (+5.9 %) | 392 → 407 | 117.5 → 458.8 |
+| bga_256_4l | 95.7 % / 95.7 % | clean | 1351.1 → 1351.1 (+0.0 %) | 392 → 392 | 117.5 → 436.0 |
 | bga_484_6l | 99.7 % / 99.7 % | clean | 1445.1 → 1445.1 (+0.0 %) | 611 → 611 | 1086.5 → 2174.4 |
 | mixed_8l | 100 % / 100 % | clean | 5161.9 → 5161.9 (+0.0 %) | 377 → 377 | 100.9 → 231.7 |
 | qfn_dense_2l | 100 % / 100 % | clean | 557.1 → 557.1 (+0.0 %) | 34 → 34 | 7.5 → 13.9 |
 
-The whole suite takes 21.9 min with the lattice and 48.0 min with topo (1.9–3.9× per
-board).
+The whole suite takes 21.9 min with the lattice and 47.6 min with topo (1.9–3.7× per
+board). Every dense record returns the lattice result:
 
-- **`bga_256_4l`:** topo routes five more connections (360 instead of 355 of 371) and
-  moves the same 123 parts. Its copper is 5.9 % longer, with 15 more vias (+3.8 %).
-- **The other three boards** keep the lattice result:
-  - On `bga_484_6l` the topological pipeline alone ended at equal completion (GND and one
-    signal net open) but 17.2 % longer.
-  - On `qfn_dense_2l` it was 4.7 % shorter with the same vias and a lower quality cost,
-    but at least one defect count was higher.
-  - On `mixed_8l` every router call kept the lattice result.
+- On `bga_256_4l` the topological pipeline alone routes five more connections (360
+  instead of 355 of 371), but its copper is 5.9 % longer (1430.4 mm, 407 vias). The flip
+  rule asks for both completion not lower and wirelength not longer, so the guard keeps
+  the lattice result (see [Where it stands](#where-the-topological-core-stands)).
+- On `bga_484_6l` the topological pipeline alone ended at equal completion (GND and one
+  signal net open) but 17.2 % longer.
+- On `qfn_dense_2l` it was 4.7 % shorter with the same vias and a lower quality cost, but
+  at least one defect count was higher.
+- On `mixed_8l` every router call kept the lattice result.
 
 ### KiCad 10 DRC
 
@@ -171,13 +171,16 @@ lattice).
   or in the `topo_never_introduces_violations` property test (1000-case stress run green).
   KiCad 10 agrees on every routed fixture. The output is deterministic and independent of
   the thread count.
-- **Default, and never worse.** With the two best-of levels, `--core topo` is never worse
-  than `--core lattice` on any ci or dense record, and is better on seven:
-  - `bga_256_4l` completion;
-  - the six small-fixture records' wirelength.
-
-  It costs at most 2.0× the lattice's runtime on the ci records and 1.9–3.9× on the dense
-  suite.
+- **Default, and never worse.** With the two best-of levels, `--core topo` is no worse
+  than `--core lattice` on any count of any ci or dense record. It is better on six: the
+  small-fixture records, 39.5 % shorter. It costs at most 2.0× the lattice's runtime on
+  the ci records and 1.9–3.7× on the dense suite.
+- **Open question: completion against copper.** On `bga_256_4l` topo's own pipeline
+  completes five more connections (97.0 % vs 95.7 %) with 5.9 % more copper. The flip rule
+  as written does not accept that trade, so the default returns the lattice result there.
+  Letting higher completion win outright would follow the project's priority order
+  (completion before length), but it changes the flip rule, so it is left for the
+  maintainers to decide.
 - **Topo's own copper still loses often.** Most records keep the lattice result: topo's
   own copper is shorter or uses fewer vias, but has a few more via jogs, right angles,
   near-pad bends or self-overlaps. Removing those is the way to more records where topo
