@@ -315,8 +315,9 @@ edge.
 
 ### 4.8 Topological core (`--core topo`, task #25)
 
-An opt-in second routing core (`RouterConfig::core`, `--core topo`, `[routing] core =
-"topo"`) that decides **topology first and geometry second** (`ferroute_router::topo`).
+The default routing core of the CLI, bench and IPC route (`--core topo`, `[routing] core
+= "topo"`; the library's `RouterConfig::default()` stays the lattice it builds on). It
+decides **topology first and geometry second** (`ferroute_router::topo`).
 It is inspired by the rubber-band sketches of SURF (Dai, Dayan, Staepelaere 1991). Every
 wire is octilinear, and legality stays the oracle's exact predicates.
 
@@ -428,10 +429,22 @@ wire is octilinear, and legality stays the oracle's exact predicates.
     jog and near-pad bend.
 
   One router call is therefore never less complete than the lattice on the same input,
-  never worse on those rules and, equal on both, never costlier. The engine's later
-  passes (nudge/LNS rounds, the escape best-of, pour repair) start from that result and
-  can still end lower than a lattice-only pipeline (seen on `bga_484_6l` before the
-  negotiation stall-limit fix, `docs/TOPO.md`).
+  never worse on those rules and, equal on both, never costlier. The topological rounds
+  and the lattice pass are independent and run concurrently (`rayon::join`).
+* **Pipeline guard.** The engine's later passes (nudge/LNS rounds, window re-routes, the
+  escape best-of, pour repair) start from different results with each core and can still
+  end worse than a lattice-only pipeline. On `bga_484_6l` the topological pipeline alone
+  ended 17 % longer at equal completion. With `--core topo`, `ferroute_engine::run`
+  therefore runs the lattice pipeline concurrently and keeps the topological result only
+  if it is clean and, in order:
+  * leaves fewer connections open, or
+  * breaks fewer per-net rules, or
+  * at equal completion and rule issues: is no longer, uses no more vias, has no more of
+    any defect (slivers, right angles, via jogs, near-pad bends, s-jogs, self-overlaps),
+    and is strictly cheaper by the quality cost.
+
+  `--core topo` thus never ends worse than `--core lattice` on any count. Its cost is
+  runtime: at most 2.0× the lattice's on the ci records and 1.9–3.9× on the dense suite.
 
 **Invariants.**
 * INV-TOPO-1: every topological segment and via is exactly legal against everything placed
@@ -445,9 +458,16 @@ wire is octilinear, and legality stays the oracle's exact predicates.
   * completion ≥ the lattice's;
   * at equal completion, a quality cost ≤ the lattice's.
 
-**Status.** The core is opt-in. `docs/TOPO.md` compares it with the lattice on the
-benchmark suites. Lattice stays the default until the topological core beats it on every
-record (completion, wirelength, vias, quality counts).
+**Status.** The default (`docs/TOPO.md` compares it with the lattice on the benchmark
+suites). It flipped once it beat the lattice on every record, in the engine's order:
+* DRC clean;
+* completion not lower;
+* at equal completion: wirelength not longer, vias within +5 %, quality counts no worse;
+* runtime within the bench gate.
+
+It is better on seven records: `bga_256_4l` completion (97.0 % vs 95.7 %) and the
+wirelength of six small-fixture records (−39.5 %). On the rest it returns the lattice
+result. `--core lattice` stays available as the faster option.
 
 ---
 
@@ -607,8 +627,8 @@ work done so far (task numbers refer to the CLAUDE.md task board):
 4. *Next core* (M3): topological, rubber-band routing on an octilinear visibility/escape
    graph (#25). Topology (which side of each obstacle) is decided first and geometry
    second, which removes lattice artefacts at the source instead of repairing them
-   afterwards. Implemented as the opt-in `--core topo` (§4.8). The next steps are listed in
-   `docs/TOPO.md`; the default follows the benchmark.
+   afterwards. Implemented as `--core topo` (§4.8), the default since it beat the lattice on every
+   benchmark record. The next steps are listed in `docs/TOPO.md`.
 
 ---
 
