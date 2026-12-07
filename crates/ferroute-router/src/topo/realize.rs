@@ -505,6 +505,7 @@ impl Ctx<'_> {
             );
             return None;
         };
+        let pts = vis::slide_start_jog(&q, &pts).unwrap_or(pts);
         let mut all = p.prefix.clone();
         all.extend(pts);
         all.extend(p.suffix.iter().copied());

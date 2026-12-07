@@ -518,3 +518,29 @@ fn negotiation_without_overflow_progress_stops_early() {
     assert_eq!(stops_at(&[17.7, 3.7, 3.3, 0.0]), None);
     assert_eq!(stops_at(&[0.0; 8]), None, "nothing overflows: the stall rule decides");
 }
+
+/// Facing pads whose axes are offset by less than a trace width: the unavoidable jog sits
+/// clear of both pads (sliding it costs no length), so it is no near-pad bend.
+#[test]
+fn a_jog_between_offset_facing_pads_stays_clear_of_both_pads() {
+    for dy in [300_000, 50_000] {
+        jog_clear_of_pads(dy);
+    }
+}
+
+fn jog_clear_of_pads(dy: Coord) {
+    let mut b = BoardBuilder::new(mm(20), mm(20), 2);
+    let (a, x, y) = (b.net("A"), b.net("X"), b.net("Y"));
+    b.smd2("R1", pt10(60, 100), 0.0, x, a);
+    b.smd2("R2", Point::new(9_500_000, 10_000_000 + dy), 0.0, a, y);
+    let board = b.build();
+    let cfg =
+        RouterConfig { topo: TopoConfig { best_of: false, ..TopoConfig::default() }, ..topo_cfg() };
+    let out = route(&board, &cfg).expect("route");
+    assert_eq!(assert_sound(&board, &out), 0, "{:?}", out.stats);
+    let copper: Vec<_> = out.edit.new_tracks.iter().map(|t| (t.start, t.end)).collect();
+    let mut after = board;
+    after.apply(&out.edit);
+    let bends = ferroute_drc::quality::near_pad_bends(&after);
+    assert!(bends.is_empty(), "dy {dy}: near-pad bends {bends:?}\ncopper {copper:?}");
+}

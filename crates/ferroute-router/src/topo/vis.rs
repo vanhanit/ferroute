@@ -217,6 +217,59 @@ fn octile_to_box(p: Point, r: Rect) -> u64 {
     octile(Point::new(dx, dy)).saturating_sub(1)
 }
 
+/// Whether a bend at `at` (from `din` onto `dout`) jogs back onto a headed end's own axis
+/// within that end's zone: turning onto a start's heading next to the start, or off a goal's
+/// arrival direction next to the goal (`ferroute_drc::quality::near_pad_bends`).
+fn pad_jog(q: &Query<'_>, (at, din, dout): (Point, Dir8, Dir8)) -> bool {
+    let near = |e: Point, zone: Coord| octile(at - e) < u64::try_from(zone.max(0)).unwrap_or(0);
+    let start = q
+        .starts
+        .iter()
+        .any(|s| s.heading.is_some_and(|h| dout == h && din != h) && near(s.at, s.zone));
+    let goal = q
+        .goals
+        .iter()
+        .any(|g| g.arrive.is_some_and(|a| din == a && dout != a) && near(g.at, g.zone));
+    start || goal
+}
+
+/// A path that leaves a headed start with a jog straight back onto the start's axis (an
+/// offset narrower than the width has no search vertex further out: [`self_hits`] admits it
+/// only against the start) is a near-pad bend. Slides the jog along the axis until both its
+/// bends clear every headed end's zone, if the moved segments are legal. The length is
+/// unchanged; `None` keeps the path as found.
+#[must_use]
+pub fn slide_start_jog(q: &Query<'_>, pts: &[Point]) -> Option<Vec<Point>> {
+    let [p0, p1, p2, ..] = *pts else { return None };
+    let s = q.starts.iter().find(|s| s.at == p0)?;
+    let h = s.heading?;
+    let d = Dir8::from_vector(p1 - p0)?;
+    if d == h || Dir8::from_vector(p2 - p1)? != h || !pad_jog(q, (p1, d, h)) {
+        return None;
+    }
+    let (hx, hy) = h.delta();
+    if hx != 0 && hy != 0 {
+        return None;
+    }
+    let (hx, hy) = (Coord::from(hx), Coord::from(hy));
+    let along = |p: Point| (p.x - p0.x) * hx + (p.y - p0.y) * hy;
+    let shift = s.zone - along(p1);
+    if shift <= 0 || shift >= along(p2) - along(p1) {
+        return None;
+    }
+    let v = Point::new(hx * shift, hy * shift);
+    let (b1, b2) = (p0 + v, p1 + v);
+    if pad_jog(q, (b1, h, d)) || pad_jog(q, (b2, d, h)) {
+        return None;
+    }
+    if ![(p0, b1), (b1, b2), (b2, p2)].iter().all(|&(a, b)| (q.ok)(a, b, Seg::Leg)) {
+        return None;
+    }
+    let mut out = vec![p0, b1, b2];
+    out.extend_from_slice(&pts[2..]);
+    Some(out)
+}
+
 fn turn_cost(c: &Costs, from: Option<Dir8>, to: Dir8) -> Option<u64> {
     match from.map(|f| f.turn(to)) {
         None | Some(0) => Some(0),
