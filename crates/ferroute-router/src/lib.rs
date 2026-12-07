@@ -71,6 +71,10 @@ pub enum Accel {
 }
 
 /// Which routing core decides topology and geometry.
+///
+/// The library default is the lattice, the primitive the topological core builds on (its
+/// fallback and best-of). The `ferroute` CLI, bench and IPC route default to
+/// [`Core::Topo`], which the engine guards so it never ends worse than the lattice.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Core {
@@ -97,7 +101,8 @@ impl Core {
 /// Router configuration.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RouterConfig {
-    /// Routing core (default [`Core::Lattice`]).
+    /// Routing core (library default [`Core::Lattice`]; the CLI, bench and IPC route default
+    /// to [`Core::Topo`]).
     #[serde(default)]
     pub core: Core,
     /// Settings of the topological core ([`topo`]).

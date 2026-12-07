@@ -87,8 +87,8 @@ pub struct BenchArgs {
     /// Also write each routed board as `<name>.kicad_pcb` into `--out` (byte-identity checks).
     #[arg(long)]
     pub write_boards: bool,
-    /// Routing core: lattice or topo (default lattice).
-    #[arg(long, value_parser = ["lattice", "topo"], default_value = "lattice")]
+    /// Routing core: topo or lattice (default topo, as for `route`).
+    #[arg(long, value_parser = ["lattice", "topo"], default_value = "topo")]
     pub core: String,
 }
 

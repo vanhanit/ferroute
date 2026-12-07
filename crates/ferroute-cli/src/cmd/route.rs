@@ -129,9 +129,9 @@ pub struct RouteArgs {
     /// vias need HDI fabrication: an extra cost.
     #[arg(long, value_delimiter = ',')]
     pub via_types: Vec<String>,
-    /// Routing core: lattice (negotiated congestion on the octilinear lattice) or topo
-    /// (topological rubber-band routing with lattice fallback); default lattice (also
-    /// `[routing] core` in --rules).
+    /// Routing core: topo (topological rubber-band routing; never ends worse than the
+    /// lattice, which it also runs) or lattice (negotiated congestion on the octilinear
+    /// lattice alone, faster); default topo (also `[routing] core` in --rules).
     #[arg(long, value_parser = ["lattice", "topo"])]
     pub core: Option<String>,
     /// Allow micro vias inside same-net SMD pads (also `[routing] micro_in_pad = true`).
@@ -288,10 +288,11 @@ pub fn parse_rules(text: &str) -> Result<RuleSet> {
     Ok(rs)
 }
 
-/// CLI `--core` wins over `[routing] core`; default [`Core::Lattice`].
+/// CLI `--core` wins over `[routing] core`; default [`Core::Topo`] (the library's
+/// [`Core::default`] stays the lattice the topological core builds on).
 fn resolve_core(cli: Option<&str>, rules: Option<&str>) -> Result<Core> {
     match cli.or(rules) {
-        None => Ok(Core::default()),
+        None => Ok(Core::Topo),
         Some(s) => Core::parse(s)
             .ok_or_else(|| anyhow::anyhow!("--core: expected lattice or topo, got {s:?}")),
     }
@@ -604,7 +605,7 @@ mod tests {
         assert_eq!(parse_rules("").expect("empty").core(), None);
         assert_eq!(resolve_core(None, rs.core()).expect("core"), Core::Topo);
         assert_eq!(resolve_core(Some("lattice"), rs.core()).expect("cli wins"), Core::Lattice);
-        assert_eq!(resolve_core(None, None).expect("default"), Core::Lattice);
+        assert_eq!(resolve_core(None, None).expect("default"), Core::Topo);
         assert!(resolve_core(Some("bogus"), None).is_err());
         let err = parse_rules("[routing]\ncore = \"fast\"").expect_err("bad core");
         assert!(format!("{err:#}").contains("fast"), "{err:#}");

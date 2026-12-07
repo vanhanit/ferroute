@@ -42,7 +42,7 @@ pub struct RoutingSpec {
     /// Via kinds the router may create: any of `"through"`, `"blind"`, `"buried"`,
     /// `"micro"` (default: `["through"]`). The non-through kinds need HDI fabrication.
     pub via_types: Option<Vec<String>>,
-    /// Routing core: `"lattice"` (default) or `"topo"`.
+    /// Routing core: `"topo"` (the CLI default) or `"lattice"`.
     pub core: Option<String>,
     /// Allow micro vias inside same-net SMD pads (filled and capped; extra cost).
     pub micro_in_pad: Option<bool>,

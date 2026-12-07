@@ -115,8 +115,10 @@ are listed as "kept: owns a copper pour". `--ripup-pour-nets` (or
 on the router's plane fan-out. Also available as `[routing] ripup = "all"` /
 `ripup = ["USB_*"]` in `--rules` (the flags win) and on `ferroute ipc route`.
 
-The routing core is chosen with `--core lattice|topo` or `[routing] core = "topo"` in
-`--rules` (the flag wins; default `lattice`). `ferroute bench --core topo` benchmarks it.
+The routing core is chosen with `--core topo|lattice` or `[routing] core = "lattice"` in
+`--rules` (the flag wins; default `topo`). `--core lattice` is faster (the topological core
+also runs the lattice and keeps whichever is better); `ferroute bench --core lattice`
+benchmarks it. See [`docs/TOPO.md`](docs/TOPO.md).
 
 Or with nothing but Docker and make:
 
@@ -205,10 +207,10 @@ Useful `route` flags: `--allow-move`, `--movable 'R*,C*,J5'`, `--exclude 'C1*'`,
 `--max-move 2mm`, `--move-grid 0.1mm`, `--no-rotate`, `--pitch 0.4mm`, `--layers F.Cu,B.Cu`,
 `--accel auto|cpu|gpu|none`, `--iterations 50`, `--lns-rounds 2`, `--seed N`,
 `--rules rules.toml`, `--strict-rules`, `--via-types through,blind,micro`,
-`--core lattice|topo` (routing core: negotiated-congestion lattice, the default, or
-topological rubber-band routing; topo completes the nets it leaves open with the lattice
-and keeps a pure lattice result where that is better; also `[routing] core = "topo"` in
-`--rules`, the flag wins),
+`--core topo|lattice` (routing core: topological rubber-band routing, the default, or the
+negotiated-congestion lattice alone; topo completes the nets it leaves open with the
+lattice and never ends worse than a lattice run, which it also makes; also
+`[routing] core = "lattice"` in `--rules`, the flag wins),
 `--allow-via-in-pad`, `--teardrops`, `--no-refill-zones`.
 
 ## Benchmarks
