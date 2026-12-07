@@ -141,7 +141,17 @@ the same 4-core container. Every record is DRC-clean with either core:
 | qfn_dense_2l | 100 % / 100 % | clean | 557.1 → 557.1 (+0.0 %) | 34 → 34 | 7.5 → 13.9 |
 
 The whole suite takes 21.9 min with the lattice and 47.6 min with topo (1.9–3.7× per
-board). Every dense record returns the lattice result:
+board). Every dense record returns the lattice result. The guard compared these two
+pipeline results, lattice / topo's own (`--log ferroute_engine=debug`, the `core guard`
+line):
+
+| board | open connections | wirelength (mm) | vias | slivers | right angles | via jogs | near-pad bends | s-jogs | self-overlaps |
+|---|---|---|---|---|---|---|---|---|---|
+| bga_256_4l | 16 / 11 | 1351.1 / 1430.4 | 392 / 407 | 33 / 32 | 2 / 3 | 182 / 206 | 11 / 9 | 23 / 44 | 2 / 6 |
+| bga_484_6l | 2 / 2 | 1445.1 / 1694.3 | 611 / 617 | 32 / 27 | 1 / 2 | 194 / 245 | 18 / 28 | 22 / 22 | 0 / 5 |
+| mixed_8l | 0 / 0 | 5161.9 / 5161.9 | 377 / 377 | 13 / 13 | 6 / 6 | 207 / 207 | 8 / 8 | 63 / 63 | 14 / 14 |
+| qfn_dense_2l | 0 / 0 | 557.1 / 531.1 | 34 / 34 | 4 / 4 | 18 / 0 | 19 / 17 | 33 / 5 | 39 / 36 | 26 / 37 |
+
 
 - On `bga_256_4l` the topological pipeline alone routes five more connections (360
   instead of 355 of 371), but its copper is 5.9 % longer (1430.4 mm, 407 vias). The flip
@@ -149,9 +159,14 @@ board). Every dense record returns the lattice result:
   the lattice result (see [Where it stands](#where-the-topological-core-stands)).
 - On `bga_484_6l` the topological pipeline alone ended at equal completion (GND and one
   signal net open) but 17.2 % longer.
-- On `qfn_dense_2l` it was 4.7 % shorter with the same vias and a lower quality cost, but
-  at least one defect count was higher.
-- On `mixed_8l` every router call kept the lattice result.
+- On `qfn_dense_2l` the topological pipeline alone is 4.7 % shorter (531.1 mm) with the
+  same 34 vias and a 14.5 % lower quality cost (719 against 841 mm). It also has fewer
+  right angles (0 against 18), via jogs (17 against 19), near-pad bends (5 against 33) and
+  s-jogs (36 against 39), and the same slivers (4). But it has more self-overlaps (37
+  against 26), so the guard keeps the lattice result. See
+  [Where it stands](#where-the-topological-core-stands) for why.
+- On `mixed_8l` every router call kept the lattice result, so both pipelines end
+  identical.
 
 ### KiCad 10 DRC
 
@@ -185,6 +200,28 @@ lattice).
   own copper is shorter or uses fewer vias, but has a few more via jogs, right angles,
   near-pad bends or self-overlaps. Removing those is the way to more records where topo
   wins outright (next steps).
+- **`qfn_dense_2l` cannot be won on every count as the rules stand.** The nudger moves
+  the 32 resistors onto the 0.1 mm placement grid (INV-PLACE-3), which leaves them
+  0.05 mm off the QFN pad axes, which sit at .25 and .75 mm. INV-ROUTE-2 puts both pad-edge
+  crossings on the pad axes, so each of these connections needs a jog between its pads.
+  The pads are 0.565 mm apart and the neighbouring nets 0.5 mm away. In that room, every
+  octilinear shape that absorbs an offset narrower than the trace costs at least two
+  defect counts:
+
+  | shape | used by | defect counts |
+  |---|---|---|
+  | straight 45° step | topo, 31 nets | one s-jog and one self-overlap (its two legs overlap) |
+  | V | lattice, at nearly all of its 18 right angles | two s-jogs and a right angle |
+  | trapezoid | neither | two s-jogs and about 0.1 mm of copper |
+
+  Topo's step is shorter and has no right angle, and the lattice's mix has fewer
+  overlaps, so neither result is no worse on every count. Topo could win this board
+  outright only under one of these changes, each for the maintainers to decide:
+  - a self-overlap metric that does not count a sub-width step the s-jog count already
+    counts;
+  - a placement rule that keeps facing pads aligned;
+  - a flip rule that weighs the counts together (the engine's quality cost already does,
+    and there topo is 14.5 % lower).
 - **Typical outcome of a round.** On the ci boards, about 55–70 % of the sketched
   connections are realised in the first round, and further rounds recover part of the
   rest. Nets still open after three rounds are routed whole by the lattice. On
@@ -200,8 +237,11 @@ and makes it cheaper.
   fewer vias but loses the guard on one or two counts:
   - via jogs: sketch via sites are triangle incentres and corners; a site on the line of
     the trace that reaches it, or on a pad axis for fan-outs, would fix them;
-  - right angles and near-pad bends at tight break-outs;
-  - self-overlaps: sub-width steps between two parallel runs of one net.
+  - right angles and near-pad bends at tight break-outs (a sub-width step at a
+    break-out now slides clear of the pad: on `qfn_dense_2l` topo's near-pad bends fell
+    from 36 to 5);
+  - self-overlaps: sub-width steps between two parallel runs of one net (on
+    `qfn_dense_2l` these are forced, see above).
 - **Sketch topology.** Negotiated planarity sometimes sends a net through two vias where a
   straight link on one layer exists (`bus_match` GND), and the best-of then keeps the
   lattice. Cheaper crossings for nets whose detour would cost vias, or a via-aware rip-up
