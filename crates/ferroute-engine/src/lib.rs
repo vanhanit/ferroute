@@ -157,9 +157,10 @@ fn moves_between(policy_board: &Board, placed: &Board) -> Vec<FootprintMove> {
 ///
 /// On boards with an area array the planned escapes ([`ferroute_router::escape`]) are a
 /// heuristic that usually raises completion but can also steer the negotiation into a
-/// worse local optimum (or a via pattern that splits a pour). The pass therefore runs with
-/// them first and, unless that pass is complete, once more without them; the better
-/// result wins (ties go to the plain pass). Boards without an area array run once.
+/// worse local optimum, a costlier via pattern or one that splits a pour. The pass
+/// therefore runs with them and once more without them; the better result wins by
+/// missing connections, then the quality cost (ties go to the plain pass). Boards without
+/// an area array run once.
 ///
 /// # Errors
 /// Router errors (invalid board, impossible lattice).
@@ -183,12 +184,10 @@ fn run_passes(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, Rou
             router: ferroute_router::RouterConfig { escape: false, ..cfg.router.clone() },
             ..cfg.clone()
         };
-        if !with.refill_disconnects && with.metrics.connections_missing == 0 {
-            return Ok(with);
-        }
         let plain = run_plain(board, &plain_cfg)?;
         // An escape pass whose refill would split a pour is not usable as it stands.
-        let better = !with.refill_disconnects && with.metrics.completion > plain.metrics.completion;
+        let rank = |r: &PipelineResult| (r.metrics.connections_missing, r.route.quality_cost_um());
+        let better = !with.refill_disconnects && rank(&with) < rank(&plain);
         return Ok(if better { with } else { plain });
     }
     run_plain(board, cfg)
