@@ -45,7 +45,6 @@ pub struct Ctx<'a> {
     pub layers: &'a [LayerId],
     pub all_layers: LayerSet,
     pub costs: Costs,
-    pub window: Coord,
     pub relax_rounds: u32,
     pub max_pops: usize,
 }
@@ -209,22 +208,19 @@ impl Ctx<'_> {
         let lg = &self.graph.layers[t.z];
         let layer = lg.layer;
         let reach = space.reach();
-        // Region seed: the sleeve (grown) or the connection window.
+        // Region seed: the sleeve, grown by one ring of faces (level 1) or three (level 2).
         let mut seed: Vec<Point> = Vec::new();
         let mut pieces: Vec<u32> = Vec::new();
         let ends: Vec<Point> = [t.start, t.end].iter().filter_map(|&e| self.end_point(e)).collect();
-        if level < 3 {
-            let faces = grow(self.graph, t.z, &t.faces, if level == 1 { 1 } else { 3 });
-            for f in faces {
-                for &v in &lg.faces[f as usize].v {
-                    let vx = &lg.verts[v as usize];
-                    seed.push(vx.at);
-                    if vx.core != NONE {
-                        pieces.push(vx.core);
-                    }
-                    if let VKind::Obstacle(k) = vx.kind {
-                        pieces.push(k);
-                    }
+        for f in grow(self.graph, t.z, &t.faces, if level == 1 { 1 } else { 3 }) {
+            for &v in &lg.faces[f as usize].v {
+                let vx = &lg.verts[v as usize];
+                seed.push(vx.at);
+                if vx.core != NONE {
+                    pieces.push(vx.core);
+                }
+                if let VKind::Obstacle(k) = vx.kind {
+                    pieces.push(k);
                 }
             }
         }
@@ -234,17 +230,7 @@ impl Ctx<'_> {
         {
             seed.extend(&d.pts);
         }
-        let mut r0 = Rect::from_points(&seed)?;
-        if level >= 3 {
-            r0 = r0.inflate(self.window);
-            // Every piece whose box meets the window.
-            for (k, pc) in self.graph.pieces.iter().enumerate() {
-                if pc.layers.contains(layer) && pc.hull.bbox().intersects(r0) {
-                    pieces.push(u32::try_from(k).unwrap_or(NONE));
-                }
-            }
-        }
-        let r0 = r0.inflate(g.width + 2 * reach);
+        let r0 = Rect::from_points(&seed)?.inflate(g.width + 2 * reach);
         pieces.sort_unstable();
         pieces.dedup();
         let mut verts: Vec<Vertex> = Vec::new();
@@ -860,23 +846,19 @@ pub fn realize(ctx: &Ctx<'_>, space: &mut Space<'_>, conns: &[Conn]) -> Realised
                 None => retry.push(*i),
             }
         }
-        // Wider sleeves, then the window, sequentially and in order.
+        // A wider sleeve, sequentially and in order. (A last try in a window around the
+        // whole connection cost half of the realisation time on dense ball grids for about
+        // 1 % of the wires, and changed no ci result.)
         for i in retry {
             let t = &tasks[i];
             if st.failed[t.conn] {
                 continue;
             }
-            let mut ok = false;
-            for level in [2u8, 3] {
-                if let Some(p) = ctx.prepare(space, &st.done, t, level)
-                    && let Some(r) = ctx.run(space, t, &p)
-                {
-                    st.commit(ctx, space, t, r, level);
-                    ok = true;
-                    break;
-                }
-            }
-            if !ok {
+            if let Some(p) = ctx.prepare(space, &st.done, t, 2)
+                && let Some(r) = ctx.run(space, t, &p)
+            {
+                st.commit(ctx, space, t, r, 2);
+            } else {
                 tracing::debug!(net = t.net.0, conn = t.conn, "topo: wire not realised");
                 st.kill(space, t.conn);
             }

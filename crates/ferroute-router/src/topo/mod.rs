@@ -48,8 +48,6 @@ pub struct TopoConfig {
     pub relax_rounds: u32,
     /// Obstacle sides longer than this (nm) get extra channel-graph vertices.
     pub sample: i64,
-    /// Margin (nm) of the last-resort realisation window around a wire.
-    pub window: i64,
     /// Complete what the topological core leaves open with the lattice router.
     pub fallback: bool,
     /// Also route with the lattice alone and keep the better result: more complete, fewer
@@ -62,14 +60,7 @@ pub struct TopoConfig {
 
 impl Default for TopoConfig {
     fn default() -> Self {
-        Self {
-            relax_rounds: 3,
-            sample: 2_000_000,
-            window: 5_000_000,
-            fallback: true,
-            best_of: true,
-            rounds: 3,
-        }
+        Self { relax_rounds: 3, sample: 2_000_000, fallback: true, best_of: true, rounds: 3 }
     }
 }
 
@@ -946,7 +937,6 @@ fn round(
             max_turn: 2,
             short: 0,
         },
-        window: cfg.topo.window,
         relax_rounds: cfg.topo.relax_rounds,
         max_pops: WIRE_POPS,
     };
