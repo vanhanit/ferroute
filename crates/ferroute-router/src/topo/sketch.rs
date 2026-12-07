@@ -133,6 +133,8 @@ pub struct Params {
     pub via: f64,
     pub pres: f64,
     pub max_pops: usize,
+    /// Via sites another net holds are closed (legalisation), not just costly.
+    pub hard_sites: bool,
 }
 
 /// The sketch of all layers.
@@ -653,6 +655,9 @@ impl Sketch {
                     #[allow(clippy::cast_precision_loss)]
                     let others =
                         self.site_nets[s as usize].iter().filter(|&&n| n != req.net).count() as f64;
+                    if p.hard_sites && others > 0.0 {
+                        continue;
+                    }
                     let taken = p.unit * (self.site_hist[s as usize] + p.pres * others * 4.0);
                     let all_free = (0..nl).all(|k| site.free.contains(g.layers[k].layer));
                     for to in 0..nl {
@@ -742,25 +747,42 @@ impl Sketch {
                     }
                     let VKind::Site(s) = lg.verts[v as usize].kind else { continue };
                     if let Some(&(_, zp)) = req.plane_sites.iter().find(|&&(ps, _)| ps == s) {
+                        let site = &g.sites[s as usize];
                         let (lo, hi) = (z.min(zp), z.max(zp));
-                        let kind = if lo == hi || vm.policy.through {
-                            Some(ViaKind::Through)
-                        } else {
+                        // Free on every layer the via spans; on the plane's own layer the
+                        // site lies inside the net's fill (that is what makes it a plane site).
+                        let free = |a: usize, b: usize| {
+                            (a..=b).all(|k| k == zp || site.free.contains(g.layers[k].layer))
+                        };
+                        // The drop's via, like a layer change: through when every layer is
+                        // free there, else a span via the model allows.
+                        let drop = if lo == hi {
+                            Some((zp, zp, ViaKind::Through, 0.0))
+                        } else if vm.policy.through && free(0, nl - 1) {
+                            Some((0, nl - 1, ViaKind::Through, p.via))
+                        } else if free(lo, hi) {
                             vm.span_kind(
                                 u32::try_from(lo).unwrap_or(0),
                                 u32::try_from(hi).unwrap_or(0),
                             )
+                            .map(|k| (lo, hi, k, p.via * f64::from(vm.factor(k))))
+                        } else {
+                            None
                         };
-                        if let Some(kind) = kind {
-                            let (a, b, cost) = if lo == hi {
-                                (zp, zp, 0.0)
-                            } else if kind == ViaKind::Through {
-                                (0, nl - 1, p.via)
-                            } else {
-                                (lo, hi, p.via * f64::from(vm.factor(kind)))
-                            };
+                        if let Some((a, b, kind, cost)) = drop.filter(|_| {
+                            !(p.hard_sites
+                                && self.site_nets[s as usize].iter().any(|&n| n != req.net))
+                        }) {
+                            // The site is taken like a via's (other nets there, history).
+                            #[allow(clippy::cast_precision_loss)]
+                            let others = self.site_nets[s as usize]
+                                .iter()
+                                .filter(|&&n| n != req.net)
+                                .count() as f64;
+                            let taken =
+                                p.unit * (self.site_hist[s as usize] + p.pres * others * 4.0);
                             let via = SVia { site: s, lo: a, hi: b, kind };
-                            fr.push(None, id, Step::Plane { z, v, f, via }, gn + cost, vat);
+                            fr.push(None, id, Step::Plane { z, v, f, via }, gn + cost + taken, vat);
                         }
                     }
                     if req.layers.iter().filter(|&&b| b).count() > 1 {
@@ -1045,6 +1067,21 @@ impl Sketch {
         if let Some(k) = v.iter().position(|&n| n == net) {
             v.remove(k);
         }
+    }
+
+    /// Nets that hold a via site another net also holds, except the site's first holder (the
+    /// smallest net): rerouted with closed sites, they leave every site to one net.
+    #[must_use]
+    pub fn site_losers(&self) -> Vec<NetId> {
+        let mut out: Vec<NetId> = Vec::new();
+        for users in &self.site_nets {
+            let mut d = users.clone();
+            d.dedup();
+            out.extend(d.iter().skip(1).copied());
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 
     /// Overflow after a negotiation round: raises history on overflowing channels and

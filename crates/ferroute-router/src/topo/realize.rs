@@ -73,6 +73,8 @@ pub struct Realised {
     pub wires: usize,
     pub relaxed: usize,
     pub batches: usize,
+    /// Connections given up because a via site of theirs was taken.
+    pub via_conflicts: usize,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -568,8 +570,17 @@ impl State {
                 }
             }
         }
+        // A via shared with a live connection of the same net (one site, several drops or
+        // branches) stays.
         for &id in &self.conn_vias[ci] {
-            space.remove_via(id);
+            let shared = self
+                .conn_vias
+                .iter()
+                .enumerate()
+                .any(|(cj, ids)| cj != ci && !self.failed[cj] && ids.contains(&id));
+            if !shared {
+                space.remove_via(id);
+            }
         }
     }
 
@@ -609,14 +620,25 @@ pub fn realize(ctx: &Ctx<'_>, space: &mut Space<'_>, conns: &[Conn]) -> Realised
     // 1. Vias (and via-in-pad vias at terminals).
     for (ci, c) in conns.iter().enumerate() {
         let mut ok = true;
+        let mut conflict = false;
         for v in &c.route.vias {
             let at = ctx.graph.sites[v.site as usize].at;
             let via = via_of(ctx, c.net, at, *v);
-            if space.via_ok(&via, &[]) {
+            // Another connection of the net already placed this via: share it.
+            if let Some(id) = space.vias_in(Rect::new(at, at)).into_iter().find(|&id| {
+                let o = &space.vias[id as usize];
+                o.net == c.net
+                    && o.pos == at
+                    && o.layers.0 & via.layers.0 == via.layers.0
+                    && o.diameter >= via.diameter
+            }) {
+                st.conn_vias[ci].push(id);
+            } else if space.via_ok(&via, &[]) {
                 st.conn_vias[ci].push(space.add_via(&via));
             } else {
                 tracing::debug!(net = c.net.0, ?at, "topo: via site taken");
                 ok = false;
+                conflict = true;
             }
         }
         for &w in &c.route.wires {
@@ -656,6 +678,7 @@ pub fn realize(ctx: &Ctx<'_>, space: &mut Space<'_>, conns: &[Conn]) -> Realised
             }
         }
         if !ok {
+            out.via_conflicts += usize::from(conflict);
             st.kill(space, ci);
         }
     }
@@ -907,9 +930,14 @@ pub fn realize(ctx: &Ctx<'_>, space: &mut Space<'_>, conns: &[Conn]) -> Realised
             out.wires += 1;
         }
     }
+    let mut emitted = std::collections::BTreeSet::new();
     for (ci, ids) in st.conn_vias.iter().enumerate() {
         if !st.failed[ci] {
-            out.vias.extend(ids.iter().map(|&id| space.vias[id as usize].clone()));
+            out.vias.extend(
+                ids.iter()
+                    .filter(|&&id| emitted.insert(id))
+                    .map(|&id| space.vias[id as usize].clone()),
+            );
         }
     }
     out.failed = st.failed.iter().enumerate().filter(|(_, f)| **f).map(|(i, _)| i).collect();

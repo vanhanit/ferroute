@@ -88,6 +88,8 @@ pub struct TopoStats {
     pub lattice_kept: bool,
     /// Topological rounds run.
     pub rounds: u32,
+    /// Connections given up in realisation because their sketched via site was taken.
+    pub via_conflicts: usize,
 }
 
 /// A place where a wire of a pad island starts or ends.
@@ -805,6 +807,7 @@ fn round(
             via: f64::from(cfg.via_cost) * unit,
             pres,
             max_pops: SKETCH_POPS,
+            hard_sites: false,
         };
         neg.ripped_now.fill(0);
         for (k, &r) in redo.iter().enumerate() {
@@ -868,6 +871,35 @@ fn round(
             .collect();
         pres *= f64::from(cfg.pres_fac_mult);
     }
+    // Legalisation: a via site holds one net. Negotiation that stopped with shared sites
+    // leaves each to its first holder and reroutes the others with those sites closed
+    // (realisation would otherwise drop all but one of them).
+    let losers = neg.sk.site_losers();
+    if !losers.is_empty() {
+        let p = Params {
+            unit: unit * 2.0,
+            via: f64::from(cfg.via_cost) * unit,
+            pres,
+            max_pops: SKETCH_POPS,
+            hard_sites: true,
+        };
+        let ks: Vec<usize> =
+            (0..plans.len()).filter(|&k| losers.binary_search(&plans[k].net).is_ok()).collect();
+        for &k in &ks {
+            for r in std::mem::take(&mut neg.routes[k]) {
+                neg.sk.rip(&r);
+            }
+            for t in plans[k].islands.iter().flatten() {
+                neg.used[*t as usize] = false;
+            }
+        }
+        for &k in &ks {
+            let (routes, failed) = planner.route_net(&mut neg, &plans, k, &p, &mut next_conn);
+            neg.routes[k] = routes;
+            net_failed[k] = failed;
+        }
+        tracing::debug!(nets = ks.len(), "topo: shared via sites legalised");
+    }
     let sk = neg.sk;
     let net_routes = neg.routes;
     // Realisation.
@@ -915,6 +947,7 @@ fn round(
     stats.wires += real.wires;
     stats.relaxed += real.relaxed;
     stats.batches += real.batches;
+    stats.via_conflicts += real.via_conflicts;
     drop(space);
     let mut incomplete: Vec<NetId> = real.failed.iter().map(|&ci| conns[ci].net).collect();
     incomplete.extend(plans.iter().zip(&net_failed).filter(|(_, f)| **f > 0).map(|(p, _)| p.net));

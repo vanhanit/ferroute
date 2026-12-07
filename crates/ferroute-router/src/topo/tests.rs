@@ -186,7 +186,13 @@ fn sketch_stays_planar_under_commits_and_rip_ups() {
             }
         }
         let vm = crate::vspan::ViaModel::through_only();
-        let p = Params { unit: 900_000.0, via: 3_600_000.0, pres: 0.6, max_pops: 200_000 };
+        let p = Params {
+            unit: 900_000.0,
+            via: 3_600_000.0,
+            pres: 0.6,
+            max_pops: 200_000,
+            hard_sites: false,
+        };
         let mut sk = Sketch::new(&g);
         let mut routes: Vec<Route> = Vec::new();
         let mut s = seed;
@@ -425,4 +431,66 @@ fn an_anchor_on_a_track_admits_only_its_stub() {
     // A diagonal from beside the stub back across the track.
     let (p, q) = (Point::new(mm(14), mm(9)), Point::new(mm(16), mm(11)));
     assert!(!space.track_ok(n, LayerId(0), p, q, w, &[anchor]), "crosses the anchored track");
+}
+
+/// A 6 × 6 ball grid (1.0 mm pitch, 0.5 mm balls) in GND and VCC row stripes over a GND
+/// plane (In1) and a VCC plane (In2), as in the dense BGA bench. Inner balls only reach
+/// the diagonal dog-bone sites, each shared by four balls (two of each net), so balls of
+/// one net share a drop via and no via site is sketched for two nets.
+#[test]
+fn plane_drops_of_a_ball_grid_share_their_dog_bone_vias() {
+    use ferroute_board::builder::PadSpec;
+    use ferroute_board::{NetClass, PadConnection, PadShape, Side, Zone, ZoneFill};
+    use ferroute_geom::Polygon;
+    let mut b = BoardBuilder::new(mm(20), mm(20), 4);
+    b.rules_mut().classes[0] = NetClass {
+        clearance: 100_000,
+        track_width: 100_000,
+        via_diameter: 450_000,
+        via_drill: 200_000,
+        ..NetClass::default()
+    };
+    b.rules_mut().min_track_width = 100_000;
+    b.rules_mut().min_via_diameter = 450_000;
+    b.rules_mut().min_via_drill = 200_000;
+    let (gnd, vcc) = (b.net("GND"), b.net("VCC"));
+    let (n, pitch) = (6i64, 1_000_000);
+    let mut pads = Vec::new();
+    for i in 0..n {
+        for j in 0..n {
+            pads.push(PadSpec {
+                number: format!("{}", i * n + j + 1),
+                local_pos: Point::new((2 * i - n + 1) * pitch / 2, (2 * j - n + 1) * pitch / 2),
+                shape: PadShape::Circle { diameter: 500_000 },
+                drill: None,
+                net: if j % 2 == 0 { gnd } else { vcc },
+            });
+        }
+    }
+    b.footprint("U1", pt10(100, 100), 0.0, Side::Front, &pads);
+    let mut board = b.build();
+    let r = Polygon::new(vec![pt10(5, 5), pt10(195, 5), pt10(195, 195), pt10(5, 195)]);
+    for (net, layer) in [(gnd, LayerId(1)), (vcc, LayerId(2))] {
+        board.zones.push(Zone {
+            net,
+            layers: LayerSet::single(layer),
+            outline: r.clone(),
+            cutouts: Vec::new(),
+            fills: vec![ZoneFill { layer, polys: vec![r.clone()] }],
+            clearance: 100_000,
+            min_thickness: 100_000,
+            priority: 0,
+            pad_connection: PadConnection::ThermalRelief,
+            thermal_gap: Zone::DEFAULT_THERMAL_GAP,
+            thermal_bridge_width: Zone::DEFAULT_THERMAL_BRIDGE_WIDTH,
+            islands: Default::default(),
+            yields: true,
+            fixed: false,
+        });
+    }
+    let out = route(&board, &topo_cfg()).expect("route");
+    assert_eq!(assert_sound(&board, &out), 0, "{:?}", out.stats.topo);
+    let t = out.stats.topo.as_ref().expect("topo stats");
+    assert_eq!(t.via_conflicts, 0, "{t:?}");
+    assert!(!t.lattice_kept, "{t:?}");
 }
