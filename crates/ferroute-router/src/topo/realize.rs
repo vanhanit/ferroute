@@ -328,6 +328,25 @@ impl Ctx<'_> {
                 anchors.push(p);
                 goal_anchor = Some(p);
                 goals.push(Goal { at: p, arrive: None, lmin: 0, tag: NONE, avoid: 0, zone: 0 });
+                // A via shared with other connections of the net: the wires already ending
+                // at it are its copper too, and a T onto one of them joins the via without
+                // running alongside that wire.
+                for (w2, d) in done.iter().enumerate() {
+                    let Some(d) = d else { continue };
+                    let wire = &self.sketch.wires[w2];
+                    if wire.net != t.net
+                        || wire.z != t.z
+                        || (d.pts.first() != Some(&p) && d.pts.last() != Some(&p))
+                    {
+                        continue;
+                    }
+                    for s in d.pts.windows(2) {
+                        if (s[1] - s[0]).is_octilinear() {
+                            attach.push((s[0], s[1]));
+                            attach_wire.push(u32::try_from(w2).unwrap_or(NONE));
+                        }
+                    }
+                }
             }
             EndGeom::Attach(_) => {
                 // Own realised wires of other connections on this layer.
@@ -554,6 +573,8 @@ struct State {
     wires_of: Vec<Vec<u32>>,
     /// Wires another wire T-attaches to: they keep their geometry.
     pinned: Vec<bool>,
+    /// The wire each wire T-attaches to.
+    attach_of: Vec<Option<u32>>,
 }
 
 impl State {
@@ -563,11 +584,13 @@ impl State {
             return;
         }
         self.failed[ci] = true;
+        let mut gone = Vec::new();
         for &w in &self.wires_of[ci] {
             if let Some(d) = self.done[w as usize].take() {
                 for id in d.ids {
                     space.remove_track(id);
                 }
+                gone.push(w);
             }
         }
         // A via shared with a live connection of the same net (one site, several drops or
@@ -582,11 +605,25 @@ impl State {
                 space.remove_via(id);
             }
         }
+        // Connections T-attached to the removed wires would be left dangling.
+        let hanging: Vec<usize> = (0..self.failed.len())
+            .filter(|&cj| {
+                !self.failed[cj]
+                    && self.wires_of[cj].iter().any(|&w| {
+                        self.done[w as usize].is_some()
+                            && self.attach_of[w as usize].is_some_and(|a| gone.contains(&a))
+                    })
+            })
+            .collect();
+        for cj in hanging {
+            self.kill(space, cj);
+        }
     }
 
     fn commit(&mut self, ctx: &Ctx<'_>, space: &mut Space<'_>, t: &Task, r: Ran, level: u8) {
         if let Some(w) = r.attached {
             self.pinned[w as usize] = true;
+            self.attach_of[t.wire as usize] = Some(w);
         }
         let Ran { pts, cost, .. } = r;
         let g = (ctx.geom)(t.net);
@@ -609,6 +646,7 @@ pub fn realize(ctx: &Ctx<'_>, space: &mut Space<'_>, conns: &[Conn]) -> Realised
         conn_vias: vec![Vec::new(); conns.len()],
         wires_of: vec![Vec::new(); conns.len()],
         pinned: vec![false; nw],
+        attach_of: vec![None; nw],
     };
     // Connection of every sketch wire (`usize::MAX`: not being realised).
     let mut conn_of_wire = vec![usize::MAX; nw];

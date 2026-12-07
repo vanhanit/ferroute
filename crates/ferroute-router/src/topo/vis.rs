@@ -155,6 +155,60 @@ pub fn octile(v: Point) -> u64 {
     hi - lo + diag
 }
 
+/// Unit grid steps along `d` that reach at least `len` nm.
+pub(super) fn steps(d: Dir8, len: Coord) -> Coord {
+    if d.is_diagonal() { (len * 1000).div_euclid(1414) + 1 } else { len }
+}
+
+/// `p` moved `n` unit grid steps along `d`.
+pub(super) fn off(p: Point, d: Dir8, n: Coord) -> Point {
+    let (dx, dy) = d.delta();
+    p + Point::new(Coord::from(dx) * n, Coord::from(dy) * n)
+}
+
+/// Steps `t > 0` along `h` from `o` after which `e` lies on one octilinear line through
+/// the point reached (one coordinate of the rest is zero, or both are equal in size).
+fn meets(o: Point, h: Dir8, e: Point) -> impl Iterator<Item = Coord> {
+    let (dx, dy) = h.delta();
+    let (dx, dy) = (Coord::from(dx), Coord::from(dy));
+    let (ex, ey) = (e.x - o.x, e.y - o.y);
+    [(dx, ex), (dy, ey), (dx - dy, ex - ey), (dx + dy, ex + ey)]
+        .into_iter()
+        .filter(|&(k, v)| k != 0 && v % k == 0)
+        .map(|(k, v)| v / k)
+        .filter(|&t| t > 0)
+}
+
+/// Vertices on the straight break-out rays of headed starts and goals: where the no-turn
+/// zone ends (the first point a wire may turn) and where the ray meets a line through
+/// another end (one bend instead of two). A wire can then leave or enter a pad towards a
+/// point just beside it without an obstacle corner to turn at.
+fn ray_verts(q: &Query<'_>) -> Vec<Vertex> {
+    let starts = q.starts.iter().filter_map(|s| s.heading.map(|h| (s.at, h, s.zone)));
+    let goals = q.goals.iter().filter_map(|g| g.arrive.map(|a| (g.at, a.opposite(), g.zone)));
+    let ends: Vec<Point> =
+        q.starts.iter().map(|s| s.at).chain(q.goals.iter().map(|g| g.at)).collect();
+    let mut out = Vec::new();
+    for (o, h, zone) in starts.chain(goals) {
+        let t0 = if zone > 0 { steps(h, zone) } else { 1 };
+        if zone > 0 {
+            out.push(Vertex { at: off(o, h, t0), arrive: ANY });
+        }
+        for &e in ends.iter().filter(|&&e| e != o) {
+            let reach = 2 * octile(e - o);
+            for t in meets(o, h, e).filter(|&t| t >= t0) {
+                let at = off(o, h, t);
+                if at != e && octile(at - o) <= reach {
+                    out.push(Vertex { at, arrive: ANY });
+                }
+            }
+        }
+    }
+    out.sort_unstable_by_key(|v| (v.at.x, v.at.y));
+    out.dedup_by_key(|v| v.at);
+    out
+}
+
 /// Octile lower bound from `p` to the box `r`.
 fn octile_to_box(p: Point, r: Rect) -> u64 {
     let dx = (r.min.x - p.x).max(p.x - r.max.x).max(0);
@@ -297,14 +351,16 @@ pub fn search(q: &Query<'_>) -> Option<Found> {
     if q.starts.is_empty() || (q.goals.is_empty() && q.attach.is_empty()) {
         return None;
     }
-    // Node layout: verts, then starts, then goals.
-    let nv = q.verts.len();
+    // Node layout: verts (the caller's, then the break-out rays'), then starts, then goals.
+    let verts: Vec<Vertex> = q.verts.iter().copied().chain(ray_verts(q)).collect();
+    let nq = q.verts.len();
+    let nv = verts.len();
     let ns = q.starts.len();
     let n = nv + ns + q.goals.len();
     let n32 = u32::try_from(n).ok()?;
     let pos = |i: usize| -> Point {
         if i < nv {
-            q.verts[i].at
+            verts[i].at
         } else if i < nv + ns {
             q.starts[i - nv].at
         } else {
@@ -445,7 +501,7 @@ pub fn search(q: &Query<'_>) -> Option<Found> {
         }
         // Candidate targets: the nearest vertices (most long legs are blocked in dense
         // regions and would only be popped to be rejected) plus every goal.
-        let mut cand: Vec<(u64, usize)> = (0..nv)
+        let mut cand: Vec<(u64, usize)> = (0..nq)
             .filter(|&v| v != node && pos(v) != u)
             .map(|v| (octile(pos(v) - u), v))
             .collect();
@@ -453,6 +509,8 @@ pub fn search(q: &Query<'_>) -> Option<Found> {
             cand.select_nth_unstable(NEAREST);
             cand.truncate(NEAREST);
         }
+        // The break-out ray vertices are few and belong to the ends: always candidates.
+        cand.extend((nq..nv).filter(|&v| v != node && pos(v) != u).map(|v| (0, v)));
         cand.extend((nv + ns..n).map(|v| (0, v)));
         cand.sort_unstable();
         for (_, v) in cand {
@@ -476,7 +534,7 @@ pub fn search(q: &Query<'_>) -> Option<Found> {
                     }
                 }
                 let last = dirs[dirs.len() - 1];
-                if v < nv && q.verts[v].arrive & bit(last) == 0 {
+                if v < nv && verts[v].arrive & bit(last) == 0 {
                     continue;
                 }
                 // No avoidable bend next to a pad: leaving the start, a turn onto another of
@@ -565,6 +623,77 @@ mod tests {
         let f = search(&q).expect("found");
         assert_eq!(f.pts, vec![Point::new(0, 0), Point::new(10_000, 0)]);
         assert_eq!((f.start, f.hit, f.cost), (7, Hit::Goal(3), 10_000));
+    }
+
+    /// A break-out may not turn within its zone; a goal just beside the pad, off every
+    /// line through the break-out, is still reached: straight to the end of the zone,
+    /// then on (no obstacle vertex needed).
+    #[test]
+    fn leaves_a_break_out_straight_then_turns_to_a_point_beside_it() {
+        let zone = 200_000;
+        let starts = [Start {
+            at: Point::new(0, 0),
+            heading: Some(Dir8::S),
+            forced: false,
+            tag: 0,
+            avoid: ANY & !bit(Dir8::S),
+            zone,
+        }];
+        for goal in [Point::new(625_000, 250_000), Point::new(4_092, 622_039)] {
+            let goals = [Goal { at: goal, arrive: None, lmin: 0, tag: 0, avoid: 0, zone: 0 }];
+            let q = Query {
+                verts: &[],
+                starts: &starts,
+                goals: &goals,
+                attach: &[],
+                ok: &free,
+                costs: COSTS,
+                max_pops: 1000,
+                width: 0,
+            };
+            let f = search(&q).unwrap_or_else(|| panic!("no path to {goal:?}"));
+            assert_eq!(f.pts.last(), Some(&goal));
+            assert!(f.pts.windows(2).all(|s| (s[1] - s[0]).is_octilinear()), "{:?}", f.pts);
+            assert_eq!(f.pts[1].x, 0, "first segment straight out: {:?}", f.pts);
+            assert!(f.pts[1].y >= zone, "no turn inside the zone: {:?}", f.pts);
+        }
+    }
+
+    /// A headed goal is entered along its axis after its zone, from a start beside it.
+    #[test]
+    fn enters_a_headed_goal_along_its_axis_from_beside_it() {
+        let zone = 200_000;
+        let starts = [Start {
+            at: Point::new(625_000, 250_000),
+            heading: None,
+            forced: false,
+            tag: 0,
+            avoid: 0,
+            zone: 0,
+        }];
+        let goals = [Goal {
+            at: Point::new(0, 0),
+            arrive: Some(Dir8::N),
+            lmin: 0,
+            tag: 0,
+            avoid: ANY & !bit(Dir8::S),
+            zone,
+        }];
+        let q = Query {
+            verts: &[],
+            starts: &starts,
+            goals: &goals,
+            attach: &[],
+            ok: &free,
+            costs: COSTS,
+            max_pops: 1000,
+            width: 0,
+        };
+        let f = search(&q).expect("path into the headed goal");
+        let n = f.pts.len();
+        assert!(n >= 3, "{:?}", f.pts);
+        assert_eq!(f.pts[n - 2].x, 0, "last segment along the axis: {:?}", f.pts);
+        assert!(f.pts[n - 2].y >= zone, "no turn inside the goal zone: {:?}", f.pts);
     }
 
     #[test]

@@ -38,6 +38,7 @@ use sketch::{Params, Request, Route, Sketch, Source, Target};
 use space::Space;
 use std::time::Instant;
 use tri::{Graph, NONE, TermSpec};
+use vis::{off, steps};
 
 /// Settings of the topological core.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -424,17 +425,6 @@ struct CopperTerm {
     layer: LayerId,
     /// Channel-graph piece of the track.
     core: u32,
-}
-
-/// Unit grid steps along `d` that reach at least `len` nm.
-fn steps(d: Dir8, len: Coord) -> Coord {
-    if d.is_diagonal() { (len * 1000).div_euclid(1414) + 1 } else { len }
-}
-
-/// `p` moved `n` unit grid steps along `d`.
-fn off(p: Point, d: Dir8, n: Coord) -> Point {
-    let (dx, dy) = d.delta();
-    p + Point::new(Coord::from(dx) * n, Coord::from(dy) * n)
 }
 
 /// Attach terminals on the fixed copper of island `gi` of `net`: the straight continuation

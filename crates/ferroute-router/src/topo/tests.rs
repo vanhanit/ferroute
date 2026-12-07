@@ -493,4 +493,6 @@ fn plane_drops_of_a_ball_grid_share_their_dog_bone_vias() {
     let t = out.stats.topo.as_ref().expect("topo stats");
     assert_eq!(t.via_conflicts, 0, "{t:?}");
     assert!(!t.lattice_kept, "{t:?}");
+    // Drops beside their ball and drops sharing a via are realised, not handed on.
+    assert!(4 * t.realised >= 3 * t.sketched, "{t:?}");
 }
