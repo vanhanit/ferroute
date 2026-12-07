@@ -218,25 +218,25 @@ fn defect_counts(r: &PipelineResult) -> [usize; 6] {
     [s.slivers, s.right_angle_bends, s.via_jogs, s.near_pad_bends, s.s_jogs, s.self_overlaps]
 }
 
-/// Does the topological pipeline's result beat the lattice pipeline's? It must be clean
-/// and, in order, leave fewer connections open or break fewer per-net rules; at equal
-/// completion and rule issues it must be no longer, use no more vias, have no more of any
-/// defect, and be strictly cheaper by the quality cost. Anything else keeps the lattice
-/// result, so `--core topo` never ends worse on any count.
+/// Does the topological pipeline's result beat the lattice pipeline's? Only if it is clean,
+/// no worse on any count the flip rule checks (`docs/TOPO.md`: open connections, per-net
+/// rule issues, wirelength, vias and every defect count) and strictly better on at least
+/// one. A more complete but longer result does not win: anything else keeps the lattice
+/// result, so `--core topo` never ends worse than `--core lattice` on any count.
 fn topo_wins(topo: &PipelineResult, lat: &PipelineResult) -> bool {
-    let key = |r: &PipelineResult| {
-        (!r.metrics.drc_clean, r.metrics.connections_missing, r.metrics.constraint_issues)
-    };
-    match key(topo).cmp(&key(lat)) {
-        std::cmp::Ordering::Less => true,
-        std::cmp::Ordering::Greater => false,
-        std::cmp::Ordering::Equal => {
-            topo.metrics.wirelength_mm <= lat.metrics.wirelength_mm
-                && topo.metrics.vias <= lat.metrics.vias
-                && defect_counts(topo).iter().zip(defect_counts(lat)).all(|(a, b)| *a <= b)
-                && topo.route.quality_cost_um() < lat.route.quality_cost_um()
-        }
-    }
+    let (t, l) = (&topo.metrics, &lat.metrics);
+    let (td, ld) = (defect_counts(topo), defect_counts(lat));
+    let no_worse = t.connections_missing <= l.connections_missing
+        && t.constraint_issues <= l.constraint_issues
+        && t.wirelength_mm <= l.wirelength_mm
+        && t.vias <= l.vias
+        && td.iter().zip(&ld).all(|(a, b)| a <= b);
+    let better = t.connections_missing < l.connections_missing
+        || t.constraint_issues < l.constraint_issues
+        || t.wirelength_mm < l.wirelength_mm
+        || t.vias < l.vias
+        || td.iter().zip(&ld).any(|(a, b)| a < b);
+    t.drc_clean && no_worse && better
 }
 
 fn run_passes(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteError> {
@@ -1206,5 +1206,61 @@ mod refill_tests {
             })
             .collect();
         assert_eq!(runs[0], runs[1]);
+    }
+}
+
+#[cfg(test)]
+mod core_guard_tests {
+    use super::*;
+    use ferroute_board::builder::{BoardBuilder, mm, pt10};
+
+    /// A routed result to vary: two parts joined by one net.
+    fn result() -> PipelineResult {
+        let mut b = BoardBuilder::new(mm(30), mm(20), 2);
+        let n = b.net("N1");
+        let g = b.net("GND");
+        b.smd2("R1", pt10(80, 100), 0.0, n, g);
+        b.smd2("R2", pt10(220, 100), 0.0, n, g);
+        run(&b.build(), &PipelineConfig::default()).expect("run")
+    }
+
+    /// Topo is kept only where it is no worse than the lattice on any count the flip rule
+    /// checks (`docs/TOPO.md`): completion, wirelength, vias, defects, rule issues.
+    #[test]
+    fn topo_wins_only_when_no_worse_on_every_count() {
+        let lat = result();
+        let with = |f: &dyn Fn(&mut PipelineResult)| {
+            let mut t = lat.clone();
+            f(&mut t);
+            t
+        };
+        assert!(!topo_wins(&lat.clone(), &lat), "a tie keeps the lattice");
+        let shorter = with(&|t| t.metrics.wirelength_mm -= 1.0);
+        assert!(topo_wins(&shorter, &lat));
+        // More complete but longer: completion does not buy extra copper.
+        let longer_more_complete = with(&|t| {
+            t.metrics.connections_missing = lat.metrics.connections_missing.saturating_sub(1);
+            t.metrics.wirelength_mm += 5.0;
+        });
+        let mut lat_open = lat.clone();
+        lat_open.metrics.connections_missing += 1;
+        assert!(!topo_wins(&longer_more_complete, &lat_open));
+        let more_complete = with(&|_| {});
+        assert!(topo_wins(&more_complete, &lat_open), "more complete, no worse elsewhere");
+        let more_vias = with(&|t| {
+            t.metrics.wirelength_mm -= 1.0;
+            t.metrics.vias += 1;
+        });
+        assert!(!topo_wins(&more_vias, &lat));
+        let more_jogs = with(&|t| {
+            t.metrics.wirelength_mm -= 1.0;
+            t.route.via_jogs += 1;
+        });
+        assert!(!topo_wins(&more_jogs, &lat));
+        let unclean = with(&|t| {
+            t.metrics.wirelength_mm -= 1.0;
+            t.metrics.drc_clean = false;
+        });
+        assert!(!topo_wins(&unclean, &lat));
     }
 }

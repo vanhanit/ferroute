@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! `--core topo` never ends worse than `--core lattice` on the same board and seed: the
-//! pipeline keeps the topological result only where it completes more, or completes as
-//! much and is no worse on any count an engineer would check.
+//! pipeline keeps the topological result only where it is no worse on any count the flip
+//! rule checks (`docs/TOPO.md`) and better on one.
 
 use ferroute_engine::{PipelineConfig, PipelineResult, run, synth};
 use ferroute_router::{Core, RouterConfig};
@@ -29,11 +29,9 @@ fn topo_pipeline_is_never_worse_than_the_lattice_pipeline() {
     assert!(topo.metrics.drc_clean);
     let (t, l) = (&topo.metrics, &lat.metrics);
     assert!(t.connections_missing <= l.connections_missing);
-    if t.connections_missing == l.connections_missing {
-        assert!(t.wirelength_mm <= l.wirelength_mm, "{} > {}", t.wirelength_mm, l.wirelength_mm);
-        assert!(t.vias <= l.vias, "{} > {}", t.vias, l.vias);
-        for (a, b) in counts(&topo).iter().zip(counts(&lat)) {
-            assert!(*a <= b, "{:?} vs {:?}", counts(&topo), counts(&lat));
-        }
+    assert!(t.wirelength_mm <= l.wirelength_mm, "{} > {}", t.wirelength_mm, l.wirelength_mm);
+    assert!(t.vias <= l.vias, "{} > {}", t.vias, l.vias);
+    for (a, b) in counts(&topo).iter().zip(counts(&lat)) {
+        assert!(*a <= b, "{:?} vs {:?}", counts(&topo), counts(&lat));
     }
 }
