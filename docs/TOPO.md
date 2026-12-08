@@ -288,7 +288,10 @@ and makes it cheaper.
   - self-overlaps: sub-width steps between two parallel runs of one net (on
     `qfn_dense_2l` these are forced, see above). Part of them come from the shared dejog
     pass, which admits segments down to half a trace width: it turns an s-jog into a
-    sub-width step, which the audit then counts as a self-overlap (both cores);
+    sub-width step, which the audit then counts as a self-overlap (both cores). Refusing
+    such shortcuts trades them back for s-jogs and right angles (see the break-out entry
+    below); the chamfer pass makes the same shape when it cuts a right angle next to a
+    ball's diagonal approach;
   - s-jogs: bumps around other nets' protruding pads (`mixed_8l`, above). Tried and not
     merged: an s-jog price in the visibility search (a leg shorter than `2(w + c)` between
     turns of opposite sense). On the ci bench topo's own copper got more s-jogs (57 → 61),
@@ -374,6 +377,51 @@ and makes it cheaper.
   records: `bus_match` 181.5 → 185.3 mm, `demo_2layer` 313.8 → 321.7 mm with 6 vias
   instead of 5, `demo_dru-fixed` one via more and 0.9 mm shorter, `copper_logo-fixed`
   0.6 mm shorter. The gate passes; the baseline is unchanged.
+
+  Done: wires leave their pads by the break-out the sketch gave them. Three changes to
+  realisation:
+  - **Pad-axis walls.** Most of topo's right angles were U-turns at break-outs: the wire
+    left the sleeve beside its own pad (walls are missing at free sites and at the wire's
+    own ends) and wrapped round to another side. A pad's other entry axes are now walls
+    for two pitches past their break-outs (`wires_do_not_wrap_around_their_own_pads`).
+  - **A last retry by another break-out.** A wire that fails in its sleeve and in the
+    wider window is tried once more without those walls, from any free break-out of the
+    same pad (one no other sketched wire ends at). The result must stay near the sketch:
+    no wrap round its own pads (`quality::wrap_hit`), and no longer than the polyline
+    through the midpoints of the channels it crosses, plus a quarter and 2 mm (also when
+    such a wire is relaxed). Unbounded, the retry realised a 66 mm detour for a 23 mm
+    `demo_2layer` sketch and cost the record. On `bga_planes` the retry gives S20 its
+    F.Cu wire instead of a via pair (52 → 50 vias).
+  - **Relaxation without spoke slots once everything is copper.** The level-1 spoke slots
+    hold room for a channel's other wires. When every connection of the round is
+    realised, they only bend wires around room nobody needs: on `bga_planes` two sub-width
+    steps (self-overlaps). While some connection failed they keep the room its next-round
+    wires need. Relaxing without them then cost `demo_2layer` and `copper_logo` their
+    guard wins (72 records alone), so only a wire with a step narrower than the track
+    drops them.
+
+  On ci seeds 1–9 (189 records; the lattice is unchanged: 39702.4 mm, 1648 vias):
+
+  | count | topo own before | walls only | topo own after |
+  |---|---|---|---|
+  | wirelength (mm) | 39874.5 | 39490.9 | 39756.9 |
+  | vias | 1599 | 1611 | 1564 |
+  | slivers | 34 | 36 | 36 |
+  | right angles | 86 | 51 | 62 |
+  | via jogs | 414 | 421 | 424 |
+  | near-pad bends | 122 | 109 | 82 |
+  | s-jogs | 504 | 507 | 505 |
+  | self-overlaps | 4618 | 4619 | 4567 |
+  | records the guard keeps topo | 80 | 80 | 98 |
+  | returned wirelength (mm) | 39259.4 | 39259.4 | 39041.7 |
+
+  The 18 new wins are `bga_planes` (both modes, every seed): 386.4 mm against 398.8 with
+  50 vias each and equal counts. No record was lost; the returned copper is 0.55 %
+  shorter with the same vias and defect counts. Tried and not merged: a `dejog` filter
+  that refuses a shortcut whose pieces overlap each other (a sub-width step between
+  parallel runs). Topo's own copper lost 24 self-overlaps and gained 21 s-jogs; the
+  lattice lost 34 and gained 42 s-jogs, 7 right angles and 10 mm. The guard kept the same
+  records.
 - **Sketch detours.** On the three nudged ci boards topo's own copper is 7–17 % longer
   than the lattice's, also when both route the placement that topo's pipeline ends with
   (`ci-s2-small` 195.2 against 167.1 mm, `ci-s2-medium` 372.8 against 347.2,
