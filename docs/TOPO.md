@@ -19,8 +19,9 @@ or the lattice + 2 s), and the result better in aggregate.
 Topo meets the rule by construction plus measurement. The engine runs the topological
 pipeline (topo's own copper in every router call) and the whole lattice pipeline side by
 side, and keeps topo's result only where it is no worse on every count above and better
-on one (see [Best-of](#best-of)). The two pipelines run concurrently, which keeps the
-runtime within the gate.
+on one (see [Best-of](#best-of)). A losing topological result is first re-routed toward
+the lattice's counts and checked again. The two pipelines run concurrently, which keeps
+the runtime within the gate.
 
 ## How to reproduce
 
@@ -110,8 +111,19 @@ Two comparisons exist. `ferroute route` and `ferroute bench` use the second:
   see the [dense suite](#dense-suite)). It also halves the
   work: no router call routes twice.
 
+  A clean topological result that loses is refined once before the guard gives up on it
+  (`refine_toward`). Its pass's chosen candidate, kept from before the finishing stage
+  (length tuning, refill and re-stitch, oracle), gets LNS re-routes toward the lattice
+  pipeline's counts (`lns::improve_toward`). A re-route is accepted when it passes the
+  oracle gate with no more missing connections or acute angles and its excess over the
+  lattice's counts is a Pareto improvement: no count exceeds the lattice's by more, and
+  one by less. A count within the lattice's may grow up to the lattice's, so vias topo has
+  to spare pay for length it lacks. The candidate is then finished again the way its pass
+  finished it, and the result goes through the same guard.
+
   `ferroute-engine/tests/core_guard.rs` checks the guard on `ci-s2-small` in fixed
-  placement, where the topological pipeline alone ends longer.
+  placement, where the topological pipeline alone ends longer, and the refinement on
+  `ci-s2-small` with nudging at seed 2, where it turns a loss into a win.
 
 ### Quality counts
 
@@ -341,6 +353,43 @@ and makes it cheaper.
     and 120 rounds), but the returned copper got only 0.15 % shorter;
   - three times the budget instead of five: about 70 % of the gain (returned copper
     38872.9 mm) for about 70 % of the time.
+- **Refinement toward the lattice's counts.** A clean topological result that loses
+  the guard gets LNS re-routes toward the lattice pipeline's counts, and is then finished
+  again and re-checked (see [Best-of](#best-of)). Over ci
+  seeds 1–9 the guard keeps topo on 109 of the 189 records instead of 98, and loses none
+  it kept: `demo_dru-fixed` on five seeds, `ci-s2-small` on three, `ci-s4-medium` on
+  two and `ci-s2-medium` on one. They are close calls that topo's spare counts pay
+  for. On `demo_dru-fixed` (seed 2) topo's own result was 349.1 mm with 6 vias against
+  the lattice's 341.5 mm with 7. The refinement spends the spare via and ends at
+  338.6 mm with 7 vias and 4 via jogs instead of 5. The returned copper over the nine
+  seeds:
+
+  | count | before | refined |
+  |---|---|---|
+  | wirelength (mm) | 38710.2 | 38691.6 |
+  | vias | 1622 | 1618 |
+  | slivers | 42 | 42 |
+  | right angles | 18 | 17 |
+  | via jogs | 376 | 372 |
+  | near-pad bends | 85 | 80 |
+  | s-jogs | 406 | 401 |
+  | self-overlaps (with the inputs') | 4570 | 4566 |
+
+  On the default-seed ci bench `ci-s4-medium` went from 410.9 to 410.4 mm (the baseline
+  was updated). With `ferroute route`'s defaults, `ci-s2-medium` with nudging went from
+  338.1 mm and 14 vias to 336.9 mm and 10, and `ci-s2-small` in fixed placement from
+  193.82 to 193.77 mm. The outputs of `--core lattice` are byte-identical on every
+  fixture and ci board in both modes. The refinement runs only where topo loses, and the
+  pipelines still run side by side. The ci bench at seed 1 took 45.2 → 51.0 s
+  (`copper_logo-fixed`, where the refinement finds nothing that wins, 2.0 → 3.3 s).
+  On the dense suite the refinement runs on every board, because topo loses all four, and
+  wins none. Topo's own results and the records are unchanged. It costs 6 % on
+  `qfn_dense_2l` (9.3 → 9.9 s) and `mixed_8l` (151.0 → 160.2 s) and 3 % on `bga_256_4l`
+  (426.6 → 438.3 s). `bga_484_6l` was not re-run.
+  Tried and not merged: running the lattice pipeline first and refining every pass's
+  candidate toward it before the passes are compared. It turned the same 11 records into
+  wins with the same returned copper, but the two pipelines no longer ran side by side,
+  and the ci bench at seed 1 took 70.5 s instead of 45.2 s.
 - **Defects of topo's own copper.** On the ci boards topo's copper is often shorter or uses
   fewer vias but loses the guard on one or two counts:
   - via jogs: sketch via sites are triangle incentres and corners; a site on the line of
