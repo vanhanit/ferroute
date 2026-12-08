@@ -439,7 +439,10 @@ and makes it cheaper.
     guard keeps the same 98 records, so the returned copper is unchanged. Offered in the
     first pass too, it changed the ends the other wires were planned around:
     `demo_2layer` lost its guard win (2 more vias, 4 more via jogs) and `copper_logo` got
-    5.6 mm longer.
+    5.6 mm longer. Tried and not merged: offering them on the level-2 and level-3 retries
+    as well. On ci seeds 1–9 that gave 16 fewer s-jogs, 6 fewer vias and 4 fewer via
+    jogs, but 83 mm more copper and 3 more right angles and near-pad bends. The guard kept
+    the same records.
 - **Sketch detours.** On the three nudged ci boards topo's own copper is 7–17 % longer
   than the lattice's, also when both route the placement that topo's pipeline ends with
   (`ci-s2-small` 195.2 against 167.1 mm, `ci-s2-medium` 372.8 against 347.2,
