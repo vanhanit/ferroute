@@ -43,14 +43,15 @@ fn assert_no_worse(topo: &PipelineResult, lat: &PipelineResult) {
 
 /// On `ci-s2-small` with nudging (as `ferroute bench` runs it) the topological pipeline
 /// ends longer than the lattice's with fewer vias: at seed 2 4.5 mm longer with four fewer,
-/// at seed 5 2.3 mm longer with two fewer. Its candidate re-routed toward the lattice's
+/// at seed 3 8.0 mm longer with four fewer (won by a re-route around one of its vias), at
+/// seed 5 2.3 mm longer with two fewer. Its candidate re-routed toward the lattice's
 /// counts spends vias it has to spare on a shorter path, ends no longer than the
 /// lattice's (seed 2 shorter, seed 5 on other counts better) and no worse on any count,
 /// and the guard keeps it.
 #[test]
 fn a_losing_topological_result_is_steered_toward_the_lattice() {
     let board = ci_board("ci-s2-small");
-    for seed in [2, 5] {
+    for seed in [2, 3, 5] {
         let cfg = |core: Core| PipelineConfig {
             seed,
             nudge: Some((MovePolicy::default(), PlaceConfig { seed, ..PlaceConfig::default() })),

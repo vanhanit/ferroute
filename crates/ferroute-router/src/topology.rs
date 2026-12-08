@@ -392,6 +392,19 @@ pub fn repair(base: &Board, edit: &BoardEdit) -> BoardEdit {
 /// Counts topology defects of the routed copper of `board`.
 #[must_use]
 pub fn audit(board: &Board) -> Audit {
+    audit_with(board, &mut |_, _| {})
+}
+
+/// Where the self-overlaps (the first segment's start) and s-jogs (the jog's start) of
+/// [`audit`] are, with their nets, in audit order.
+pub(crate) fn defect_spots(board: &Board) -> Vec<(Point, NetId)> {
+    let mut spots = Vec::new();
+    audit_with(board, &mut |at, net| spots.push((at, net)));
+    spots
+}
+
+/// [`audit`], reporting each self-overlap and s-jog to `spot`.
+fn audit_with(board: &Board, spot: &mut dyn FnMut(Point, NetId)) -> Audit {
     let pours = pour_nets(board);
     let mut empty = board.clone();
     empty.tracks.clear();
@@ -427,6 +440,7 @@ pub fn audit(board: &Board) -> Audit {
                 }
                 if hulls[i].clearance_violated(&hulls[j], 0) {
                     out.self_overlaps += 1;
+                    spot(a.track.start, net);
                 }
             }
         }
@@ -463,6 +477,7 @@ pub fn audit(board: &Board) -> Audit {
             let (t1, t2) = ((-da).cross(mid).signum(), mid.cross(db).signum());
             if t1 != 0 && t2 != 0 && t1 != t2 {
                 out.s_jogs += 1;
+                spot(p.track.start, net);
             }
         }
     }
@@ -589,5 +604,19 @@ mod tests {
         let au = audit(&after);
         assert_eq!(au.self_loops, 0);
         assert!(au.self_overlaps >= 1 && au.s_jogs >= 1, "{au:?}");
+        // One spot per counted defect, on the net, at the jog.
+        let spots = defect_spots(&after);
+        assert_eq!(spots.len(), au.self_overlaps + au.s_jogs);
+        assert!(spots.iter().all(|&(_, net)| net == n));
+        assert!(spots.iter().any(|&(at, _)| at.dist(p(8.1, 5.23)) < 1e3), "{spots:?}");
+    }
+
+    #[test]
+    fn clean_copper_has_no_defect_spots() {
+        let (base, n, a, b) = two_pads();
+        let edit = BoardEdit { new_tracks: trk(n, 0, &[a, b]), ..BoardEdit::default() };
+        let mut after = base;
+        after.apply(&edit);
+        assert!(defect_spots(&after).is_empty());
     }
 }

@@ -85,9 +85,17 @@ enum Kind {
     Detour,
     Quality,
     Conflict,
+    /// Around a via of the result.
+    Via,
+    /// Around an s-jog or a self-overlap ([`crate::topology::defect_spots`]).
+    Topology,
 }
 
 const KINDS: [Kind; 3] = [Kind::Detour, Kind::Quality, Kind::Conflict];
+/// [`improve_toward`] also re-routes around vias, s-jogs and self-overlaps: counts the
+/// rival may have fewer of.
+const TOWARD_KINDS: [Kind; 5] =
+    [Kind::Detour, Kind::Quality, Kind::Conflict, Kind::Via, Kind::Topology];
 
 /// Everything the Pareto acceptance compares (lower is better, field-wise).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -245,6 +253,13 @@ fn candidates(
         let r = corridor(board, &pads, net, 2 * pitch)?;
         Some(neighbourhood(net, r, centre(r), &boxes, max))
     };
+    let spot_hoods = |spots: Vec<(Point, NetId)>| -> Vec<Vec<NetId>> {
+        spots
+            .into_iter()
+            .filter(|&(_, n)| boxes.iter().any(|b| b.0 == n))
+            .map(|(at, n)| neighbourhood(n, Rect::new(at, at).inflate(2 * pitch), at, &boxes, max))
+            .collect()
+    };
     match kind {
         Kind::Detour => {
             let d = detour::net_detours(board, &cur.edit);
@@ -259,13 +274,13 @@ fn candidates(
             spots.extend(quality::right_angles(&after).iter().map(|s| (s.at, s.net)));
             spots.extend(quality::near_pad_bends(&after).iter().map(|s| (s.at, s.net)));
             spots.extend(quality::slivers(&after).iter().map(|s| (s.at, s.net)));
-            spots
-                .into_iter()
-                .filter(|&(_, n)| boxes.iter().any(|b| b.0 == n))
-                .map(|(at, n)| {
-                    neighbourhood(n, Rect::new(at, at).inflate(2 * pitch), at, &boxes, max)
-                })
-                .collect()
+            spot_hoods(spots)
+        }
+        Kind::Via => spot_hoods(cur.edit.new_vias.iter().map(|v| (v.pos, v.net)).collect()),
+        Kind::Topology => {
+            let mut after = board.clone();
+            after.apply(&cur.edit);
+            spot_hoods(crate::topology::defect_spots(&after))
         }
     }
 }
@@ -489,7 +504,7 @@ pub fn improve(
     if lc.rounds == 0 {
         return Ok(out);
     }
-    let (mut out, m) = rounds(board, cfg, out, 0x4C4E_5332, |_, _| Some(Accept::Pareto))?;
+    let (mut out, m) = rounds(board, cfg, out, 0x4C4E_5332, &KINDS, |_, _| Some(Accept::Pareto))?;
     let Some(m) = m else { return Ok(out) };
     refresh_stats(board, &mut out, &m);
     if lc.window_rounds > 0 {
@@ -583,7 +598,7 @@ pub fn improve_toward(
         let current = Figures::of(board, &out.edit, m);
         (!current.within(rival)).then_some(Accept::Toward { rival: *rival, current })
     };
-    let (mut out, m) = rounds(board, cfg, out, 0x544F_5744, mode)?;
+    let (mut out, m) = rounds(board, cfg, out, 0x544F_5744, &TOWARD_KINDS, mode)?;
     let Some(m) = m else { return Ok(out) };
     refresh_stats(board, &mut out, &m);
     Ok(out)
@@ -599,6 +614,7 @@ fn rounds(
     cfg: &RouterConfig,
     mut out: RouteOutcome,
     salt: u64,
+    kinds: &[Kind],
     mode: impl Fn(&RouteOutcome, &Metrics) -> Option<Accept>,
 ) -> Result<(RouteOutcome, Option<Metrics>), RouteError> {
     let lc = cfg.lns;
@@ -615,7 +631,7 @@ fn rounds(
         if fails >= patience {
             break;
         }
-        let kind = KINDS[round as usize % KINDS.len()];
+        let kind = kinds[round as usize % kinds.len()];
         let mut seen = BTreeSet::new();
         let cands: Vec<Vec<NetId>> = candidates(kind, board, &out, pitch, lc.max_neighbourhood)
             .into_iter()
