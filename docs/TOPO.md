@@ -103,7 +103,8 @@ Two comparisons exist. `ferroute route` and `ferroute bench` use the second:
   The per-call best-of is off inside that topological pipeline. Kept lattice copper
   steers it down the lattice's own trajectory: on `mixed_8l` every call kept the lattice
   result and both pipelines ended identical, while topo's own pipeline completes the
-  board with 4224.2 mm and 250 vias (lattice 5161.9 mm, 377 vias). It also halves the
+  board with 4224.2 mm and 250 vias (lattice 5161.9 mm, 377 vias; the placements differ,
+  see the [dense suite](#dense-suite)). It also halves the
   work: no router call routes twice.
 
   `ferroute-engine/tests/core_guard.rs` checks the guard on `ci-s2-small` in fixed
@@ -181,6 +182,22 @@ line):
   threads between the pads of small passives. With the per-call best-of on, every call
   kept the lattice copper and both pipelines ended identical.
 
+  The 18.2 % is not a like-for-like comparison. The lattice pipeline's nudged candidate
+  left one connection open, so that pipeline fell back to the un-nudged placement, while
+  topo's pipeline kept its nudged one. Routed on the same nudged placement (one fixed
+  placement router call per core, `--ripup-all`), the lattice is 2.9 % shorter (3951.3
+  against 4070.3 mm), but topo uses 19 % fewer vias (242 against 298) and has a 2.6 %
+  lower quality cost:
+
+  | core | wirelength (mm) | vias | slivers | right angles | via jogs | near-pad bends | s-jogs | self-overlaps |
+  |---|---|---|---|---|---|---|---|---|
+  | lattice | 3951.3 | 298 | 18 | 18 | 193 | 17 | 84 | 23 |
+  | topo | 4070.3 | 242 | 1 | 20 | 189 | 16 | 128 | 33 |
+
+  Most of topo's extra s-jogs are bumps around protruding pads of other nets' passives
+  (47 against 5): the rubber band hugs each pad's inflated octagon and steps back to its
+  line, where the lattice runs past at a pitch's distance.
+
 ### KiCad 10 DRC
 
 `kicad-cli pcb drc` (KiCad 10.0.8, error severity) reports no violation and no unconnected
@@ -254,7 +271,37 @@ and makes it cheaper.
     break-out now slides clear of the pad: on `qfn_dense_2l` topo's near-pad bends fell
     from 36 to 5);
   - self-overlaps: sub-width steps between two parallel runs of one net (on
-    `qfn_dense_2l` these are forced, see above).
+    `qfn_dense_2l` these are forced, see above). Part of them come from the shared dejog
+    pass, which admits segments down to half a trace width: it turns an s-jog into a
+    sub-width step, which the audit then counts as a self-overlap (both cores);
+  - s-jogs: bumps around other nets' protruding pads (`mixed_8l`, above). Tried and not
+    merged: an s-jog price in the visibility search (a leg shorter than `2(w + c)` between
+    turns of opposite sense). On the ci bench topo's own copper got more s-jogs (57 → 61),
+    right angles (12 → 15) and near-pad bends (13 → 16). The bumps are probably better
+    straightened after realisation than priced during the search.
+
+  Done: a T-foot (a wire's perpendicular drop onto its own net's earlier copper) may not
+  land within a trace width of either end of the segment it drops onto, because its
+  copper would then lie over the piece that continues from that end. On the controlled
+  `mixed_8l` run above, topo's self-overlaps fell from 57 to 33. On the ci bench, topo's
+  own copper has four fewer self-overlaps and two fewer right angles (12 against 14), at
+  0.5 % more wirelength and three more via jogs (60 against 57). The records the guard
+  returns are unchanged.
+- **Sketch detours.** On the three nudged ci boards topo's own copper is 7–17 % longer
+  than the lattice's, also when both route the placement that topo's pipeline ends with
+  (`ci-s2-small` 195.2 against 167.1 mm, `ci-s2-medium` 372.8 against 347.2,
+  `ci-s4-medium` 447.5 against 414.2). The extra length sits in a few nets that go round
+  another net's wire on one layer where the lattice changes layer. For example, net N9 on
+  `ci-s2-small` (R1, R5, R10, R12) takes 25 mm more copper than the lattice's N9 and no
+  vias against two: another net's wire from R6 to R11 lies across the line from R1 to R5,
+  so the sketch goes round that wire's end at R11, between R11's two pads. The sketch
+  prices a detour by the straight-line distance between its channel crossings, and by
+  that measure the detour costs about as much as two vias (3.6 mm each); realised, it is
+  longer. Tried and not merged: scaling the sketch's via price by 0.5–0.875 moved the ci
+  totals of topo's own copper by under 1 %, with no consistent direction. At 0.25, N9
+  changes layer, but `ci-s2-small` then has 9 vias and is still 3.6 % longer than the
+  lattice. A detour price closer to the realised length (octile, plus the clearance
+  around the pads it hugs) is the next thing to try.
 - **Sketch topology.** Negotiated planarity sometimes sends a net through two vias where a
   straight link on one layer exists (`bus_match` GND), and the best-of then keeps the
   lattice. Cheaper crossings for nets whose detour would cost vias, or a via-aware rip-up
