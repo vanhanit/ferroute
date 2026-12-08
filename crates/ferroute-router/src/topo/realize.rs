@@ -24,7 +24,7 @@ use super::tri::{Graph, NONE, PieceKind, VKind};
 use super::vis::{self, Costs, Found, Goal, Query, Seg, Start, Vertex};
 use ferroute_board::{LayerId, LayerSet, NetId, Origin, Track, Via, ViaKind};
 use ferroute_geom::oct::Oct;
-use ferroute_geom::{Coord, Point, Rect};
+use ferroute_geom::{Coord, Dir8, Point, Rect};
 use rayon::prelude::*;
 
 /// Geometry rules of one net.
@@ -92,6 +92,8 @@ struct Task {
     start: EndGeom,
     end: EndGeom,
     faces: Vec<u32>,
+    /// The other wires of the connection.
+    peers: Vec<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -178,6 +180,45 @@ struct Prepared {
     region: Rect,
     /// Sleeve sides the wire may not cross (keeps the geometry in its topology).
     walls: Vec<(Point, Point)>,
+    /// Starts and goals without the straight-through preference at a via, searched when
+    /// the preferred ones find no path.
+    plain: Option<(Vec<Start>, Vec<Goal>)>,
+    /// Directions, away from the via, of the other layer's wire at the start and at the
+    /// end (see [`Ctx::through_dir`]), and the straight run each side needs there.
+    through: [Option<Dir8>; 2],
+    reach: Coord,
+}
+
+/// What a path pays for a via jog when two candidate paths of a wire are compared (the
+/// engine's quality weight of a defect, nm). Pricing S-jogs too was tried: more right angles,
+/// fewer guard wins on ci seeds 2–9.
+const VIA_JOG_PRICE: u64 = 2_000_000;
+
+impl Prepared {
+    /// Via jogs of `pts` against the other layer's wires at its ends: an end at a via whose
+    /// first (last) segment does not continue that wire straight on for `reach`.
+    fn jogs(&self, pts: &[Point]) -> u64 {
+        let bent = |d: Option<Dir8>, a: Point, b: Point| {
+            d.is_some_and(|d| {
+                Dir8::from_vector(b - a) != Some(d) || vis::octile(b - a) < self.reach_u()
+            })
+        };
+        let n = pts.len();
+        if n < 2 {
+            return 0;
+        }
+        u64::from(bent(self.through[0].map(Dir8::opposite), pts[0], pts[1]))
+            + u64::from(bent(self.through[1], pts[n - 2], pts[n - 1]))
+    }
+
+    fn reach_u(&self) -> u64 {
+        u64::try_from(self.reach.max(0)).unwrap_or(0)
+    }
+
+    /// `cost` plus the price of the via jogs of `pts`.
+    fn priced(&self, pts: &[Point], cost: u64) -> u64 {
+        cost + VIA_JOG_PRICE * self.jogs(pts)
+    }
 }
 
 /// Does `a`–`b` cross `p`–`q` at an interior point of both (strict straddle)?
@@ -264,7 +305,7 @@ impl Ctx<'_> {
         let (mut start_anchor, mut goal_anchor) = (None, None);
         let mut prefix = Vec::new();
         let mut suffix = Vec::new();
-        let starts = match t.start {
+        let mut starts = match t.start {
             EndGeom::Term(k) => {
                 let term = &self.terms[k as usize];
                 if let Some(c) = term.anchor {
@@ -421,6 +462,28 @@ impl Ctx<'_> {
         }
         walls.sort_unstable_by_key(|&(a, b)| (a.x, a.y, b.x, b.y));
         walls.dedup();
+        // At a via whose other side is realised, the wire continues straight through it
+        // and bends only clear of the via (no via jog).
+        let reach = ferroute_drc::quality::via_jog_reach(g.via.0, g.width) + 1;
+        let through = |e: EndGeom| match e {
+            EndGeom::Point(p) => self.through_dir(done, t, p),
+            _ => None,
+        };
+        let (from, into) = (through(t.start), through(t.end));
+        let plain = (from.is_some() || into.is_some()).then(|| (starts.clone(), goals.clone()));
+        if let (Some(d), Some(s)) = (from, starts.first_mut()) {
+            let h = d.opposite();
+            *s = Start {
+                heading: Some(h),
+                forced: true,
+                avoid: vis::ANY & !vis::bit(h),
+                zone: reach,
+                ..*s
+            };
+        }
+        if let (Some(d), Some(gl)) = (into, goals.first_mut()) {
+            *gl = Goal { arrive: Some(d), lmin: reach, zone: reach, ..*gl };
+        }
         Some(Prepared {
             verts,
             starts,
@@ -434,7 +497,35 @@ impl Ctx<'_> {
             suffix,
             region,
             walls,
+            plain,
+            through: [from, into],
+            reach,
         })
+    }
+
+    /// Direction, away from the via at `p`, of the one realised wire of `t`'s connection
+    /// on another layer that ends there (none if several do or none has).
+    fn through_dir(&self, done: &[Option<Done>], t: &Task, p: Point) -> Option<Dir8> {
+        let mut found = None;
+        for &w2 in &t.peers {
+            let Some(d) = &done[w2 as usize] else { continue };
+            if self.sketch.wires[w2 as usize].z == t.z {
+                continue;
+            }
+            let n = d.pts.len();
+            let away = if n >= 2 && d.pts[0] == p {
+                d.pts[1] - p
+            } else if n >= 2 && d.pts[n - 1] == p {
+                d.pts[n - 2] - p
+            } else {
+                continue;
+            };
+            if found.is_some() {
+                return None;
+            }
+            found = Some(Dir8::from_vector(away)?);
+        }
+        found
     }
 
     fn run(&self, space: &Space<'_>, t: &Task, p: &Prepared) -> Option<Ran> {
@@ -494,7 +585,19 @@ impl Ctx<'_> {
             max_pops: self.max_pops,
             width: g.width,
         };
-        let Some(Found { pts, cost, hit, .. }) = vis::search(&q) else {
+        // With a straight-through preference, the plain search too: the straight path wins
+        // unless it costs more than the via jog it saves.
+        let found = match &p.plain {
+            None => vis::search(&q),
+            Some((starts, goals)) => {
+                let price = |f: &Found| p.priced(&f.pts, f.cost);
+                match (vis::search(&q), vis::search(&Query { starts, goals, ..q })) {
+                    (Some(a), Some(b)) => Some(if price(&b) < price(&a) { b } else { a }),
+                    (a, b) => a.or(b),
+                }
+            }
+        };
+        let Some(Found { pts, cost, hit, .. }) = found else {
             tracing::debug!(
                 net = t.net.0,
                 z = t.z,
@@ -776,6 +879,7 @@ pub fn realize(ctx: &Ctx<'_>, space: &mut Space<'_>, conns: &[Conn]) -> Realised
                 start,
                 end,
                 faces: wire.faces.clone(),
+                peers: c.route.wires.iter().copied().filter(|&w2| w2 != w).collect(),
             });
         }
     }
@@ -919,10 +1023,10 @@ pub fn realize(ctx: &Ctx<'_>, space: &mut Space<'_>, conns: &[Conn]) -> Realised
             let sp: &Space<'_> = space;
             let found: Vec<Option<Ran>> =
                 batch.par_iter().map(|(i, p, _)| ctx.run(sp, &tasks[*i], p)).collect();
-            for ((i, _, d), f) in batch.into_iter().zip(found) {
+            for ((i, p, d), f) in batch.into_iter().zip(found) {
                 let level = d.level;
                 match f {
-                    Some(r) if r.cost < d.cost => {
+                    Some(r) if p.priced(&r.pts, r.cost) < p.priced(&d.pts, d.cost) => {
                         changed += 1;
                         st.commit(ctx, space, &tasks[i], r, level);
                     }

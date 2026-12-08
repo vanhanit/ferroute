@@ -603,3 +603,51 @@ fn no_break_out_into_the_gap_between_the_pads_of_a_part() {
         }
     }
 }
+
+/// A top pad and a bottom pad, the second offset to the side: the wire changes layer once,
+/// on a straight run, with no bend at the via (a via jog).
+#[test]
+fn a_layer_change_sits_on_a_straight_run() {
+    for dy in [0, 30, 60, -40, 25] {
+        via_without_jog(dy);
+    }
+}
+
+fn via_without_jog(dy: i64) {
+    use ferroute_board::builder::PadSpec;
+    use ferroute_board::{PadShape, Side};
+    let mut b = BoardBuilder::new(mm(30), mm(20), 2);
+    let (n, x, y) = (b.net("N"), b.net("X"), b.net("Y"));
+    let pad = |num: &str, dx: i64, net: NetId| PadSpec {
+        number: num.into(),
+        local_pos: Point::new(dx, 0),
+        shape: PadShape::RoundRect { w: 900_000, h: 950_000, radius: 225_000 },
+        drill: None,
+        net,
+    };
+    b.footprint(
+        "R1",
+        pt10(80, 60),
+        0.0,
+        Side::Front,
+        &[pad("1", -800_000, x), pad("2", 800_000, n)],
+    );
+    b.footprint(
+        "R2",
+        pt10(220, 60 + dy),
+        0.0,
+        Side::Back,
+        &[pad("1", -800_000, n), pad("2", 800_000, y)],
+    );
+    let board = b.build();
+    let cfg =
+        RouterConfig { topo: TopoConfig { best_of: false, ..TopoConfig::default() }, ..topo_cfg() };
+    let out = route(&board, &cfg).expect("route");
+    assert_eq!(assert_sound(&board, &out), 0, "{:?}", out.stats);
+    let copper: Vec<_> = out.edit.new_tracks.iter().map(|t| (t.layer.0, t.start, t.end)).collect();
+    let vias: Vec<_> = out.edit.new_vias.iter().map(|v| v.pos).collect();
+    let mut after = board;
+    after.apply(&out.edit);
+    let jogs = ferroute_drc::quality::via_jogs(&after);
+    assert!(jogs.is_empty(), "dy {dy}: via jogs {jogs:?}\nvias {vias:?}\ncopper {copper:?}");
+}
