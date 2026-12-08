@@ -356,45 +356,56 @@ and makes it cheaper.
 - **Refinement toward the lattice's counts.** A clean topological result that loses
   the guard gets LNS re-routes toward the lattice pipeline's counts, and is then finished
   again and re-checked (see [Best-of](#best-of)). The refinement has twice the LNS rounds
-  and patience of the pipeline's own LNS (`REFINE_BUDGET`). Over ci seeds 1–9 the guard
-  keeps topo on 114 of the 189 records instead of 98, and loses none it kept:
-  `demo_dru-fixed` and `ci-s2-small` on five seeds each, `ci-s2-medium` on four and
-  `ci-s4-medium` on two. They are close calls that topo's spare counts pay for. On
-  `demo_dru-fixed` (seed 2) topo's own result was 349.1 mm with 6 vias against the
-  lattice's 341.5 mm with 7. The refinement spends the spare via and ends at 338.6 mm
-  with 7 vias and 4 via jogs instead of 5. The returned copper over the nine seeds:
+  and patience of the pipeline's own LNS (`REFINE_BUDGET`). Besides the pipeline LNS's
+  neighbourhoods (around detours, quality defects and failed nets) it re-routes around
+  each via and each s-jog and self-overlap (`topology::defect_spots`). Those are counts
+  topo often has more of. Over ci seeds 1–9 the guard keeps topo on 121 of the 189
+  records instead of 98, and loses none it kept: `ci-s2-small` on six seeds,
+  `ci-s2-medium` and `demo_dru-fixed` on five each, `copper_logo-fixed` on three,
+  `ci-s4-medium` on two, and `bus_match` and `demo_dru` on one each. They are close
+  calls that topo's spare counts pay for. On `demo_dru-fixed` (seed 2) topo's own
+  result was 349.1 mm with 6 vias against the lattice's 341.5 mm with 7. The refinement
+  spends the spare via and ends at 338.6 mm with 7 vias and 4 via jogs instead of 5. On
+  `copper_logo-fixed`, which lost on all nine seeds, a re-route around topo's s-jogs
+  ends at 332.3 mm with no s-jog, against the lattice's 340.4 mm. The returned copper
+  over the nine seeds:
 
-  | count | before | refined |
-  |---|---|---|
-  | wirelength (mm) | 38710.2 | 38685.4 |
-  | vias | 1622 | 1609 |
-  | slivers | 42 | 41 |
-  | right angles | 18 | 17 |
-  | via jogs | 376 | 370 |
-  | near-pad bends | 85 | 77 |
-  | s-jogs | 406 | 396 |
-  | self-overlaps (with the inputs') | 4570 | 4560 |
+  | count | before | own budget | twice the budget | and via/defect neighbourhoods |
+  |---|---|---|---|---|
+  | records the guard keeps topo | 98 | 109 | 114 | 121 |
+  | wirelength (mm) | 38710.2 | 38691.6 | 38685.4 | 38649.9 |
+  | vias | 1622 | 1618 | 1609 | 1607 |
+  | slivers | 42 | 42 | 41 | 41 |
+  | right angles | 18 | 17 | 17 | 14 |
+  | via jogs | 376 | 372 | 370 | 369 |
+  | near-pad bends | 85 | 80 | 77 | 73 |
+  | s-jogs | 406 | 401 | 396 | 396 |
+  | self-overlaps (with the inputs') | 4570 | 4566 | 4560 | 4555 |
 
-  The pipeline's own budget wins 11 records (109; 38691.6 mm and 1618 vias). Three and
-  five times win the same 16 as twice: the rounds run out of untried neighbourhoods, not
-  of budget. Neighbourhoods of up to six nets instead of four (at three times the budget)
-  win 15, not the same ones.
+  Three and five times the budget (without the new neighbourhoods) win the same records
+  as twice: the rounds run out of untried neighbourhoods, not of budget. Neighbourhoods
+  of up to six nets instead of four (at three times the budget) win 15 records, not the
+  same ones. With the via and defect neighbourhoods, one record that twice the budget
+  won (`ci-s2-medium`, seed 7) is lost again: the rounds visit other neighbourhoods.
 
-  On the default-seed ci bench `ci-s4-medium` went from 410.9 to 410.4 mm (the baseline
-  was updated). With `ferroute route`'s defaults, `ci-s2-medium` with nudging went from
+  On the default-seed ci bench `ci-s4-medium` went from 410.9 mm and 11 vias to 410.4 mm
+  and 11, and with the via and defect neighbourhoods to 410.7 mm and 10 (the baseline was
+  updated each time). With `ferroute route`'s defaults, `ci-s2-medium` with nudging went from
   338.1 mm and 14 vias to 336.9 mm and 10, and `ci-s2-small` in fixed placement from
   193.82 to 193.77 mm. The outputs of `--core lattice` are byte-identical on every
   fixture and ci board in both modes. The refinement runs only where topo loses, and the
   pipelines still run side by side. With the pipeline's own budget the ci bench at seed 1
   took 45.2 → 51.0 s (`copper_logo-fixed`, where the refinement finds nothing that wins,
   2.0 → 3.3 s). Twice the budget costs no more, within noise (115.0 against 115.7 s, run
-  side by side on a loaded machine). On the dense suite the refinement runs on every
+  side by side on a loaded machine), and the via and defect neighbourhoods 4 % (63.4 →
+  66.0 s, side by side). On the dense suite the refinement runs on every
   board, because topo loses all four, and wins none. Topo's own results and the records
   are unchanged. With the pipeline's own budget it costs 6 % on `qfn_dense_2l`
   (9.3 → 9.9 s) and `mixed_8l` (151.0 → 160.2 s) and 3 % on `bga_256_4l`
   (426.6 → 438.3 s). Twice the budget adds 1.5 % on `mixed_8l` and nothing measurable on
-  `bga_256_4l` (673.7 against 673.5 s; side by side, loaded). `bga_484_6l` was not
-  re-run.
+  `bga_256_4l` (673.7 against 673.5 s). The via and defect neighbourhoods add 4.6 % on
+  `qfn_dense_2l` and 6.5 % on `mixed_8l`, and nothing measurable on `bga_256_4l` (751.6
+  against 776.5 s; all side by side on a loaded machine). `bga_484_6l` was not re-run.
 
   Tried and not merged: running the lattice pipeline first and refining every pass's
   candidate toward it before the passes are compared. It turned the same 11 records into
