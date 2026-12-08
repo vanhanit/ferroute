@@ -544,6 +544,12 @@ pub fn search(q: &Query<'_>) -> Option<Found> {
         // Perpendicular drops onto own segments.
         for (k, &(a, b)) in q.attach.iter().enumerate() {
             let Some((f, d)) = foot(u, a, b) else { continue };
+            // A foot closer than a width to an end of the segment would lay the drop's
+            // copper over the piece that continues from that end.
+            let near = u64::try_from(q.width.max(0)).unwrap_or(0);
+            if octile(f - a) < near || octile(f - b) < near {
+                continue;
+            }
             let Some(tc) = extra_first(d) else { continue };
             let g = p.g + octile(f - u) + tc;
             legs.push(vec![u, f]);
@@ -826,6 +832,34 @@ mod tests {
             Some((Point::new(5, 5), Dir8::from_vector(Point::new(1, -1)).unwrap_or(Dir8::E)))
         );
         assert_eq!(foot(Point::new(0, 9), Point::new(-100, -100), Point::new(100, 100)), None);
+    }
+
+    /// A T-foot closer than a trace width to the end of the segment it lands on would put
+    /// its copper over the piece that continues from that end: the wire drops elsewhere.
+    #[test]
+    fn a_perpendicular_attach_keeps_a_width_from_the_segment_ends() {
+        let starts = [Start {
+            at: Point::new(9_600, 5_000),
+            heading: Some(Dir8::N),
+            forced: false,
+            tag: 0,
+            avoid: 0,
+            zone: 0,
+        }];
+        let verts = [Vertex { at: Point::new(8_000, 3_000), arrive: ANY }];
+        let attach = [(Point::new(-10_000, 0), Point::new(10_000, 0))];
+        let q = Query {
+            verts: &verts,
+            starts: &starts,
+            goals: &[],
+            attach: &attach,
+            ok: &free,
+            costs: COSTS,
+            max_pops: 1000,
+            width: 1_000,
+        };
+        let f = search(&q).expect("found");
+        assert_eq!(f.hit, Hit::Attach(0, Point::new(8_000, 0)));
     }
 
     #[test]
