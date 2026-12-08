@@ -234,7 +234,12 @@ lattice).
 - **Topo's own copper still loses often.** Most records keep the lattice result: topo's
   own copper is shorter or uses fewer vias, but has a few more via jogs, right angles,
   near-pad bends or self-overlaps. Removing those is the way to more records where topo
-  wins outright (next steps).
+  wins outright (next steps). Over ci seeds 1–9 topo's own copper is now 0.8 % shorter
+  than the lattice's in total (39385.1 against 39702.4 mm) with 7 % fewer vias (1527
+  against 1648), fewer slivers, via jogs and near-pad bends, but more right angles
+  (29 against 24) and s-jogs (480 against 421). On the nudged ci boards it trades the
+  other way from the lattice: 4–7 fewer vias for 2–8 % more copper, which the guard,
+  needing no worse on every count, never accepts (sketch detours, next steps).
 - **`qfn_dense_2l` cannot be won on every count as the rules stand.** The nudger moves
   the 32 resistors onto the 0.1 mm placement grid (INV-PLACE-3), which leaves them
   0.05 mm off the QFN pad axes, which sit at .25 and .75 mm. INV-ROUTE-2 puts both pad-edge
@@ -268,6 +273,38 @@ lattice).
 The default is flipped. What follows makes topo's own copper win more records outright,
 and makes it cheaper.
 
+- **Neighbourhood re-routes (LNS).** Topo's copper now gets the same coordinated
+  re-routes as the lattice's (`lns::improve`, after the lattice fallback): a few nets
+  around a detour or defect are ripped up and re-routed by the lattice, each net wholly,
+  and the result is kept only if no LNS figure gets worse and the oracle gate passes.
+  LNS also re-audits the s-jog, self-overlap and self-loop counts of the copper it
+  returns (both cores; before, they described the copper LNS started from). Over ci
+  seeds 1–9 topo's own copper got 0.9 % shorter (39746.5 → 39385.1 mm), with 1564 → 1527
+  vias, 53 → 29 right angles, 424 → 369 via jogs, 82 → 70 near-pad bends and 35 → 32
+  slivers. The guard keeps topo on 100 of the 189 records instead of 98:
+  `bus_match-fixed` on four seeds (194.6 against the lattice's 195.1 mm; LNS re-routes the
+  GND tree without the via hop beside R3), `ci-s4-medium` and `demo_dru-fixed` on one each.
+  It loses `copper_logo-fixed` on four seeds, where an LNS move of equal length adds an
+  s-jog (LNS figures do not count s-jogs). The default-seed ci bench is unchanged, and so
+  are the dense records measured (`qfn_dense_2l`, `mixed_8l`, `bga_256_4l`; `bga_484_6l`
+  was not re-run). The pass costs 6.9 → 8.2 s on `qfn_dense_2l` and 107 → 122 s on
+  `mixed_8l`; `bga_256_4l` took 521 and 515 s. Tried and not merged:
+  - counting s-jogs, self-overlaps and self-loops in the LNS acceptance. For both cores
+    the guard kept 99 records and the lattice pipeline got 62 mm longer, with more right
+    angles and via jogs; the lattice's corridor repair (`lns_repairs_a_badly_ordered_corridor`)
+    needs two s-jogs to pass a keep-out gap off its pads' axis. For topo's LNS alone it
+    kept 100 records, but topo's copper ended 133 mm longer with 9 more vias and 5 more
+    right angles;
+  - accepting a re-route when the weighted quality cost (length + 4 mm per via + 2 mm
+    per defect) falls, so that topo can spend its spare vias on length. Measured before
+    the count refresh, the guard kept 100 records against 102 with the Pareto rule: topo's
+    copper had 36 fewer vias and 31 mm less length, but more near-pad bends (81 against
+    70) and slivers (35 against 32), and single records gained a right angle;
+  - other sketch net orders (before LNS, against 98 records). Longest nets first kept 73
+    records, nets with more islands first 91, and choosing the better of the three orders
+    per record would keep 99. The
+    order changes `bus_match` a lot (fixed: 216.3 mm today, 199.5 mm longest first,
+    195.2 mm with more islands first), but not the totals.
 - **Defects of topo's own copper.** On the ci boards topo's copper is often shorter or uses
   fewer vias but loses the guard on one or two counts:
   - via jogs: sketch via sites are triangle incentres and corners; a site on the line of
