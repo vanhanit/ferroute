@@ -10,6 +10,10 @@
 //! priority orders. A result is kept only if it is a Pareto improvement and passes the
 //! oracle gate. Everything is deterministic: seeded by `RouterConfig::seed`, sequential
 //! decisions, and `route_once` is itself independent of the thread count.
+//!
+//! [`improve_toward`] runs the same rounds under another acceptance rule: it steers a
+//! result toward a rival's counts ([`Figures::closer_to`]; the engine's core guard gives a
+//! losing topological result one such refinement against the lattice's).
 
 use crate::detour;
 use crate::plan::default_pitch;
@@ -346,23 +350,12 @@ pub(crate) struct Accepted {
 pub(crate) enum Accept {
     /// Pareto improvement of every quality figure, no more missing connections.
     Pareto,
+    /// Closer to a rival result: see [`Figures::closer_to`] (`current` is the result the
+    /// neighbourhood is re-routed from).
+    Toward { rival: Figures, current: Figures },
     /// More connections complete (never fewer, no critical net loses one); on equal
     /// completion the Pareto rule decides.
     Completion,
-}
-
-/// Re-routes `hood` in each priority order; returns the first Pareto improvement that
-/// passes the oracle gate.
-fn replan(
-    board: &Board,
-    cfg: &RouterConfig,
-    cur: &RouteOutcome,
-    cur_m: &Metrics,
-    cur_gate: &Gate,
-    hood: &[NetId],
-) -> Result<Option<Accepted>, RouteError> {
-    let tries = orders(board, cur, &coupled_free(board, cur, hood));
-    replan_with(board, cfg, cur, cur_m, cur_gate, hood, &tries, Accept::Pareto)
 }
 
 /// `hood` without the nets of coupled pairs (re-routing one net alone would break the
@@ -434,6 +427,16 @@ pub(crate) fn replan_with(
                 }
                 g
             }
+            Accept::Toward { rival, current } => {
+                if !Figures::of(board, &edit, &m).closer_to(&rival, &current) {
+                    return Ok(None);
+                }
+                let Some(g) = gate(board, &edit) else { return Ok(None) };
+                if g.missing > cur_gate.missing || g.acute > cur_gate.acute {
+                    return Ok(None);
+                }
+                g
+            }
             Accept::Completion => {
                 let Some(g) = gate(board, &edit) else { return Ok(None) };
                 let better = g.missing < cur_gate.missing
@@ -477,24 +480,138 @@ pub(crate) fn replan_with(
 ///
 /// # Errors
 /// [`RouteError`] from the underlying router.
-#[allow(clippy::cast_possible_truncation)]
 pub fn improve(
     board: &Board,
     cfg: &RouterConfig,
-    mut out: RouteOutcome,
+    out: RouteOutcome,
 ) -> Result<RouteOutcome, RouteError> {
     let lc = cfg.lns;
     if lc.rounds == 0 {
         return Ok(out);
     }
+    let (mut out, m) = rounds(board, cfg, out, 0x4C4E_5332, |_, _| Some(Accept::Pareto))?;
+    let Some(m) = m else { return Ok(out) };
+    refresh_stats(board, &mut out, &m);
+    if lc.window_rounds > 0 {
+        out = crate::window::improve_windows(board, cfg, out)?;
+    }
+    Ok(out)
+}
+
+/// The counts a routed result is ranked on against a rival (the engine's core guard),
+/// lower is better: failed nets, vias, slivers, right angles, via jogs, near-pad bends,
+/// s-jogs, self-overlaps and wirelength (µm).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Figures(pub [u64; 9]);
+
+impl Figures {
+    /// The figures of a result's statistics.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    pub fn of_stats(s: &crate::RouteStats) -> Self {
+        Self([
+            s.nets_failed as u64,
+            s.vias as u64,
+            s.slivers as u64,
+            s.right_angle_bends as u64,
+            s.via_jogs as u64,
+            s.near_pad_bends as u64,
+            s.s_jogs as u64,
+            s.self_overlaps as u64,
+            (s.wirelength_nm / 1e3).round() as u64,
+        ])
+    }
+
+    /// The figures of `edit` on `board`, measured as `m` (the counts [`refresh_stats`]
+    /// reports).
+    fn of(board: &Board, edit: &BoardEdit, m: &Metrics) -> Self {
+        let mut after = board.clone();
+        after.apply(edit);
+        let audit = crate::topology::audit(&after);
+        Self([
+            m.failed as u64,
+            m.vias as u64,
+            m.slivers as u64,
+            m.right_angles as u64,
+            m.via_jogs as u64,
+            m.near_pad_bends as u64,
+            audit.s_jogs as u64,
+            audit.self_overlaps as u64,
+            m.wire_um,
+        ])
+    }
+
+    /// By how much each figure exceeds `rival`'s.
+    fn excess(&self, rival: &Self) -> [u64; 9] {
+        std::array::from_fn(|i| self.0[i].saturating_sub(rival.0[i]))
+    }
+
+    /// Whether `self` is within `rival` on every figure (no worse anywhere).
+    #[must_use]
+    pub fn within(&self, rival: &Self) -> bool {
+        self.excess(rival) == [0; 9]
+    }
+
+    /// Is `self` closer to `rival` than `current` is? Its excess over the rival is a Pareto
+    /// improvement of `current`'s: no figure exceeds the rival by more, one by less. A
+    /// figure within the rival may grow up to the rival's, so counts the result has to
+    /// spare pay for the ones it lacks (fewer vias for a shorter path); it never ends
+    /// worse than both `current` and the rival.
+    #[must_use]
+    pub fn closer_to(&self, rival: &Self, current: &Self) -> bool {
+        let (e, c) = (self.excess(rival), current.excess(rival));
+        e.iter().zip(&c).all(|(a, b)| a <= b) && e != c
+    }
+}
+
+/// Re-routes neighbourhoods of `out` toward `rival`'s figures (the lattice pipeline's
+/// result in the engine's core guard): a neighbourhood's re-route replaces the current
+/// result when it is [closer to the rival](Figures::closer_to) and passes the oracle gate
+/// with no more missing connections or acute angles. Stops once the result is within the
+/// rival on every figure. Never more failed nets, and no figure past both `out`'s and the
+/// rival's.
+///
+/// # Errors
+/// [`RouteError`] from the underlying router.
+pub fn improve_toward(
+    board: &Board,
+    cfg: &RouterConfig,
+    out: RouteOutcome,
+    rival: &Figures,
+) -> Result<RouteOutcome, RouteError> {
+    let mode = |out: &RouteOutcome, m: &Metrics| {
+        let current = Figures::of(board, &out.edit, m);
+        (!current.within(rival)).then_some(Accept::Toward { rival: *rival, current })
+    };
+    let (mut out, m) = rounds(board, cfg, out, 0x544F_5744, mode)?;
+    let Some(m) = m else { return Ok(out) };
+    refresh_stats(board, &mut out, &m);
+    Ok(out)
+}
+
+/// The neighbourhood rounds of [`improve`] and [`improve_toward`]: re-routes neighbourhood
+/// after neighbourhood under the acceptance rule `mode` gives for the current result (asked
+/// at the start and after each accepted re-route; `None` stops). Returns the result and
+/// its metrics (`None`: the oracle gate refused `out` itself, nothing ran).
+#[allow(clippy::cast_possible_truncation)]
+fn rounds(
+    board: &Board,
+    cfg: &RouterConfig,
+    mut out: RouteOutcome,
+    salt: u64,
+    mode: impl Fn(&RouteOutcome, &Metrics) -> Option<Accept>,
+) -> Result<(RouteOutcome, Option<Metrics>), RouteError> {
+    let lc = cfg.lns;
     let pitch = if out.stats.pitch > 0 { out.stats.pitch } else { default_pitch(&board.rules) };
-    let Some(mut cur_gate) = gate(board, &out.edit) else { return Ok(out) };
+    let Some(mut cur_gate) = gate(board, &out.edit) else { return Ok((out, None)) };
     let mut cur_m = measure(board, &out.edit, &out.failed);
-    let mut rng = Rng::new(splitmix64(cfg.seed ^ 0x4C4E_5332));
+    let mut accept = mode(&out, &cur_m);
+    let mut rng = Rng::new(splitmix64(cfg.seed ^ salt));
     let mut tried: BTreeSet<Vec<NetId>> = BTreeSet::new();
     let mut fails = 0u32;
     let (rounds, patience) = lc.budget(cur_gate.total);
     for round in 0..rounds {
+        let Some(rule) = accept else { break };
         if fails >= patience {
             break;
         }
@@ -518,24 +635,22 @@ pub fn improve(
         key.sort_unstable();
         tried.insert(key);
         out.stats.lns_rounds_run += 1;
-        if let Some(acc) = replan(board, cfg, &out, &cur_m, &cur_gate, hood)? {
+        let tries = orders(board, &out, &coupled_free(board, &out, hood));
+        if let Some(acc) = replan_with(board, cfg, &out, &cur_m, &cur_gate, hood, &tries, rule)? {
             let (run, accepted) = (out.stats.lns_rounds_run, out.stats.lns_accepted + 1);
             out = acc.out;
             out.stats.lns_rounds_run = run;
             out.stats.lns_accepted = accepted;
             cur_m = acc.metrics;
             cur_gate = acc.gate;
+            accept = mode(&out, &cur_m);
             tried.clear();
             fails = 0;
         } else {
             fails += 1;
         }
     }
-    refresh_stats(board, &mut out, &cur_m);
-    if lc.window_rounds > 0 {
-        out = crate::window::improve_windows(board, cfg, out)?;
-    }
-    Ok(out)
+    Ok((out, Some(cur_m)))
 }
 
 /// Re-derives the statistics that depend on the copper from `out.edit` (a routing of
@@ -557,4 +672,64 @@ pub(crate) fn refresh_stats(board: &Board, out: &mut RouteOutcome, m: &Metrics) 
     s.via_jogs = m.via_jogs;
     s.wirelength_nm = out.edit.new_tracks.iter().map(|t| t.start.dist(t.end)).sum::<f64>() + 0.0;
     s.detour_excess_mm = m.excess_um as f64 / 1000.0;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Figures;
+
+    /// Figures in the guard's order: failed, vias, slivers, right angles, via jogs,
+    /// near-pad bends, s-jogs, self-overlaps, wirelength (µm).
+    fn f(vias: u64, s_jogs: u64, wire_um: u64) -> Figures {
+        Figures([0, vias, 0, 0, 0, 0, s_jogs, 0, wire_um])
+    }
+
+    #[test]
+    fn spare_counts_pay_for_missing_ones_up_to_the_rival() {
+        let (rival, current) = (f(7, 1, 340_000), f(5, 0, 346_000));
+        // Two more vias (still within the rival's seven) for 4 mm less wire.
+        assert!(f(7, 0, 342_000).closer_to(&rival, &current));
+        // An eighth via goes past both the rival and the current result.
+        assert!(!f(8, 0, 340_000).closer_to(&rival, &current));
+        // An s-jog the rival has too is spare as well.
+        assert!(f(5, 1, 345_000).closer_to(&rival, &current));
+    }
+
+    #[test]
+    fn the_excess_must_shrink_and_never_grow() {
+        let (rival, current) = (f(7, 1, 340_000), f(9, 0, 346_000));
+        // Equal excess everywhere: no progress.
+        assert!(!f(9, 1, 346_000).closer_to(&rival, &current));
+        // Shorter, but one more excess via.
+        assert!(!f(10, 0, 341_000).closer_to(&rival, &current));
+        // Fewer excess vias at equal wire.
+        assert!(f(8, 0, 346_000).closer_to(&rival, &current));
+    }
+
+    #[test]
+    fn a_result_within_the_rival_has_nothing_left_to_gain() {
+        let rival = f(7, 1, 340_000);
+        assert!(f(7, 1, 340_000).within(&rival));
+        assert!(f(3, 0, 339_000).within(&rival));
+        assert!(!f(3, 0, 340_001).within(&rival));
+        let current = f(3, 0, 339_000);
+        assert!(!f(2, 0, 338_000).closer_to(&rival, &current));
+    }
+
+    #[test]
+    fn figures_of_stats_round_the_wirelength_to_micrometres() {
+        let s = crate::RouteStats {
+            nets_failed: 1,
+            vias: 2,
+            slivers: 3,
+            right_angle_bends: 4,
+            via_jogs: 5,
+            near_pad_bends: 6,
+            s_jogs: 7,
+            self_overlaps: 8,
+            wirelength_nm: 1_234_567.0,
+            ..crate::RouteStats::default()
+        };
+        assert_eq!(Figures::of_stats(&s), Figures([1, 2, 3, 4, 5, 6, 7, 8, 1235]));
+    }
 }
