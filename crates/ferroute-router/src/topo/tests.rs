@@ -651,3 +651,20 @@ fn via_without_jog(dy: i64) {
     let jogs = ferroute_drc::quality::via_jogs(&after);
     assert!(jogs.is_empty(), "dy {dy}: via jogs {jogs:?}\nvias {vias:?}\ncopper {copper:?}");
 }
+
+/// A wire leaves its pad along the break-out the sketch gave it and does not wrap around
+/// the pad to the far side (boards on which it did before the pad's other axes were walls).
+#[test]
+fn wires_do_not_wrap_around_their_own_pads() {
+    let cfg =
+        RouterConfig { topo: TopoConfig { best_of: false, ..TopoConfig::default() }, ..topo_cfg() };
+    for (seed, n, layers) in [(0, 14, 2), (15, 14, 2), (21, 8, 2), (29, 8, 4)] {
+        let board = random_board(seed, n, layers);
+        let out = route(&board, &cfg).expect("route");
+        assert_sound(&board, &out);
+        let mut after = board;
+        after.apply(&out.edit);
+        let wraps = ferroute_drc::quality::pad_wraps(&after);
+        assert!(wraps.is_empty(), "seed {seed} n {n} layers {layers}: {wraps:?}");
+    }
+}

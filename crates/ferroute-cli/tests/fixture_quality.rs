@@ -185,3 +185,16 @@ fn topo_core_meets_the_fixture_rules() {
         }
     }
 }
+
+/// `--core topo` keeps its own copper on the demo board in fixed placement: shorter than the
+/// lattice with no more vias. Its last retry may leave a pad by another break-out but must
+/// stay near the sketch (an unbounded retry ran a 66 mm detour for a 23 mm sketch, and the
+/// guard returned the lattice's copper).
+#[test]
+fn topo_core_keeps_its_own_copper_on_the_demo_board() {
+    let len = |b: &Board| b.tracks.iter().map(|t| t.start.dist(t.end)).sum::<f64>();
+    let topo = route("demo_2layer", &["--core", "topo"]);
+    let lat = route("demo_2layer", &["--core", "lattice"]);
+    assert!(len(&topo) < len(&lat), "{} vs {} nm", len(&topo), len(&lat));
+    assert!(topo.vias.len() <= lat.vias.len(), "{} vs {} vias", topo.vias.len(), lat.vias.len());
+}

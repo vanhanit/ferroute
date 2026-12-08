@@ -23,6 +23,7 @@ use super::space::Space;
 use super::tri::{Graph, NONE, PieceKind, VKind};
 use super::vis::{self, Costs, Found, Goal, Query, Seg, Start, Vertex};
 use ferroute_board::{LayerId, LayerSet, NetId, Origin, Track, Via, ViaKind};
+use ferroute_drc::quality;
 use ferroute_geom::oct::Oct;
 use ferroute_geom::{Coord, Dir8, Point, Rect};
 use rayon::prelude::*;
@@ -166,6 +167,8 @@ struct Ran {
 
 /// A search prepared for one task at one sleeve level.
 struct Prepared {
+    /// Retry level the region and walls were prepared for (3: no pad-axis walls).
+    level: u8,
     verts: Vec<Vertex>,
     starts: Vec<Start>,
     goals: Vec<Goal>,
@@ -193,6 +196,16 @@ struct Prepared {
 /// engine's quality weight of a defect, nm). Pricing S-jogs too was tried: more right angles,
 /// fewer guard wins on ci seeds 2–9.
 const VIA_JOG_PRICE: u64 = 2_000_000;
+
+/// Slack of a last-retry wire over its sketch estimate: a quarter of the estimate plus this
+/// (nm). The retry leaves the pad by another break-out; one that ends three times the
+/// sketch's length (demo_2layer: 66 mm for a 23 mm sketch) is a detour, not the sketch.
+const DETOUR_SLACK: u64 = 2_000_000;
+
+/// Octile length of a polyline (nm).
+fn octile_len(pts: &[Point]) -> u64 {
+    pts.windows(2).map(|w| vis::octile(w[1] - w[0])).sum()
+}
 
 impl Prepared {
     /// Via jogs of `pts` against the other layer's wires at its ends: an end at a via whose
@@ -229,6 +242,38 @@ fn crosses(a: Point, b: Point, p: Point, q: Point) -> bool {
 }
 
 impl Ctx<'_> {
+    /// Does the path `pts` of `t`, found without the pad-axis walls (level 3), follow its
+    /// sketch: no wrap round a pad it starts or ends at, and no longer than the polyline
+    /// through the midpoints of the channels the sketch crosses (an over-estimate of the
+    /// taut wire where channels are long), plus [`DETOUR_SLACK`] and a quarter?
+    fn follows_sketch(&self, space: &Space<'_>, t: &Task, pts: &[Point]) -> bool {
+        let (Some(&a), Some(&b)) = (pts.first(), pts.last()) else { return true };
+        let board = space.board();
+        let pad_at = |e: EndGeom, at: Point| match e {
+            EndGeom::Term(k) => {
+                let term = &self.terms[k as usize];
+                term.pad.filter(|&pad| !term.via_in_pad && board.pad_position(pad) == at)
+            }
+            _ => None,
+        };
+        let mut back = pts.to_vec();
+        back.reverse();
+        if pad_at(t.start, a).is_some_and(|pad| quality::wrap_hit(board, pad, pts).is_some())
+            || pad_at(t.end, b).is_some_and(|pad| quality::wrap_hit(board, pad, &back).is_some())
+        {
+            return false;
+        }
+        let lg = &self.graph.layers[t.z];
+        let mut est = vec![a];
+        est.extend(self.sketch.wires[t.wire as usize].edges.iter().map(|&e| {
+            let [p, q] = lg.edges[e as usize].v.map(|v| lg.at(v));
+            Point::new(p.x.midpoint(q.x), p.y.midpoint(q.y))
+        }));
+        est.push(b);
+        let est = octile_len(&est);
+        octile_len(pts) <= est + est / 4 + DETOUR_SLACK
+    }
+
     fn end_point(&self, e: EndGeom) -> Option<Point> {
         match e {
             EndGeom::Term(t) => Some(self.terms[t as usize].at),
@@ -313,15 +358,20 @@ impl Ctx<'_> {
                     prefix.push(c);
                     start_anchor = Some(c);
                 }
-                let avoid = term.axes & !term.heading.map_or(0, vis::bit);
-                vec![Start {
-                    at: term.at,
-                    heading: term.heading,
-                    forced: false,
-                    tag: k,
-                    avoid,
-                    zone: g.width + g.clearance,
-                }]
+                self.end_terms(t, k, level)
+                    .into_iter()
+                    .map(|k| {
+                        let term = &self.terms[k as usize];
+                        Start {
+                            at: term.at,
+                            heading: term.heading,
+                            forced: false,
+                            tag: k,
+                            avoid: term.axes & !term.heading.map_or(0, vis::bit),
+                            zone: g.width + g.clearance,
+                        }
+                    })
+                    .collect()
             }
             EndGeom::Point(p) => {
                 anchors.push(p);
@@ -341,15 +391,17 @@ impl Ctx<'_> {
                     suffix.push(c);
                     goal_anchor = Some(c);
                 }
-                let avoid = term.axes & !term.heading.map_or(0, vis::bit);
-                goals.push(Goal {
-                    at: term.at,
-                    arrive: term.heading.map(ferroute_geom::Dir8::opposite),
-                    lmin: 0,
-                    tag: k,
-                    avoid,
-                    zone: g.width + g.clearance,
-                });
+                for k in self.end_terms(t, k, level) {
+                    let term = &self.terms[k as usize];
+                    goals.push(Goal {
+                        at: term.at,
+                        arrive: term.heading.map(ferroute_geom::Dir8::opposite),
+                        lmin: 0,
+                        tag: k,
+                        avoid: term.axes & !term.heading.map_or(0, vis::bit),
+                        zone: g.width + g.clearance,
+                    });
+                }
             }
             EndGeom::Point(p) => {
                 anchors.push(p);
@@ -460,6 +512,32 @@ impl Ctx<'_> {
                 }
             }
         }
+        // A wire leaves (and reaches) a pad along its break-out axis and does not wrap
+        // around the pad: the pad's other entry axes are walls for two pitches past their
+        // break-outs (the sketch chose this break-out for the channel on its side). The
+        // last retry (level 3) may leave by any free break-out of the pad instead.
+        let board = space.board();
+        for e in [t.start, t.end] {
+            let EndGeom::Term(k) = e else { continue };
+            let term = &self.terms[k as usize];
+            let (Some(pad), Some(h), Some(c)) = (term.pad, term.heading, term.anchor) else {
+                continue;
+            };
+            if level >= 3 || term.via_in_pad || c != board.pad_position(pad) {
+                continue;
+            }
+            let hull = board.pad_hull(pad);
+            let (hx, hy) = h.delta();
+            let (hx, hy) = (i64::from(hx), i64::from(hy));
+            for (dx, dy) in [(-hy, hx), (hy, -hx), (-hx, -hy)] {
+                let Some(d) = Dir8::from_delta(dx, dy) else { continue };
+                if term.axes & vis::bit(d) == 0 {
+                    continue;
+                }
+                let b = super::breakout(&hull, c, (dx, dy));
+                walls.push((b, vis::off(b, d, vis::steps(d, 2 * (g.width + g.clearance)))));
+            }
+        }
         walls.sort_unstable_by_key(|&(a, b)| (a.x, a.y, b.x, b.y));
         walls.dedup();
         // At a via whose other side is realised, the wire continues straight through it
@@ -485,6 +563,7 @@ impl Ctx<'_> {
             *gl = Goal { arrive: Some(d), lmin: reach, zone: reach, ..*gl };
         }
         Some(Prepared {
+            level,
             verts,
             starts,
             goals,
@@ -501,6 +580,42 @@ impl Ctx<'_> {
             through: [from, into],
             reach,
         })
+    }
+
+    /// Terminals the end `k` of `t` may use: `k` itself, and at level 3 every break-out
+    /// of the same pad on the wire's layer that no other sketched wire ends at.
+    fn end_terms(&self, t: &Task, k: u32, level: u8) -> Vec<u32> {
+        let term = &self.terms[k as usize];
+        let (Some(pad), true) = (term.pad, level >= 3 && !term.via_in_pad) else {
+            return vec![k];
+        };
+        let layer = self.graph.layers[t.z].layer;
+        let mut used = vec![false; self.terms.len()];
+        for (w, wire) in self.sketch.wires.iter().enumerate() {
+            if !wire.alive || w == t.wire as usize {
+                continue;
+            }
+            let lg = &self.graph.layers[wire.z];
+            for e in [wire.start, wire.end] {
+                if let super::sketch::End::Vertex(v) = e
+                    && let VKind::Terminal(u) = lg.verts[v as usize].kind
+                {
+                    used[u as usize] = true;
+                }
+            }
+        }
+        (0..self.terms.len())
+            .filter(|&u| {
+                let o = &self.terms[u];
+                u == k as usize
+                    || (o.pad == Some(pad)
+                        && o.anchor == term.anchor
+                        && !o.via_in_pad
+                        && o.layers.contains(layer)
+                        && !used[u])
+            })
+            .map(|u| u32::try_from(u).unwrap_or(NONE))
+            .collect()
     }
 
     /// Direction, away from the via at `p`, of the one realised wire of `t`'s connection
@@ -532,31 +647,34 @@ impl Ctx<'_> {
         let g = (self.geom)(t.net);
         let layer = self.graph.layers[t.z].layer;
         let w = g.width;
-        // Stubs from / to pad centres must be legal on their own.
-        if let (Some(&c), Some(s)) = (p.prefix.first(), p.starts.first())
-            && !space.track_ok(t.net, layer, c, s.at, w, &p.anchors)
-        {
-            tracing::debug!(net = t.net.0, ?c, at = ?s.at, "topo: start stub illegal");
-            return None;
-        }
-        if let (Some(&c), Some(gl)) = (p.suffix.first(), p.goals.first())
-            && !space.track_ok(t.net, layer, gl.at, c, w, &p.anchors)
-        {
-            tracing::debug!(net = t.net.0, ?c, at = ?gl.at, "topo: end stub illegal");
+        // Stubs from / to pad centres must be legal on their own: only the starts and goals
+        // whose stub is are searched.
+        let stub_ok = |c: Option<&Point>, at: Point| {
+            c.is_none_or(|&c| space.track_ok(t.net, layer, c, at, w, &p.anchors))
+        };
+        let legal_starts = |v: &[Start]| -> Vec<Start> {
+            v.iter().copied().filter(|s| stub_ok(p.prefix.first(), s.at)).collect()
+        };
+        let legal_goals = |v: &[Goal]| -> Vec<Goal> {
+            v.iter().copied().filter(|g| stub_ok(p.suffix.first(), g.at)).collect()
+        };
+        let (starts, goals) = (legal_starts(&p.starts), legal_goals(&p.goals));
+        if starts.is_empty() || (goals.is_empty() && p.attach.is_empty()) {
+            tracing::debug!(net = t.net.0, "topo: stub illegal");
             return None;
         }
         // Own copper (the start / goal pad or via) may be touched only next to the wire's
-        // own ends: by segments within one pitch of the break-out or via point.
+        // own ends: by segments within one pitch of a break-out or via point.
         let zone = u64::try_from(g.width + g.clearance).unwrap_or(0);
-        let start_at = p.starts.first().map(|s| s.at);
-        let goal_at = p.goals.first().map(|g| g.at);
-        let near = |q: Point, e: Option<Point>| e.is_some_and(|e| vis::octile(q - e) <= zone);
+        let near = |q: Point, e: Point| vis::octile(q - e) <= zone;
         let anchors_for = |a: Point, b: Point| -> Vec<Point> {
             let mut an = Vec::new();
-            if near(a, start_at) || near(b, start_at) {
+            let at_start = |q: Point| starts.iter().any(|s| near(q, s.at));
+            let at_goal = |q: Point| goals.iter().any(|g| near(q, g.at));
+            if at_start(a) || at_start(b) {
                 an.extend(p.start_anchor);
             }
-            if near(a, goal_at) || near(b, goal_at) {
+            if at_goal(a) || at_goal(b) {
                 an.extend(p.goal_anchor);
             }
             an
@@ -574,8 +692,8 @@ impl Ctx<'_> {
         };
         let q = Query {
             verts: &p.verts,
-            starts: &p.starts,
-            goals: &p.goals,
+            starts: &starts,
+            goals: &goals,
             attach: &p.attach,
             ok: &ok,
             costs: vis::Costs {
@@ -589,9 +707,10 @@ impl Ctx<'_> {
         // unless it costs more than the via jog it saves.
         let found = match &p.plain {
             None => vis::search(&q),
-            Some((starts, goals)) => {
+            Some((plain_starts, plain_goals)) => {
                 let price = |f: &Found| p.priced(&f.pts, f.cost);
-                match (vis::search(&q), vis::search(&Query { starts, goals, ..q })) {
+                let (ps, pg) = (legal_starts(plain_starts), legal_goals(plain_goals));
+                match (vis::search(&q), vis::search(&Query { starts: &ps, goals: &pg, ..q })) {
                     (Some(a), Some(b)) => Some(if price(&b) < price(&a) { b } else { a }),
                     (a, b) => a.or(b),
                 }
@@ -963,6 +1082,11 @@ pub fn realize(ctx: &Ctx<'_>, space: &mut Space<'_>, conns: &[Conn]) -> Realised
                 && let Some(r) = ctx.run(space, t, &p)
             {
                 st.commit(ctx, space, t, r, 2);
+            } else if let Some(p) = ctx.prepare(space, &st.done, t, 3)
+                && let Some(r) = ctx.run(space, t, &p)
+                && ctx.follows_sketch(space, t, &r.pts)
+            {
+                st.commit(ctx, space, t, r, 3);
             } else {
                 tracing::debug!(net = t.net.0, conn = t.conn, "topo: wire not realised");
                 st.kill(space, t.conn);
@@ -974,6 +1098,7 @@ pub fn realize(ctx: &Ctx<'_>, space: &mut Space<'_>, conns: &[Conn]) -> Realised
         space.remove_track(id);
     }
     // 3. Relaxation: re-realise each wire against all others; keep cheaper results.
+    let complete = !st.failed.iter().any(|&f| f);
     for _ in 0..ctx.relax_rounds {
         let mut changed = 0usize;
         let live: Vec<usize> = order
@@ -1004,7 +1129,17 @@ pub fn realize(ctx: &Ctx<'_>, space: &mut Space<'_>, conns: &[Conn]) -> Realised
                 }
                 let keep = |d: Done| Ran { pts: d.pts, cost: d.cost, attached: None };
                 let level = d.level;
-                let Some(p) = ctx.prepare(space, &st.done, t, level) else {
+                // The spoke slots of level 1 hold room for the channel's other wires. Once
+                // every connection is copper they only bend wires around room nobody needs
+                // (sub-width steps on ball grids), so the wire is relaxed without them,
+                // against the copper and the sleeve walls. While some connection failed
+                // they keep the room its next-round wires need (relaxing without them then
+                // cost demo_2layer and copper_logo their guard wins); only a wire with a
+                // step narrower than the track (copper overlapping itself) drops them.
+                let w = u64::try_from((ctx.geom)(t.net).width).unwrap_or(0);
+                let stepped = d.pts.windows(2).any(|s| vis::octile(s[1] - s[0]) < w);
+                let lv = if complete || stepped { level.max(2) } else { level };
+                let Some(p) = ctx.prepare(space, &st.done, t, lv) else {
                     st.commit(ctx, space, t, keep(d), level);
                     k += 1;
                     continue;
@@ -1026,7 +1161,10 @@ pub fn realize(ctx: &Ctx<'_>, space: &mut Space<'_>, conns: &[Conn]) -> Realised
             for ((i, p, d), f) in batch.into_iter().zip(found) {
                 let level = d.level;
                 match f {
-                    Some(r) if p.priced(&r.pts, r.cost) < p.priced(&d.pts, d.cost) => {
+                    Some(r)
+                        if p.priced(&r.pts, r.cost) < p.priced(&d.pts, d.cost)
+                            && (p.level < 3 || ctx.follows_sketch(space, &tasks[i], &r.pts)) =>
+                    {
                         changed += 1;
                         st.commit(ctx, space, &tasks[i], r, level);
                     }
