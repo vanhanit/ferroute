@@ -284,7 +284,12 @@ and makes it cheaper.
     merged: an s-jog price in the visibility search (a leg shorter than `2(w + c)` between
     turns of opposite sense). On the ci bench topo's own copper got more s-jogs (57 → 61),
     right angles (12 → 15) and near-pad bends (13 → 16). The bumps are probably better
-    straightened after realisation than priced during the search.
+    straightened after realisation than priced during the search. On `demo_dru-fixed` topo
+    loses the guard by one s-jog, and both of its s-jogs are forced by pad geometry: a
+    dog-leg across a 1.095 mm offset between facing pads (any dog-leg under about
+    1.13 mm counts), and a +3V3 diagonal from U1 that lies 0.12 mm off the line leaving
+    the SOIC pad its minimum straight approach (INV-ROUTE-2 forbids absorbing the offset
+    inside the pad, so the trace steps sideways mid-run).
 
   Done: a T-foot (a wire's perpendicular drop onto its own net's earlier copper) may not
   land within a trace width of either end of the segment it drops onto, because its
