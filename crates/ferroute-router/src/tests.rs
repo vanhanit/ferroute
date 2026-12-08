@@ -664,6 +664,19 @@ fn lns_repairs_a_badly_ordered_corridor() {
 }
 
 #[test]
+fn small_boards_get_a_larger_lns_budget() {
+    let c = lns::LnsConfig::default();
+    let big = (c.rounds, c.patience);
+    let small = (c.rounds * c.small_factor, c.patience * c.small_factor);
+    assert!(small.0 > big.0 && small.1 > big.1);
+    assert_eq!(c.budget(1), small);
+    assert_eq!(c.budget(c.small_board), small);
+    assert_eq!(c.budget(c.small_board + 1), big);
+    // Disabled stays disabled.
+    assert_eq!(lns::LnsConfig { rounds: 0, ..c }.budget(1).0, 0);
+}
+
+#[test]
 fn lns_refreshes_the_topology_counts() {
     // The s-jog, self-overlap and self-loop counts describe the returned copper, not the
     // copper LNS started from.

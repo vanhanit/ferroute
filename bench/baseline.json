@@ -16,7 +16,7 @@
         "moved_footprints": 10,
         "displacement_mm": 14.981353406688742,
         "constraint_issues": 0,
-        "runtime_ms": 900.0
+        "runtime_ms": 1600.0
       }
     },
     {
@@ -29,12 +29,12 @@
         "completion": 1.0,
         "connections_total": 43,
         "connections_missing": 0,
-        "wirelength_mm": 347.22396121105413,
-        "vias": 15,
+        "wirelength_mm": 339.01153480418293,
+        "vias": 12,
         "moved_footprints": 22,
         "displacement_mm": 41.56393090327653,
         "constraint_issues": 0,
-        "runtime_ms": 1500.0
+        "runtime_ms": 6600.0
       }
     },
     {
@@ -47,12 +47,12 @@
         "completion": 1.0,
         "connections_total": 50,
         "connections_missing": 0,
-        "wirelength_mm": 414.24640594321374,
+        "wirelength_mm": 410.9329806131551,
         "vias": 11,
         "moved_footprints": 30,
         "displacement_mm": 51.73015604586928,
         "constraint_issues": 0,
-        "runtime_ms": 2800.0
+        "runtime_ms": 6100.0
       }
     },
     {
@@ -65,12 +65,12 @@
         "completion": 1.0,
         "connections_total": 92,
         "connections_missing": 0,
-        "wirelength_mm": 398.75039461353856,
+        "wirelength_mm": 386.42213468508544,
         "vias": 50,
         "moved_footprints": 0,
         "displacement_mm": 0.0,
         "constraint_issues": 0,
-        "runtime_ms": 2300.0
+        "runtime_ms": 2400.0
       }
     },
     {
@@ -83,12 +83,12 @@
         "completion": 1.0,
         "connections_total": 92,
         "connections_missing": 0,
-        "wirelength_mm": 398.75039461353856,
+        "wirelength_mm": 386.42213468508544,
         "vias": 50,
         "moved_footprints": 0,
         "displacement_mm": 0.0,
         "constraint_issues": 0,
-        "runtime_ms": 3200.0
+        "runtime_ms": 4400.0
       }
     },
     {
@@ -119,12 +119,12 @@
         "completion": 1.0,
         "connections_total": 10,
         "connections_missing": 0,
-        "wirelength_mm": 181.53128419472074,
+        "wirelength_mm": 185.26984550744785,
         "vias": 3,
         "moved_footprints": 5,
         "displacement_mm": 9.884245466376244,
         "constraint_issues": 0,
-        "runtime_ms": 500.0
+        "runtime_ms": 600.0
       }
     },
     {
@@ -137,12 +137,12 @@
         "completion": 1.0,
         "connections_total": 18,
         "connections_missing": 0,
-        "wirelength_mm": 341.2933763296809,
+        "wirelength_mm": 340.39090744747074,
         "vias": 7,
         "moved_footprints": 0,
         "displacement_mm": 0.0,
         "constraint_issues": 0,
-        "runtime_ms": 1100.0
+        "runtime_ms": 2000.0
       }
     },
     {
@@ -155,12 +155,12 @@
         "completion": 1.0,
         "connections_total": 18,
         "connections_missing": 0,
-        "wirelength_mm": 317.4839074232601,
+        "wirelength_mm": 316.2708565579837,
         "vias": 6,
         "moved_footprints": 6,
         "displacement_mm": 11.849670547681553,
         "constraint_issues": 0,
-        "runtime_ms": 2000.0
+        "runtime_ms": 6000.0
       }
     },
     {
@@ -173,12 +173,12 @@
         "completion": 1.0,
         "connections_total": 18,
         "connections_missing": 0,
-        "wirelength_mm": 339.4109506661936,
+        "wirelength_mm": 333.5658589432028,
         "vias": 8,
         "moved_footprints": 0,
         "displacement_mm": 0.0,
         "constraint_issues": 0,
-        "runtime_ms": 800.0
+        "runtime_ms": 2200.0
       }
     },
     {
@@ -191,12 +191,12 @@
         "completion": 1.0,
         "connections_total": 18,
         "connections_missing": 0,
-        "wirelength_mm": 313.7998879641083,
-        "vias": 5,
+        "wirelength_mm": 311.46158988737494,
+        "vias": 6,
         "moved_footprints": 6,
         "displacement_mm": 11.849670547681553,
         "constraint_issues": 0,
-        "runtime_ms": 2300.0
+        "runtime_ms": 4300.0
       }
     },
     {
@@ -209,12 +209,12 @@
         "completion": 1.0,
         "connections_total": 18,
         "connections_missing": 0,
-        "wirelength_mm": 351.21765336648167,
+        "wirelength_mm": 339.19589834739213,
         "vias": 7,
         "moved_footprints": 0,
         "displacement_mm": 0.0,
         "constraint_issues": 0,
-        "runtime_ms": 1100.0
+        "runtime_ms": 3500.0
       }
     },
     {
@@ -227,12 +227,12 @@
         "completion": 1.0,
         "connections_total": 18,
         "connections_missing": 0,
-        "wirelength_mm": 314.7746451492356,
+        "wirelength_mm": 311.56159428395927,
         "vias": 6,
         "moved_footprints": 6,
         "displacement_mm": 11.849670547681553,
         "constraint_issues": 0,
-        "runtime_ms": 2000.0
+        "runtime_ms": 5400.0
       }
     },
     {
@@ -281,7 +281,7 @@
         "completion": 1.0,
         "connections_total": 1,
         "connections_missing": 0,
-        "wirelength_mm": 11.04196365384288,
+        "wirelength_mm": 11.119901367796265,
         "vias": 0,
         "moved_footprints": 0,
         "displacement_mm": 0.0,
@@ -299,7 +299,7 @@
         "completion": 1.0,
         "connections_total": 1,
         "connections_missing": 0,
-        "wirelength_mm": 11.04196365384288,
+        "wirelength_mm": 11.119901367796265,
         "vias": 0,
         "moved_footprints": 0,
         "displacement_mm": 0.0,
@@ -317,7 +317,7 @@
         "completion": 1.0,
         "connections_total": 1,
         "connections_missing": 0,
-        "wirelength_mm": 11.04196365384288,
+        "wirelength_mm": 11.119901367796265,
         "vias": 0,
         "moved_footprints": 0,
         "displacement_mm": 0.0,
@@ -335,7 +335,7 @@
         "completion": 1.0,
         "connections_total": 1,
         "connections_missing": 0,
-        "wirelength_mm": 11.04196365384288,
+        "wirelength_mm": 11.119901367796265,
         "vias": 0,
         "moved_footprints": 0,
         "displacement_mm": 0.0,
@@ -353,7 +353,7 @@
         "completion": 1.0,
         "connections_total": 1,
         "connections_missing": 0,
-        "wirelength_mm": 11.04196365384288,
+        "wirelength_mm": 11.119901367796265,
         "vias": 0,
         "moved_footprints": 0,
         "displacement_mm": 0.0,
@@ -371,7 +371,7 @@
         "completion": 1.0,
         "connections_total": 1,
         "connections_missing": 0,
-        "wirelength_mm": 11.04196365384288,
+        "wirelength_mm": 11.119901367796265,
         "vias": 0,
         "moved_footprints": 0,
         "displacement_mm": 0.0,

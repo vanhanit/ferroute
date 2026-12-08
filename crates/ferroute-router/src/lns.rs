@@ -28,6 +28,13 @@ use std::collections::BTreeSet;
 pub struct LnsConfig {
     /// Maximum number of neighbourhoods tried (0 disables the pass).
     pub rounds: u32,
+    /// Neighbourhoods in a row without a gain after which the search stops.
+    pub patience: u32,
+    /// Boards with at most this many connections get `small_factor` times the rounds and
+    /// the patience ([`LnsConfig::budget`]): every neighbourhood costs a whole-board
+    /// legality build and oracle check, cheap on a small board and costly on a dense one.
+    pub small_board: usize,
+    pub small_factor: u32,
     /// Maximum number of nets re-routed together.
     pub max_neighbourhood: usize,
     /// Region-window re-routes for failed connections ([`crate::window`]): maximum number
@@ -46,6 +53,9 @@ impl Default for LnsConfig {
     fn default() -> Self {
         Self {
             rounds: 12,
+            patience: 3,
+            small_board: 100,
+            small_factor: 5,
             max_neighbourhood: 4,
             window_rounds: 40,
             window_patience: 8,
@@ -55,8 +65,15 @@ impl Default for LnsConfig {
     }
 }
 
-/// Consecutive failed neighbourhoods after which the search stops.
-const MAX_CONSECUTIVE_FAILS: u32 = 3;
+impl LnsConfig {
+    /// Rounds and patience for a board with `connections` connections: `small_factor`
+    /// times more on a small board (at most `small_board` connections).
+    #[must_use]
+    pub fn budget(&self, connections: usize) -> (u32, u32) {
+        let f = if connections <= self.small_board { self.small_factor.max(1) } else { 1 };
+        (self.rounds.saturating_mul(f), self.patience.saturating_mul(f))
+    }
+}
 
 /// Which kind of defect seeds a neighbourhood.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -127,6 +144,8 @@ pub fn measure(board: &Board, edit: &BoardEdit, failed: &[NetId]) -> Metrics {
 /// Oracle gate figures of a result.
 #[derive(Clone, Debug)]
 pub(crate) struct Gate {
+    /// Connections the board needs (complete or not).
+    pub(crate) total: usize,
     pub(crate) missing: usize,
     pub(crate) acute: usize,
     /// Missing connections of critical nets (`policy::criticality` tier ≤ 1).
@@ -148,6 +167,7 @@ pub(crate) fn gate(board: &Board, edit: &BoardEdit) -> Option<Gate> {
         .filter(|u| ferroute_board::policy::criticality(board, u.net).tier <= 1)
         .count();
     Some(Gate {
+        total: rep.connectivity.connections_total,
         missing: rep.connectivity.connections_missing,
         acute: quality::acute_angles(&after).len(),
         critical_missing,
@@ -473,8 +493,9 @@ pub fn improve(
     let mut rng = Rng::new(splitmix64(cfg.seed ^ 0x4C4E_5332));
     let mut tried: BTreeSet<Vec<NetId>> = BTreeSet::new();
     let mut fails = 0u32;
-    for round in 0..lc.rounds {
-        if fails >= MAX_CONSECUTIVE_FAILS {
+    let (rounds, patience) = lc.budget(cur_gate.total);
+    for round in 0..rounds {
+        if fails >= patience {
             break;
         }
         let kind = KINDS[round as usize % KINDS.len()];
