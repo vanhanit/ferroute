@@ -199,6 +199,15 @@ line):
   | lattice | 3951.3 | 298 | 18 | 18 | 193 | 17 | 84 | 23 |
   | topo | 4070.3 | 242 | 1 | 20 | 189 | 16 | 128 | 33 |
 
+  Since candidates are ranked after their window re-routes ([Next steps](#next-steps-task-25),
+  engine trajectory), the lattice pipeline keeps its
+  nudged candidate: the one open connection closes in a window re-route. `mixed_8l` now
+  returns 4131.9 mm with 295 vias (before: 5165.4 mm, 377 vias, nothing moved), DRC-clean
+  and complete, in 162 s instead of 131 s. Topo's own pipeline ends at 4227.2 mm with 253
+  vias (slivers 2 / 17, right angles 30 / 17, via jogs 131 / 174, near-pad bends 15 / 8,
+  s-jogs 136 / 92, self-overlaps 41 / 20, topo / lattice), and the guard keeps the
+  lattice result. `qfn_dense_2l` is unchanged.
+
   Most of topo's extra s-jogs are bumps around protruding pads of other nets' passives
   (47 against 5): the rubber band hugs each pad's inflated octagon and steps back to its
   line, where the lattice runs past at a pitch's distance.
