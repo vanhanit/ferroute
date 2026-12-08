@@ -22,7 +22,7 @@ use super::sketch::{End, Route, SVia, Sketch};
 use super::space::Space;
 use super::tri::{Graph, NONE, PieceKind, VKind};
 use super::vis::{self, Costs, Found, Goal, Query, Seg, Start, Vertex};
-use ferroute_board::{LayerId, LayerSet, NetId, Origin, Track, Via, ViaKind};
+use ferroute_board::{LayerId, LayerSet, NetId, Origin, PadId, Track, Via, ViaKind};
 use ferroute_drc::quality;
 use ferroute_geom::oct::Oct;
 use ferroute_geom::{Coord, Dir8, Point, Rect};
@@ -179,7 +179,6 @@ struct Prepared {
     start_anchor: Option<Point>,
     goal_anchor: Option<Point>,
     prefix: Vec<Point>,
-    suffix: Vec<Point>,
     region: Rect,
     /// Sleeve sides the wire may not cross (keeps the geometry in its topology).
     walls: Vec<(Point, Point)>,
@@ -282,6 +281,11 @@ impl Ctx<'_> {
         }
     }
 
+    /// The search for wire `t` at retry `level`. With `tree_pads`, a wire that joins its
+    /// net's tree may also end at a free break-out of a pad the tree reaches
+    /// ([`Ctx::tree_pad_goals`]); only relaxation offers that, once every connection of the
+    /// round is copper, so a first pass keeps the sketched ends the other wires were
+    /// planned around (offered there too, it cost demo_2layer its guard win).
     #[allow(clippy::too_many_lines)]
     fn prepare(
         &self,
@@ -289,6 +293,7 @@ impl Ctx<'_> {
         done: &[Option<Done>],
         t: &Task,
         level: u8,
+        tree_pads: bool,
     ) -> Option<Prepared> {
         let g = (self.geom)(t.net);
         let lg = &self.graph.layers[t.z];
@@ -349,7 +354,6 @@ impl Ctx<'_> {
         let mut anchors: Vec<Point> = Vec::new();
         let (mut start_anchor, mut goal_anchor) = (None, None);
         let mut prefix = Vec::new();
-        let mut suffix = Vec::new();
         let mut starts = match t.start {
             EndGeom::Term(k) => {
                 let term = &self.terms[k as usize];
@@ -388,7 +392,6 @@ impl Ctx<'_> {
                 let term = &self.terms[k as usize];
                 if let Some(c) = term.anchor {
                     anchors.push(c);
-                    suffix.push(c);
                     goal_anchor = Some(c);
                 }
                 for k in self.end_terms(t, k, level) {
@@ -449,6 +452,9 @@ impl Ctx<'_> {
                 }
                 if attach.is_empty() {
                     return None;
+                }
+                if tree_pads {
+                    goals = self.tree_pad_goals(t, &attach_wire, g.width + g.clearance);
                 }
             }
         }
@@ -573,7 +579,6 @@ impl Ctx<'_> {
             start_anchor,
             goal_anchor,
             prefix,
-            suffix,
             region,
             walls,
             plain,
@@ -590,20 +595,7 @@ impl Ctx<'_> {
             return vec![k];
         };
         let layer = self.graph.layers[t.z].layer;
-        let mut used = vec![false; self.terms.len()];
-        for (w, wire) in self.sketch.wires.iter().enumerate() {
-            if !wire.alive || w == t.wire as usize {
-                continue;
-            }
-            let lg = &self.graph.layers[wire.z];
-            for e in [wire.start, wire.end] {
-                if let super::sketch::End::Vertex(v) = e
-                    && let VKind::Terminal(u) = lg.verts[v as usize].kind
-                {
-                    used[u as usize] = true;
-                }
-            }
-        }
+        let used = self.used_terms(t.wire);
         (0..self.terms.len())
             .filter(|&u| {
                 let o = &self.terms[u];
@@ -616,6 +608,77 @@ impl Ctx<'_> {
             })
             .map(|u| u32::try_from(u).unwrap_or(NONE))
             .collect()
+    }
+
+    /// Terminals some live sketched wire other than `except` ends at.
+    fn used_terms(&self, except: u32) -> Vec<bool> {
+        let mut used = vec![false; self.terms.len()];
+        for (w, wire) in self.sketch.wires.iter().enumerate() {
+            if !wire.alive || w == except as usize {
+                continue;
+            }
+            let lg = &self.graph.layers[wire.z];
+            for e in [wire.start, wire.end] {
+                if let super::sketch::End::Vertex(v) = e
+                    && let VKind::Terminal(u) = lg.verts[v as usize].kind
+                {
+                    used[u as usize] = true;
+                }
+            }
+        }
+        used
+    }
+
+    /// Goals of a wire that joins its net's tree (a sketched T-attach): the free
+    /// break-outs, on the wire's layer, of the pads the tree's wires `attach_wire` end at.
+    /// The tree reaches those pads already, so ending there joins the same tree, and the
+    /// straight run into a free side of a pad often beats the T onto the wire beside it.
+    fn tree_pad_goals(&self, t: &Task, attach_wire: &[u32], zone: Coord) -> Vec<Goal> {
+        let lg = &self.graph.layers[t.z];
+        let mut pads: Vec<(PadId, Point)> = Vec::new();
+        for &w2 in attach_wire {
+            let wire = &self.sketch.wires[w2 as usize];
+            for e in [wire.start, wire.end] {
+                if let End::Vertex(v) = e
+                    && let VKind::Terminal(u) = lg.verts[v as usize].kind
+                    && let term = &self.terms[u as usize]
+                    && let (Some(pad), Some(c), false) = (term.pad, term.anchor, term.via_in_pad)
+                {
+                    pads.push((pad, c));
+                }
+            }
+        }
+        pads.sort_unstable_by_key(|&(pad, c)| (pad.0, c.x, c.y));
+        pads.dedup();
+        if pads.is_empty() {
+            return Vec::new();
+        }
+        let used = self.used_terms(t.wire);
+        (0..self.terms.len())
+            .filter(|&u| {
+                let o = &self.terms[u];
+                !used[u]
+                    && !o.via_in_pad
+                    && o.layers.contains(lg.layer)
+                    && o.pad.zip(o.anchor).is_some_and(|pc| pads.contains(&pc))
+            })
+            .map(|u| {
+                let o = &self.terms[u];
+                Goal {
+                    at: o.at,
+                    arrive: o.heading.map(Dir8::opposite),
+                    lmin: 0,
+                    tag: u32::try_from(u).unwrap_or(NONE),
+                    avoid: o.axes & !o.heading.map_or(0, vis::bit),
+                    zone,
+                }
+            })
+            .collect()
+    }
+
+    /// The pad centre a goal's stub runs to (none for via and attach goals).
+    fn goal_stub(&self, g: &Goal) -> Option<Point> {
+        self.terms.get(g.tag as usize).and_then(|o| o.anchor)
     }
 
     /// Direction, away from the via at `p`, of the one realised wire of `t`'s connection
@@ -649,14 +712,20 @@ impl Ctx<'_> {
         let w = g.width;
         // Stubs from / to pad centres must be legal on their own: only the starts and goals
         // whose stub is are searched.
-        let stub_ok = |c: Option<&Point>, at: Point| {
-            c.is_none_or(|&c| space.track_ok(t.net, layer, c, at, w, &p.anchors))
+        let stub_ok = |c: Option<Point>, at: Point| {
+            c.is_none_or(|c| {
+                let mut an = p.anchors.clone();
+                if !an.contains(&c) {
+                    an.push(c);
+                }
+                space.track_ok(t.net, layer, c, at, w, &an)
+            })
         };
         let legal_starts = |v: &[Start]| -> Vec<Start> {
-            v.iter().copied().filter(|s| stub_ok(p.prefix.first(), s.at)).collect()
+            v.iter().copied().filter(|s| stub_ok(p.prefix.first().copied(), s.at)).collect()
         };
         let legal_goals = |v: &[Goal]| -> Vec<Goal> {
-            v.iter().copied().filter(|g| stub_ok(p.suffix.first(), g.at)).collect()
+            v.iter().copied().filter(|g| stub_ok(self.goal_stub(g), g.at)).collect()
         };
         let (starts, goals) = (legal_starts(&p.starts), legal_goals(&p.goals));
         if starts.is_empty() || (goals.is_empty() && p.attach.is_empty()) {
@@ -670,12 +739,15 @@ impl Ctx<'_> {
         let anchors_for = |a: Point, b: Point| -> Vec<Point> {
             let mut an = Vec::new();
             let at_start = |q: Point| starts.iter().any(|s| near(q, s.at));
-            let at_goal = |q: Point| goals.iter().any(|g| near(q, g.at));
             if at_start(a) || at_start(b) {
                 an.extend(p.start_anchor);
             }
-            if at_goal(a) || at_goal(b) {
-                an.extend(p.goal_anchor);
+            for g in goals.iter().filter(|g| near(a, g.at) || near(b, g.at)) {
+                if let Some(c) = self.goal_stub(g).or(p.goal_anchor)
+                    && !an.contains(&c)
+                {
+                    an.push(c);
+                }
             }
             an
         };
@@ -728,9 +800,16 @@ impl Ctx<'_> {
             return None;
         };
         let pts = vis::slide_start_jog(&q, &pts).unwrap_or(pts);
+        let stub = match hit {
+            vis::Hit::Goal(_) => pts.last().and_then(|&e| {
+                let alt = p.plain.iter().flat_map(|(_, g)| g.iter());
+                p.goals.iter().chain(alt).find(|g| g.at == e).and_then(|g| self.goal_stub(g))
+            }),
+            vis::Hit::Attach(..) => None,
+        };
         let mut all = p.prefix.clone();
         all.extend(pts);
-        all.extend(p.suffix.iter().copied());
+        all.extend(stub);
         let attached = match hit {
             vis::Hit::Attach(k, _) => p.attach_wire.get(k as usize).copied(),
             vis::Hit::Goal(_) => None,
@@ -1040,7 +1119,7 @@ pub fn realize(ctx: &Ctx<'_>, space: &mut Space<'_>, conns: &[Conn]) -> Realised
                 rest.push(i);
                 continue;
             }
-            let Some(p) = ctx.prepare(space, &st.done, t, 1) else {
+            let Some(p) = ctx.prepare(space, &st.done, t, 1, false) else {
                 rest.push(i);
                 continue;
             };
@@ -1078,11 +1157,11 @@ pub fn realize(ctx: &Ctx<'_>, space: &mut Space<'_>, conns: &[Conn]) -> Realised
             if st.failed[t.conn] {
                 continue;
             }
-            if let Some(p) = ctx.prepare(space, &st.done, t, 2)
+            if let Some(p) = ctx.prepare(space, &st.done, t, 2, false)
                 && let Some(r) = ctx.run(space, t, &p)
             {
                 st.commit(ctx, space, t, r, 2);
-            } else if let Some(p) = ctx.prepare(space, &st.done, t, 3)
+            } else if let Some(p) = ctx.prepare(space, &st.done, t, 3, false)
                 && let Some(r) = ctx.run(space, t, &p)
                 && ctx.follows_sketch(space, t, &r.pts)
             {
@@ -1139,7 +1218,7 @@ pub fn realize(ctx: &Ctx<'_>, space: &mut Space<'_>, conns: &[Conn]) -> Realised
                 let w = u64::try_from((ctx.geom)(t.net).width).unwrap_or(0);
                 let stepped = d.pts.windows(2).any(|s| vis::octile(s[1] - s[0]) < w);
                 let lv = if complete || stepped { level.max(2) } else { level };
-                let Some(p) = ctx.prepare(space, &st.done, t, lv) else {
+                let Some(p) = ctx.prepare(space, &st.done, t, lv, complete) else {
                     st.commit(ctx, space, t, keep(d), level);
                     k += 1;
                     continue;
