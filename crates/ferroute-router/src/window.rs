@@ -204,7 +204,7 @@ pub fn improve_windows(
         }
     }
     if changed {
-        refresh_stats(&mut out, &cur_m);
+        refresh_stats(board, &mut out, &cur_m);
     }
     Ok(out)
 }

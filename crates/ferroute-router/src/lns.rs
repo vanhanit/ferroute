@@ -510,17 +510,24 @@ pub fn improve(
             fails += 1;
         }
     }
-    refresh_stats(&mut out, &cur_m);
+    refresh_stats(board, &mut out, &cur_m);
     if lc.window_rounds > 0 {
         out = crate::window::improve_windows(board, cfg, out)?;
     }
     Ok(out)
 }
 
-/// Re-derives the statistics that depend on the copper from `out.edit`.
+/// Re-derives the statistics that depend on the copper from `out.edit` (a routing of
+/// `board`), the topology counts included.
 #[allow(clippy::cast_precision_loss)]
-pub(crate) fn refresh_stats(out: &mut RouteOutcome, m: &Metrics) {
+pub(crate) fn refresh_stats(board: &Board, out: &mut RouteOutcome, m: &Metrics) {
+    let mut after = board.clone();
+    after.apply(&out.edit);
+    let audit = crate::topology::audit(&after);
     let s = &mut out.stats;
+    s.self_loops = audit.self_loops;
+    s.self_overlaps = audit.self_overlaps;
+    s.s_jogs = audit.s_jogs;
     s.tracks = out.edit.new_tracks.len();
     s.vias = out.edit.new_vias.len();
     s.right_angle_bends = m.right_angles;

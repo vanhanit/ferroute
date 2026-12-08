@@ -664,6 +664,27 @@ fn lns_repairs_a_badly_ordered_corridor() {
 }
 
 #[test]
+fn lns_refreshes_the_topology_counts() {
+    // The s-jog, self-overlap and self-loop counts describe the returned copper, not the
+    // copper LNS started from.
+    let (board, _, n) = corridor_board();
+    let cfg = RouterConfig { order_rounds: 0, first: vec![n], ..no_lns() };
+    let mut start = route_once(&board, &cfg).expect("route");
+    start.stats.s_jogs = 999;
+    start.stats.self_overlaps = 999;
+    start.stats.self_loops = 999;
+    let out = lns::improve(&board, &RouterConfig { lns: lns::LnsConfig::default(), ..cfg }, start)
+        .expect("lns");
+    let mut after = board;
+    after.apply(&out.edit);
+    let audit = topology::audit(&after);
+    assert_eq!(
+        (out.stats.s_jogs, out.stats.self_overlaps, out.stats.self_loops),
+        (audit.s_jogs, audit.self_overlaps, audit.self_loops)
+    );
+}
+
+#[test]
 fn lns_is_never_worse_and_stays_clean() {
     for seed in 0..10 {
         let board = random_board(seed, 16);
