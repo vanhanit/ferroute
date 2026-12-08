@@ -284,8 +284,10 @@ and makes it cheaper.
   slivers. The guard keeps topo on 100 of the 189 records instead of 98:
   `bus_match-fixed` on four seeds (194.6 against the lattice's 195.1 mm; LNS re-routes the
   GND tree without the via hop beside R3), `ci-s4-medium` and `demo_dru-fixed` on one each.
-  It loses `copper_logo-fixed` on four seeds, where an LNS move of equal length adds an
-  s-jog (LNS figures do not count s-jogs). The default-seed ci bench is unchanged, and so
+  It loses `copper_logo-fixed` on four seeds, where nothing changed but the count: topo's
+  router call leaves one net open there, the engine's window re-route closes it with an
+  s-jog, and the old count never saw it (realisation, below). The default-seed ci bench
+  is unchanged, and so
   are the dense records measured (`qfn_dense_2l`, `mixed_8l`, `bga_256_4l`; `bga_484_6l`
   was not re-run). The pass costs 6.9 → 8.2 s on `qfn_dense_2l` and 107 → 122 s on
   `mixed_8l`; `bga_256_4l` took 521 and 515 s. Tried and not merged:
@@ -541,7 +543,15 @@ and makes it cheaper.
 - **Realisation success in tight channels.** Some sketched wires cannot be realised as
   octilinear geometry inside their channel slots: the octilinear path needs more room
   than the Delaunay gap model predicts. A gap model that accounts for 45° crossings would
-  reduce these misses.
+  reduce these misses. On ci seed 1 the rounds realise 793 of 949 sketched connections.
+  No failing visibility search hits its pop cap, and 82 find no legal stub at either end.
+  Searching without the sleeve walls rescues 73 of 293 failed searches, and offering
+  the corners of every obstacle in the search window at level 3 rescues 3 of 94, none of
+  which follows the sketch. So the vertex set and the walls are not what blocks: the room
+  is taken by wires realised before. The misses matter beyond length: on
+  `copper_logo-fixed` (seed 3) the first round realises 9 of 17 connections, the lattice
+  fallback leaves one net open, and the engine's window re-route that closes it adds the
+  s-jog that costs topo the guard on four seeds.
 - **Pairs as fat sketch wires.** Coupled pairs are routed before the sketch, with the
   gridless centre-line, as fixed copper. Sketching them as one fat wire (room
   `2w + g + c`) would let the negotiation trade space between pairs and single nets.
