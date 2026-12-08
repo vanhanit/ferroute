@@ -595,6 +595,31 @@ and makes it cheaper.
   connections open, and the pipeline ended at 96.7 % instead of 99.7 %. The time has to
   come from cheaper iterations (sketch search effort, incremental overflow), not from
   fewer.
+
+  Profile of one router call on `bga_256_4l` (`--threads 1`, six topological rounds):
+
+  - **Sketch negotiation: 53 s.** All of it goes to sketch searches (64 M pops, about
+    0.8 µs each). Rebuilding a face's cycle and chords on every expansion took 29 % of
+    that time. These are now cached per search, and about half of the expansions hit the
+    cache.
+  - **Realisation: 54 s.** In round 1, 29 of the 36 s were the sequential level-2/3
+    retries (171 of 444 wires). Inside the visibility searches, exact legality took 19 s:
+    the same leg was asked again from every heading its source closes with, up to 36
+    times per segment. Collecting the nearest candidate vertices of every popped state
+    took another 14 s, although they depend on the node alone.
+
+  Both are now memoised per search:
+
+  | phase | before (s) | after (s) |
+  |---|---|---|
+  | realisation | 54.1 | 31.3 |
+  | negotiation | 53.4 | 50.0 |
+  | whole call | 287 | 265 |
+
+  The outputs are byte-identical on every fixture and ci board in both modes, and on
+  `bga_256_4l` at 1 and 4 threads. Most of the remaining call time is lattice work: the
+  lattice pipeline the guard compares against, the lattice fallback for nets topo leaves
+  open, LNS and the post-passes. Topo's own phases are now about 30 % of the call.
 - **Realisation success in tight channels.** Some sketched wires cannot be realised as
   octilinear geometry inside their channel slots: the octilinear path needs more room
   than the Delaunay gap model predicts. A gap model that accounts for 45° crossings would
