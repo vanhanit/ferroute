@@ -555,6 +555,27 @@ and makes it cheaper.
 
   Ranking candidates by what the window re-routes leave, and comparing over several
   seeds, would turn topo's per-call completion gain into final results.
+
+  The engine now ranks a nudge candidate that loses only on open nets after its window
+  re-routes (`ferroute_engine::ranks_better`): when it has more open nets than its rival
+  (at most three) at a lower cost, it gets the re-routes the winner would get anyway, and
+  the two are compared on what they leave (`tests/window_rank.rs`). Dense boards, whose
+  candidates differ by tens of nets, are ranked as before. On `ci-s2-medium` the topo
+  pipeline's nudged candidates left one connection open, which a window re-route closes,
+  and the engine fell back to the un-nudged placement at 433.8 mm; it now keeps the nudged
+  one at 340.3 mm (seeds 1, 4 and 8: 433.8 / 435.8 / 433.8 → 340.3 / 338.8 / 344.1 mm,
+  against the lattice's 339.0 / 345.7 / 333.3). The lattice pipeline gains as well
+  (`demo_2layer` seeds 3, 4, 8 and 9: 16–22 mm shorter). Over ci seeds 1–9, 11 of 189
+  records change. Topo's own copper is 0.7 % shorter (39368.4 → 39088.2 mm) and the
+  lattice pipeline's 0.25 % (39433.0 → 39335.3 mm, 10 fewer vias). The returned copper is
+  0.23 % shorter (38799.9 → 38712.2 mm), with 9 fewer vias, 3 fewer slivers and
+  self-overlaps each, one fewer via jog, and 2 more right angles and near-pad bends and 7
+  more s-jogs (s-jogs are not in the engine's cost). The guard still keeps 98 records:
+  `copper_logo` seed 9 now wins (the lattice's candidate changed), `demo_2layer` seed 3
+  now loses on one sliver (the lattice pipeline's new result is 18 mm shorter and has
+  none). On `ci-s2-medium` seed 4 topo's
+  pipeline is now 6.9 mm shorter than the lattice's with 4 fewer vias, but has 4 more
+  s-jogs.
 - **Runtime on dense boards.** The topo share of a router call is mostly sketch
   negotiation: 40–170 s per call on `bga_484_6l`, about 8 s per iteration. Tried and not
   merged: stopping negotiation from the fifth iteration when overflow exceeds ten wire
@@ -576,6 +597,26 @@ and makes it cheaper.
   `copper_logo-fixed` (seed 3) the first round realises 9 of 17 connections, the lattice
   fallback leaves one net open, and the engine's window re-route that closes it adds the
   s-jog that costs topo the guard on four seeds.
+
+  On the real fixtures part of the misses are not a lack of room but the legality model.
+  On `demo_2layer` (fixed placement) the 0.5 mm +3V3 wire from R1-1 to C1-1 failed at every
+  level: its last leg, which ends at C1-1's break-out, overlapped the stub of the +3V3
+  wire that already leaves the same pad centre downward. That overlap lies inside the
+  pad. The leg and its own stub form one straight segment into the centre, which meets the
+  other stub at 90°, the case the stub rule already admits. Tried and not merged: judging
+  a leg that ends in line with an anchor as extended to it (`meets_square_at_anchor`).
+  It halves the misses on `demo_2layer` (9 → 4) and changes only the three real fixtures
+  with multi-connection pads. Over ci seeds 1–9 topo's own copper got 15 mm shorter, with
+  8 fewer slivers, 6 fewer via jogs and 5 fewer near-pad bends, but 15 more vias and 11
+  more right angles, and the guard kept 95 records instead of 98. Nine of those right
+  angles are one V-bump on `demo_dru-fixed`: the via sits at a fixed sketch site, and the
+  straight-through rule demands a 1.8 mm leg into it, so the wire goes up and comes back
+  down. Also pricing a 90° bend like a via jog (2 mm) where realisation compares paths
+  removed it (topo's right angles 24 → 14 with both changes), but added 16 via jogs, and
+  the guard kept 94. The extra realised copper loses mostly on via jogs at vias that
+  cannot leave their sketch sites (`demo_2layer`: 3 → 6). Next: let a via slide along
+  its first wire's last leg when it is placed (via positions chosen in realisation, not
+  fixed at triangulation sites), then re-measure both changes.
 - **Pairs as fat sketch wires.** Coupled pairs are routed before the sketch, with the
   gridless centre-line, as fixed copper. Sketching them as one fat wire (room
   `2w + g + c`) would let the negotiation trade space between pairs and single nets.
