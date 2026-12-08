@@ -252,7 +252,7 @@ impl Frontier {
         let dx = (self.goal.min.x as f64 - x).max(x - self.goal.max.x as f64).max(0.0);
         #[allow(clippy::cast_precision_loss)]
         let dy = (self.goal.min.y as f64 - y).max(y - self.goal.max.y as f64).max(0.0);
-        dx.hypot(dy)
+        ferroute_geom::detmath::hypot(dx, dy)
     }
 
     fn push(
@@ -323,7 +323,7 @@ fn fpt(p: Point) -> (f64, f64) {
 }
 
 fn dist(a: (f64, f64), b: (f64, f64)) -> f64 {
-    (a.0 - b.0).hypot(a.1 - b.1)
+    ferroute_geom::detmath::hypot(a.0 - b.0, a.1 - b.1)
 }
 
 impl Sketch {

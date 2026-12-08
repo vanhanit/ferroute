@@ -544,3 +544,27 @@ fn jog_clear_of_pads(dy: Coord) {
     let bends = ferroute_drc::quality::near_pad_bends(&after);
     assert!(bends.is_empty(), "dy {dy}: near-pad bends {bends:?}\ncopper {copper:?}");
 }
+
+/// INV-DET-3: no host-libm function takes part in a decision of the topological core
+/// (`ferroute_geom::detmath` has IEEE-only replacements).
+#[test]
+fn topological_core_calls_no_host_libm() {
+    let sources = [
+        ("mod.rs", include_str!("mod.rs")),
+        ("realize.rs", include_str!("realize.rs")),
+        ("sketch.rs", include_str!("sketch.rs")),
+        ("space.rs", include_str!("space.rs")),
+        ("tri.rs", include_str!("tri.rs")),
+        ("vis.rs", include_str!("vis.rs")),
+    ];
+    let libm = [
+        "hypot", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sin_cos", "exp", "exp2",
+        "exp_m1", "ln", "ln_1p", "log", "log2", "log10", "powf", "cbrt", "sinh", "cosh", "tanh",
+    ];
+    for (file, src) in sources {
+        for f in libm {
+            let call = format!(".{f}(");
+            assert!(!src.contains(&call), "{file} calls host-libm `{call}`");
+        }
+    }
+}
