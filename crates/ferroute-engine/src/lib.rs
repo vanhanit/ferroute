@@ -131,6 +131,44 @@ struct Candidate {
     moves: Vec<FootprintMove>,
     out: RouteOutcome,
     place: Option<PlaceResult>,
+    /// The window re-routes of its open connections have run on `out`.
+    windowed: bool,
+}
+
+/// Most open nets a candidate may have and still get the window re-routes before it is
+/// ranked against a rival with fewer (candidates on dense boards differ by tens of nets
+/// and are ranked as the router left them; the winner gets the re-routes anyway).
+const WINDOW_RANK_MAX: usize = 3;
+
+/// Gives `c` its window re-routes before it is ranked against `rival`, when it would lose
+/// only on open nets: it has more than `rival` (at most [`WINDOW_RANK_MAX`]) at a lower cost.
+/// The winner of a ranking gets the same re-routes afterwards, so a candidate is ranked by
+/// what they leave of its open connections (not by the router call alone).
+fn window_first(
+    c: &mut Candidate,
+    rival: &Candidate,
+    windows: Option<&RouterConfig>,
+) -> Result<(), RouteError> {
+    let Some(rc) = windows else { return Ok(()) };
+    let ((f, cost), (rf, rcost)) = (quality(c), quality(rival));
+    if c.windowed || f <= rf || f > WINDOW_RANK_MAX || cost >= rcost {
+        return Ok(());
+    }
+    c.out = ferroute_router::window::improve_windows(&c.placed, rc, c.out.clone())?;
+    c.windowed = true;
+    Ok(())
+}
+
+/// Is `cand` better than `best`, each ranked after the window re-routes it would need to
+/// win ([`window_first`])?
+fn ranks_better(
+    best: &mut Candidate,
+    cand: &mut Candidate,
+    windows: Option<&RouterConfig>,
+) -> Result<bool, RouteError> {
+    window_first(cand, best, windows)?;
+    window_first(best, cand, windows)?;
+    Ok(quality(cand) < quality(best))
 }
 
 fn quality(c: &Candidate) -> (usize, u64) {
@@ -519,9 +557,16 @@ fn run_once_with(
             }
             (placed, Some(r))
         };
+    let ranked = windows.then_some(&router_full);
     let (placed, place) = nudge(&policy_board, Vec::new(), 0);
     let out = ferroute_router::route(&placed, &router)?;
-    let mut best = Candidate { moves: moves_between(&policy_board, &placed), placed, out, place };
+    let mut best = Candidate {
+        moves: moves_between(&policy_board, &placed),
+        placed,
+        out,
+        place,
+        windowed: false,
+    };
     log_candidate("nudge round 0", &best, true);
     let mut rounds = 1;
     if cfg.nudge.is_some() {
@@ -536,9 +581,14 @@ fn run_once_with(
                 &placed,
                 &RouterConfig { seed: cfg.seed.wrapping_add(u64::from(round)), ..router.clone() },
             )?;
-            let cand =
-                Candidate { moves: moves_between(&policy_board, &placed), placed, out, place };
-            let better = quality(&cand) < quality(&best);
+            let mut cand = Candidate {
+                moves: moves_between(&policy_board, &placed),
+                placed,
+                out,
+                place,
+                windowed: false,
+            };
+            let better = ranks_better(&mut best, &mut cand, ranked)?;
             log_candidate("nudge round", &cand, better);
             if better {
                 best = cand;
@@ -548,14 +598,20 @@ fn run_once_with(
     if cfg.nudge.is_some() && !best.moves.is_empty() {
         // Nudging may only help: after the LNS rounds, the un-nudged placement competes too.
         let out = ferroute_router::route(&policy_board, &router)?;
-        let fixed = Candidate { moves: Vec::new(), placed: policy_board.clone(), out, place: None };
-        let better = quality(&fixed) < quality(&best);
+        let mut fixed = Candidate {
+            moves: Vec::new(),
+            placed: policy_board.clone(),
+            out,
+            place: None,
+            windowed: false,
+        };
+        let better = ranks_better(&mut best, &mut fixed, ranked)?;
         log_candidate("un-nudged", &fixed, better);
         if better {
             best = fixed;
         }
     }
-    if windows && !best.out.failed.is_empty() {
+    if windows && !best.windowed && !best.out.failed.is_empty() {
         best.out = ferroute_router::window::improve_windows(&best.placed, &router_full, best.out)?;
     }
     let mut edit = BoardEdit {
