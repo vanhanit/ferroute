@@ -123,7 +123,8 @@ Two comparisons exist. `ferroute route` and `ferroute bench` use the second:
 
   `ferroute-engine/tests/core_guard.rs` checks the guard on `ci-s2-small` in fixed
   placement, where the topological pipeline alone ends longer, and the refinement on
-  `ci-s2-small` with nudging at seeds 2 and 5, where it turns a loss into a win.
+  `ci-s2-small` with nudging at seeds 2, 3 and 5, where it turns a loss into a win (at
+  seed 3 by a re-route around one of topo's vias).
 
 ### Quality counts
 
