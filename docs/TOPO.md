@@ -301,7 +301,11 @@ and makes it cheaper.
     dog-leg across a 1.095 mm offset between facing pads (any dog-leg under about
     1.13 mm counts), and a +3V3 diagonal from U1 that lies 0.12 mm off the line leaving
     the SOIC pad its minimum straight approach (INV-ROUTE-2 forbids absorbing the offset
-    inside the pad, so the trace steps sideways mid-run).
+    inside the pad, so the trace steps sideways mid-run). `demo_2layer-fixed` loses seeds
+    2 and 5 the same way: +3V3 leaves C1-1 downwards and must shift 1.275 mm east onto a
+    diagonal that keeps its clearance to a neighbouring wire. The shift is shorter than
+    `2(w + c)` = 1.6 mm, so it costs an s-jog, a right angle or a near-pad bend whatever
+    its shape.
 
   Done: a T-foot (a wire's perpendicular drop onto its own net's earlier copper) may not
   land within a trace width of either end of the segment it drops onto, because its
@@ -422,6 +426,20 @@ and makes it cheaper.
   parallel runs). Topo's own copper lost 24 self-overlaps and gained 21 s-jogs; the
   lattice lost 34 and gained 42 s-jogs, 7 right angles and 10 mm. The guard kept the same
   records.
+  - **A branch may join its tree at a free side of a pad.** The sketch joins a
+    connection to its net's tree with a T onto a wire whenever a crossed channel slot lies
+    beside one, at no extra price. Realised, that T can be worse than ending at a pad the
+    tree already reaches. On `bus_match` the GND branch from R2 ran between R1's two pads
+    onto the header's wire, ending in a right angle, where a straight 5 mm track into
+    R1-2's free lower side was open. Relaxation now offers such a wire the free
+    break-outs, on its layer, of the pads its tree's wires end at, once every connection
+    of the round is copper (`engine/tests/topo_tree.rs`). On ci seeds 1–9 topo's own copper
+    got 10.4 mm shorter (39746.5 mm), with 9 fewer right angles (53), one sliver and one
+    self-overlap fewer, one more s-jog and equal vias, via jogs and near-pad bends. The
+    guard keeps the same 98 records, so the returned copper is unchanged. Offered in the
+    first pass too, it changed the ends the other wires were planned around:
+    `demo_2layer` lost its guard win (2 more vias, 4 more via jogs) and `copper_logo` got
+    5.6 mm longer.
 - **Sketch detours.** On the three nudged ci boards topo's own copper is 7–17 % longer
   than the lattice's, also when both route the placement that topo's pipeline ends with
   (`ci-s2-small` 195.2 against 167.1 mm, `ci-s2-medium` 372.8 against 347.2,
@@ -441,7 +459,14 @@ and makes it cheaper.
 - **Sketch topology.** Negotiated planarity sometimes sends a net through two vias where a
   straight link on one layer exists (`bus_match` GND), and the best-of then keeps the
   lattice. Cheaper crossings for nets whose detour would cost vias, or a via-aware rip-up
-  order, would help.
+  order, would help. The tree each net grows is fixed by the order its islands join: on
+  `copper_logo-fixed` GND reaches J2-2 from C2 along the board's bottom edge, 8.4 mm more
+  than the lattice's link. Tried and not merged: after negotiation, re-link each leaf
+  link of a net with three or more islands (rip it up and search the cheapest sketch
+  link between the two parts it joined). On ci seeds 1, 2, 4, 5, 7 and 8 the guard kept
+  topo on 61 records instead of 63. Topo's own copper got 0.5 % longer, with 25 more
+  vias, and on `demo_2layer` it went from 333.6 to 370.3 mm: a cheaper sketch link is
+  not a shorter realised one.
 - **Engine trajectory.** On `bga_484_6l` the topological pipeline alone ends 17 % longer at
   equal completion, and the guard keeps the lattice. The traces
   (`--log ferroute_engine=debug,ferroute_router::topo=debug`) show:
