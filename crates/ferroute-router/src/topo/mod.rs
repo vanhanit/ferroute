@@ -1225,6 +1225,10 @@ fn route_own(
     };
     out.failed.sort_unstable();
     out.failed.dedup();
+    // The same coordinated neighbourhood re-routes as the lattice's result gets: a
+    // neighbourhood is re-routed with the lattice (each net wholly) and kept only if no
+    // quality figure gets worse and the oracle gate passes (`lns::improve`).
+    let mut out = crate::lns::improve(board, lattice_cfg, out)?;
     out.timings.negotiation_ms = t0.elapsed().as_secs_f64() * 1e3;
     Ok(out)
 }
