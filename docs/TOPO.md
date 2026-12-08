@@ -272,7 +272,16 @@ and makes it cheaper.
   fewer vias but loses the guard on one or two counts:
   - via jogs: sketch via sites are triangle incentres and corners; a site on the line of
     the trace that reaches it, or on a pad axis for fan-outs, would fix the rest (see the
-    straight-through entry below);
+    straight-through entry below). Tried and not merged: dog-bone sites only along a
+    pad's entry directions (a rectangular pad loses its four diagonal sites, which it can
+    reach only with a 90° turn or a hairpin back past the pad). Over ci seeds 1–9 topo's
+    own copper got 0.9 % shorter (39874.5 → 39517.0 mm, shorter than the lattice's), with
+    25 fewer right angles and 19 fewer via jogs, but 36 more vias, 17 more near-pad bends
+    (the other layer's wire bends right beside an axis via) and 29 more s-jogs. The guard
+    kept topo on 76 records instead of 80, and the returned copper got 0.1 % longer.
+    Ranking the diagonal sites after the axis ones instead gave 33 more near-pad bends and
+    78 records. Joining a net's islands in Prim order (nearest terminal pair instead of
+    nearest bounding box) was also worse: +0.3 % length and 33 more vias on seeds 2–9;
   - right angles and near-pad bends at tight break-outs (a sub-width step at a
     break-out now slides clear of the pad: on `qfn_dense_2l` topo's near-pad bends fell
     from 36 to 5);
