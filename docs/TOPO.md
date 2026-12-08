@@ -300,8 +300,9 @@ and makes it cheaper.
   longer. Tried and not merged: scaling the sketch's via price by 0.5–0.875 moved the ci
   totals of topo's own copper by under 1 %, with no consistent direction. At 0.25, N9
   changes layer, but `ci-s2-small` then has 9 vias and is still 3.6 % longer than the
-  lattice. A detour price closer to the realised length (octile, plus the clearance
-  around the pads it hugs) is the next thing to try.
+  lattice. Pricing sketch steps by their octilinear length instead of the straight
+  line was not better either: on the ci bench topo's own copper got 0.3 % longer, with
+  16 more vias and 12 more via jogs, against 12 fewer s-jogs and 3 fewer right angles.
 - **Sketch topology.** Negotiated planarity sometimes sends a net through two vias where a
   straight link on one layer exists (`bus_match` GND), and the best-of then keeps the
   lattice. Cheaper crossings for nets whose detour would cost vias, or a via-aware rip-up
