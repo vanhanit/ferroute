@@ -234,10 +234,10 @@ lattice).
 - **Topo's own copper still loses often.** Most records keep the lattice result: topo's
   own copper is shorter or uses fewer vias, but has a few more via jogs, right angles,
   near-pad bends or self-overlaps. Removing those is the way to more records where topo
-  wins outright (next steps). Over ci seeds 1–9 topo's own copper is now 0.8 % shorter
-  than the lattice's in total (39385.1 against 39702.4 mm) with 7 % fewer vias (1527
-  against 1648), fewer slivers, via jogs and near-pad bends, but more right angles
-  (29 against 24) and s-jogs (480 against 421). On the nudged ci boards it trades the
+  wins outright (next steps). Over ci seeds 1–9 topo's own copper is now 0.2 % shorter
+  than the lattice's in total (39368.4 against 39433.0 mm) with 8 % fewer vias (1503
+  against 1633), fewer slivers, via jogs and near-pad bends, but more right angles
+  (24 against 17) and s-jogs (453 against 419). On the nudged ci boards it trades the
   other way from the lattice: 4–7 fewer vias for 2–8 % more copper, which the guard,
   needing no worse on every count, never accepts (sketch detours, next steps).
 - **`qfn_dense_2l` cannot be won on every count as the rules stand.** The nudger moves
@@ -307,6 +307,30 @@ and makes it cheaper.
     per record would keep 99. The
     order changes `bus_match` a lot (fixed: 216.3 mm today, 199.5 mm longest first,
     195.2 mm with more islands first), but not the totals.
+- **A larger LNS budget on small boards (both cores).** Boards with at most 100
+  connections get five times the LNS rounds and patience (60 neighbourhoods, stop after
+  15 in a row without a gain; `LnsConfig::budget`). Every neighbourhood costs a
+  whole-board legality build and oracle check, which is cheap on a small board; larger
+  boards keep 12 rounds and a patience of 3, so the dense suite is unchanged
+  (`qfn_dense_2l`, 138 connections, gives the same result). Over ci seeds 1–9 the
+  returned copper got 0.6 % shorter (39047.1 → 38799.9 mm), with 1644 → 1631 vias,
+  54 → 45 slivers, 22 → 16 right angles, 407 → 377 via jogs, 96 → 83 near-pad bends and
+  402 → 399 s-jogs. Both pipelines gain: the lattice's 0.7 % (39702.4 → 39433.0 mm,
+  right angles 24 → 17, via jogs 415 → 380), topo's own 0.04 % with 24 fewer vias,
+  5 fewer right angles and 33 fewer via jogs. Because the lattice gains as much, the
+  guard keeps topo on 98 records instead of 100. On the default-seed ci bench,
+  `ci-s2-medium` went from 347.2 mm and 15 vias to 339.0 mm and 12, `demo_2layer` from
+  321.7 to 311.5 mm and `demo_dru-fixed` from 350.3 mm and 8 vias to 339.2 mm and 7. The ci
+  records take up to 3× as long (`ci-s2-medium` 2.7 → 6.8 s; the baseline was updated),
+  the router's test suite 1.8× (823 → 1497 s) and the 1000-case `topo_never` stress run
+  2.6× (1259 → 3253 s; green). Tried and not merged:
+  - the same budget on every board: on `bga_256_4l` completion fell from 96.8 to 96.2 %
+    (515 → 670 s), and `qfn_dense_2l` took 8.2 → 29.4 s and `mixed_8l` 122 → 330 s for
+    at most 0.2 % less copper;
+  - the larger budget for topo's LNS only: the guard kept 104 records (105 at 30 failures
+    and 120 rounds), but the returned copper got only 0.15 % shorter;
+  - three times the budget instead of five: about 70 % of the gain (returned copper
+    38872.9 mm) for about 70 % of the time.
 - **Defects of topo's own copper.** On the ci boards topo's copper is often shorter or uses
   fewer vias but loses the guard on one or two counts:
   - via jogs: sketch via sites are triangle incentres and corners; a site on the line of
