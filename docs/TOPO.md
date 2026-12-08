@@ -287,6 +287,32 @@ and makes it cheaper.
   own copper has four fewer self-overlaps and two fewer right angles (12 against 14), at
   0.5 % more wirelength and three more via jogs (60 against 57). The records the guard
   returns are unchanged.
+
+  Done: a pad's break-out terminal is offered only in directions where a trace can run
+  one pitch (`w + c`) straight out, clear of every other-net pad of the same part. A pad
+  with no such direction keeps them all. Before, the sketch started `bus_match` GND
+  connections from the side of a resistor pad that faces the part's other pad: the wire
+  turned in the 0.69 mm gap and wrapped round its own pad, which cost two right angles.
+  Topo's own copper on the ci bench:
+
+  | count | before | after | lattice |
+  |---|---|---|---|
+  | wirelength (mm) | 4466.1 | 4451.7 | 4408.3 |
+  | vias | 183 | 177 | 177 |
+  | slivers | 2 | 5 | 7 |
+  | right angles | 12 | 9 | 0 |
+  | via jogs | 60 | 53 | 42 |
+  | near-pad bends | 13 | 14 | 9 |
+  | s-jogs | 57 | 47 | 47 |
+  | self-overlaps (incl. 498 in the input) | 509 | 517 | 511 |
+
+  Most of the gain is on the nudged ci boards (`ci-s2-small` 195.2 → 171.3 mm,
+  `ci-s2-medium` 372.8 → 355.7, `ci-s4-medium` 447.5 → 430.2). `bus_match` got longer
+  (208.3 → 220.3 mm): its GND wire from R4 to R3 has to get past D1_P's wire, now by
+  leaving R4 southward and running under the part. The tree the sketch builds is the
+  issue there. The records the guard returns are unchanged. On `mixed_8l` (one
+  placement) nothing changed, and on `qfn_dense_2l` topo is 0.3 % longer with equal
+  counts.
 - **Sketch detours.** On the three nudged ci boards topo's own copper is 7–17 % longer
   than the lattice's, also when both route the placement that topo's pipeline ends with
   (`ci-s2-small` 195.2 against 167.1 mm, `ci-s2-medium` 372.8 against 347.2,
