@@ -284,7 +284,10 @@ and makes it cheaper.
     nearest bounding box) was also worse: +0.3 % length and 33 more vias on seeds 2–9;
   - right angles and near-pad bends at tight break-outs (a sub-width step at a
     break-out now slides clear of the pad: on `qfn_dense_2l` topo's near-pad bends fell
-    from 36 to 5);
+    from 36 to 5). Tried and not merged: a higher 90° bend price in the visibility
+    search. At four times today's price, topo's own right angles on ci seeds 1–9 fell from
+    53 to 32 and s-jogs by 21, but near-pad bends rose by 35 and the copper by 95 mm; the
+    guard kept the same 98 records. At twice the price it kept 97;
   - self-overlaps: sub-width steps between two parallel runs of one net (on
     `qfn_dense_2l` these are forced, see above). Part of them come from the shared dejog
     pass, which admits segments down to half a trace width: it turns an s-jog into a
@@ -459,6 +462,13 @@ and makes it cheaper.
   lattice. Pricing sketch steps by their octilinear length instead of the straight
   line was not better either: on the ci bench topo's own copper got 0.3 % longer, with
   16 more vias and 12 more via jogs, against 12 fewer s-jogs and 3 fewer right angles.
+  A higher via price does not help the guard either: at 1.25, 1.5 and 2 times today's
+  price it kept topo on 92, 93 and 75 of the 189 records of ci seeds 1–9 instead of 98.
+  The nudged `bus_match` (seed 5), `copper_logo` (seed 7) and `demo_dru` (seed 3) gained,
+  but the fixed-placement records lost by one s-jog each. Tried and not merged as well: a
+  pass that removes a layer hop (two vias of one wire) where the wire fits on one layer
+  after realisation. It rarely applied, and on `demo_2layer-fixed` the one-layer wire was
+  longer and bent more than the hop.
 - **Sketch topology.** Negotiated planarity sometimes sends a net through two vias where a
   straight link on one layer exists (`bus_match` GND), and the best-of then keeps the
   lattice. Cheaper crossings for nets whose detour would cost vias, or a via-aware rip-up
