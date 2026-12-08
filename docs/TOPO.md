@@ -620,6 +620,23 @@ and makes it cheaper.
   `bga_256_4l` at 1 and 4 threads. Most of the remaining call time is lattice work: the
   lattice pipeline the guard compares against, the lattice fallback for nets topo leaves
   open, LNS and the post-passes. Topo's own phases are now about 30 % of the call.
+
+  Tried and not merged: searching wires ahead of their turn, in parallel, against the
+  copper of that moment. At its turn a wire keeps the result unless a later commit or
+  kill touched copper it read (its region, ray vertices, stubs and path, grown by the
+  legality reach) or copper of its net. The output stayed byte-identical (every fixture
+  and ci board in both modes, `bga_256_4l`), but realisation did not get faster on
+  `bga_256_4l` at four threads:
+
+  | what was searched ahead | round-1 realisation (s) |
+  |---|---|
+  | nothing (today) | 19.3 |
+  | a batch's level-2/3 retries | no faster: 97 % of the results held, but a batch holds 1.6 wires on average |
+  | the next 16 ready wires, with retries | 81.9: most results were invalidated by the commits next to them |
+  | only wires of a 32-wire window whose region is clear of every earlier wire's | 20.8 |
+
+  The retries on a ball grid depend on each other spatially, and the speculative work
+  takes cores from the lattice pipeline, which runs at the same time.
 - **Realisation success in tight channels.** Some sketched wires cannot be realised as
   octilinear geometry inside their channel slots: the octilinear path needs more room
   than the Delaunay gap model predicts. A gap model that accounts for 45° crossings would
