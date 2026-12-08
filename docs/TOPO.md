@@ -42,21 +42,21 @@ fixture runs twice, with nudging and in fixed placement (`-fixed`).
 
 | board | completion lattice / topo | DRC | wirelength lattice → topo (mm) | vias lattice → topo | runtime lattice → topo (s) |
 |---|---|---|---|---|---|
-| ci-s2-medium | 100 % / 100 % | clean | 347.2 → 347.2 (+0.0 %) | 15 → 15 | 1.0 → 1.5 |
-| ci-s2-small | 100 % / 100 % | clean | 166.3 → 166.3 (+0.0 %) | 5 → 5 | 0.7 → 0.7 |
-| ci-s4-medium | 100 % / 100 % | clean | 414.2 → 414.2 (+0.0 %) | 11 → 11 | 1.8 → 2.0 |
-| bga_planes | 100 % / 100 % | clean | 398.8 → 398.8 (+0.0 %) | 50 → 50 | 3.0 → 2.9 |
-| bga_planes-fixed | 100 % / 100 % | clean | 398.8 → 398.8 (+0.0 %) | 50 → 50 | 1.9 → 1.9 |
-| bus_match | 100 % / 100 % | clean | 181.5 → 181.5 (+0.0 %) | 3 → 3 | 0.4 → 0.5 |
+| ci-s2-medium | 100 % / 100 % | clean | 347.2 → 347.2 (+0.0 %) | 15 → 15 | 0.8 → 0.8 |
+| ci-s2-small | 100 % / 100 % | clean | 166.3 → 166.3 (+0.0 %) | 5 → 5 | 0.4 → 0.5 |
+| ci-s4-medium | 100 % / 100 % | clean | 414.1 → 414.1 (+0.0 %) | 11 → 11 | 1.3 → 1.3 |
+| bga_planes | 100 % / 100 % | clean | 398.8 → 398.8 (+0.0 %) | 50 → 50 | 2.3 → 2.4 |
+| bga_planes-fixed | 100 % / 100 % | clean | 398.8 → 398.8 (+0.0 %) | 50 → 50 | 1.3 → 1.3 |
+| bus_match | 100 % / 100 % | clean | 185.3 → 185.3 (+0.0 %) | 3 → 3 | 0.3 → 0.4 |
 | bus_match-fixed | 100 % / 100 % | clean | 195.1 → 195.1 (+0.0 %) | 2 → 2 | 0.2 → 0.2 |
-| copper_logo | 100 % / 100 % | clean | 317.5 → 317.5 (+0.0 %) | 6 → 6 | 1.3 → 2.1 |
-| copper_logo-fixed | 100 % / 100 % | clean | 341.3 → 341.3 (+0.0 %) | 7 → 7 | 0.6 → 1.0 |
-| demo_2layer | 100 % / 100 % | clean | 313.8 → 313.8 (+0.0 %) | 5 → 5 | 1.4 → 2.1 |
-| demo_2layer-fixed | 100 % / 100 % | clean | 339.4 → 339.4 (+0.0 %) | 8 → 8 | 0.6 → 0.6 |
-| demo_dru | 100 % / 100 % | clean | 314.8 → 314.8 (+0.0 %) | 6 → 6 | 1.4 → 1.7 |
-| demo_dru-fixed | 100 % / 100 % | clean | 351.2 → 351.2 (+0.0 %) | 7 → 7 | 0.8 → 1.2 |
-| diff_pair | 100 % / 100 % | clean | 109.6 → 109.6 (+0.0 %) | 1 → 1 | 0.1 → 0.0 |
-| diff_pair-fixed | 100 % / 100 % | clean | 109.6 → 109.6 (+0.0 %) | 1 → 1 | 0.1 → 0.0 |
+| copper_logo | 100 % / 100 % | clean | 317.5 → 317.5 (+0.0 %) | 6 → 6 | 0.8 → 1.1 |
+| copper_logo-fixed | 100 % / 100 % | clean | 340.7 → 340.7 (+0.0 %) | 7 → 7 | 0.5 → 0.8 |
+| demo_2layer | 100 % / 100 % | clean | 321.7 → 321.7 (+0.0 %) | 6 → 6 | 0.6 → 1.4 |
+| demo_2layer-fixed | 100 % / 100 % | clean | 339.4 → 333.6 (−1.7 %) | 8 → 8 | 0.4 → 0.7 |
+| demo_dru | 100 % / 100 % | clean | 314.8 → 314.8 (+0.0 %) | 6 → 6 | 0.8 → 1.1 |
+| demo_dru-fixed | 100 % / 100 % | clean | 350.3 → 350.3 (+0.0 %) | 8 → 8 | 0.4 → 0.7 |
+| diff_pair | 100 % / 100 % | clean | 109.6 → 109.6 (+0.0 %) | 1 → 1 | 0.0 → 0.0 |
+| diff_pair-fixed | 100 % / 100 % | clean | 109.6 → 109.6 (+0.0 %) | 1 → 1 | 0.0 → 0.0 |
 | legacy_v9_numeric | 100 % / 100 % | clean | 18.2 → 11.0 (−39.5 %) | 0 → 0 | 0.0 → 0.0 |
 | legacy_v9_numeric-fixed | 100 % / 100 % | clean | 18.2 → 11.0 (−39.5 %) | 0 → 0 | 0.0 → 0.0 |
 | pour_block | 100 % / 100 % | clean | 18.2 → 11.0 (−39.5 %) | 0 → 0 | 0.0 → 0.0 |
@@ -64,19 +64,22 @@ fixture runs twice, with nudging and in fixed placement (`-fixed`).
 | pour_gnd | 100 % / 100 % | clean | 18.2 → 11.0 (−39.5 %) | 0 → 0 | 0.0 → 0.0 |
 | pour_gnd-fixed | 100 % / 100 % | clean | 18.2 → 11.0 (−39.5 %) | 0 → 0 | 0.0 → 0.0 |
 
-No record is longer or uses more vias. Over the suite topo is 1.0 % shorter
-(4408.6 → 4365.4 mm) with the same 177 vias, and takes 18.5 s against 15.2 s (at most 1.7×
+No record is longer or uses more vias. Over the suite topo is 1.1 % shorter
+(4418.7 → 4369.6 mm) with the same 179 vias, and takes 12.9 s against 10.3 s (at most 2.3×
 on any record).
 
 - **Shorter:** the three small fixtures in both modes (−39.5 %). Their existing track ends
-  free, and the topological wire joins it there instead of running back to its pad.
+  free, and the topological wire joins it there instead of running back to its pad. And
+  `demo_2layer-fixed` (−1.7 %, the same 8 vias, three via jogs instead of five and no
+  self-overlap).
 - **Fewer s-jogs:** `diff_pair` in both modes: the same copper and vias, 2 s-jogs instead
   of 3.
 - **Equal:** every other record keeps the lattice result. Topo's own copper was shorter on
-  `bga_planes` (−3.0 %, but two more vias, one via jog and two self-overlaps) and on
-  `demo_dru-fixed` (−0.8 %, one via less, but two more via jogs and one more s-jog), and it used fewer vias on
-  `demo_2layer-fixed` (6 instead of 8, but 0.7 % longer). None of these is better on
-  every count, so the guard keeps the lattice result.
+  `bga_planes` in both modes (−3.0 %, but two more vias and two self-overlaps),
+  `demo_dru-fixed` (−0.2 % and two vias fewer, but one more s-jog), `demo_2layer` (−1.3 %,
+  but two more vias, a right angle and three more via jogs) and `demo_dru` (−1.3 % and four
+  via jogs fewer, but one more via, two slivers and a near-pad bend). None of these is
+  better on every count, so the guard keeps the lattice result.
 
 ### Best-of
 
@@ -120,17 +123,19 @@ input copper (498 per core).
 
 | count | lattice | topo |
 |---|---|---|
-| wirelength (mm) | 5544.2 | 5501.0 |
+| wirelength (mm) | 5535.9 | 5492.7 |
 | vias | 209 | 209 |
-| slivers | 10 | 10 |
+| slivers | 9 | 9 |
 | right-angle bends | 1 | 1 |
-| via jogs | 62 | 62 |
+| via jogs | 54 | 54 |
 | near-pad bends | 12 | 12 |
-| s-jogs | 63 | 61 |
+| s-jogs | 65 | 63 |
 | self-overlaps | 15 | 15 |
 
 Every other count is equal route by route. Topo is shorter on the six small-fixture routes
-and has one s-jog fewer on both `diff_pair` routes.
+and has one s-jog fewer on both `diff_pair` routes. Before layer changes ran straight
+through their vias (below), both cores had 62 via jogs, 10 slivers and 63 / 61 s-jogs, at
+5544.2 / 5501.0 mm.
 Before the pipeline guard, topo's own copper won 13 of the 24 routes. It totalled 5488.6 mm
 with 204 vias, 8 slivers and 62 s-jogs (all better), but also 3 right angles, 63 via jogs,
 15 near-pad bends and 23 self-overlaps (all worse). The guard gives those routes back to
@@ -266,7 +271,8 @@ and makes it cheaper.
 - **Defects of topo's own copper.** On the ci boards topo's copper is often shorter or uses
   fewer vias but loses the guard on one or two counts:
   - via jogs: sketch via sites are triangle incentres and corners; a site on the line of
-    the trace that reaches it, or on a pad axis for fan-outs, would fix them;
+    the trace that reaches it, or on a pad axis for fan-outs, would fix the rest (see the
+    straight-through entry below);
   - right angles and near-pad bends at tight break-outs (a sub-width step at a
     break-out now slides clear of the pad: on `qfn_dense_2l` topo's near-pad bends fell
     from 36 to 5);
@@ -313,6 +319,47 @@ and makes it cheaper.
   issue there. The records the guard returns are unchanged. On `mixed_8l` (one
   placement) nothing changed, and on `qfn_dense_2l` topo is 0.3 % longer with equal
   counts.
+
+  Done: layer changes run straight through their vias. Three things bent them:
+  - The shared `straighten` pass took a shortcut with one bend fewer that arrives at a
+    via diagonally while the other layer leaves it straight on. A shortcut may now never
+    make a via at its chain's end jog (both cores).
+  - Realisation: a wire whose via already has the other layer's wire realised is searched
+    twice. One search leaves (or arrives) straight through the via for `via_jog_reach + 1`;
+    the other is unconstrained. The straight path wins unless it costs more than the 2 mm
+    the engine's quality charges per via jog. Relaxation compares with the same price.
+  - `straighten` refused a leg shorter than its minimum (two widths, half a width when
+    de-jogging) even when the leg runs from a via centre and its copper stays inside the
+    via. Such a leg is no kink, and it lets a trace run straight up a pad axis that
+    misses the via centre by 0.1 mm instead of turning 90° just past the via
+    (`ci-s2-medium` GND with the lattice).
+
+  On ci seeds 2–9 (168 records):
+
+  | count | topo before | topo after | lattice before | lattice after |
+  |---|---|---|---|---|
+  | wirelength (mm) | 35244.8 | 35412.1 | 35374.4 | 35284.0 |
+  | vias | 1448 | 1425 | 1461 | 1469 |
+  | slivers | 33 | 29 | 61 | 48 |
+  | right angles | 71 | 75 | 25 | 24 |
+  | via jogs | 475 | 374 | 408 | 372 |
+  | near-pad bends | 108 | 107 | 85 | 87 |
+  | s-jogs | 392 | 452 | 365 | 378 |
+  | self-overlaps | 4081 | 4099 | 4065 | 4069 |
+  | records the guard keeps topo | 69 | 71 | | |
+
+  Topo's own via-jog gap to the lattice fell from 67 to 2, but its s-jogs rose: a straight
+  run of `via_jog_reach` out of a via followed by a small offset makes one. Tried and not
+  merged: pricing s-jogs (a piece shorter than `2(w + c)` between opposite turns) in the
+  same comparison gave 33 fewer s-jogs but 37 more via jogs, 13 more right angles and
+  three fewer guard wins. The `straighten` filter alone moved topo's own copper little
+  (via jogs 475 → 447, wirelength +0.03 %).
+
+  On the ci bench (seed 1) `demo_2layer-fixed` now returns topo's copper (339.4 →
+  333.6 mm, three via jogs instead of five). The lattice's own trajectory moved on four
+  records: `bus_match` 181.5 → 185.3 mm, `demo_2layer` 313.8 → 321.7 mm with 6 vias
+  instead of 5, `demo_dru-fixed` one via more and 0.9 mm shorter, `copper_logo-fixed`
+  0.6 mm shorter. The gate passes; the baseline is unchanged.
 - **Sketch detours.** On the three nudged ci boards topo's own copper is 7–17 % longer
   than the lattice's, also when both route the placement that topo's pipeline ends with
   (`ci-s2-small` 195.2 against 167.1 mm, `ci-s2-medium` 372.8 against 347.2,
