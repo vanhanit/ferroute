@@ -191,6 +191,13 @@ pub enum Step {
 /// `(edge, gap)` it stands on.
 type Expansion = (usize, Vec<u32>, Option<u32>, Option<(u32, u32)>);
 
+/// A face as one search sees it: its cycle and the chords of the wires inside it.
+struct FaceView {
+    cyc: Cycle,
+    /// Chords as cycle-position pairs with their wire.
+    chords: Vec<(u32, u32, u32)>,
+}
+
 /// Cycle positions of one face.
 struct Cycle {
     base: [u32; 4],
@@ -627,6 +634,9 @@ impl Sketch {
         for s in &req.sources {
             fr.push(None, NONE, Step::Start(s.z, s.v), 0.0, fpt(g.layers[s.z].at(s.v)));
         }
+        // A face's cycle and chords do not change during a search, and its faces are
+        // expanded again from every slot they are entered at. Looked up only.
+        let mut faces_seen: FxHashMap<(usize, u32), FaceView> = FxHashMap::default();
         let mut pops = 0usize;
         while let Some(Reverse((_, _, id))) = fr.heap.pop() {
             pops += 1;
@@ -712,8 +722,11 @@ impl Sketch {
             let lg = &g.layers[z];
             for f in faces {
                 let face = &lg.faces[f as usize];
-                let cyc = self.cycle(lg, z, f);
-                let chords = self.chords(lg, z, f, &cyc);
+                let FaceView { cyc, chords } = &*faces_seen.entry((z, f)).or_insert_with(|| {
+                    let cyc = self.cycle(lg, z, f);
+                    let chords = self.chords(lg, z, f, &cyc);
+                    FaceView { cyc, chords }
+                });
                 let (p0, entry_side) = match (from_vertex, from_gap) {
                     (Some(v), _) => match face.v.iter().position(|&x| x == v) {
                         Some(i) => (cyc.vertex(i), None),
@@ -733,7 +746,7 @@ impl Sketch {
                     if q == p0 {
                         continue;
                     }
-                    let blk = Self::blockers(&chords, cyc.len(), p0, q);
+                    let blk = Self::blockers(chords, cyc.len(), p0, q);
                     let Some(rc) = self.rip_cost(&blk, req.net, rip) else { continue };
                     let vat = fpt(lg.at(v));
                     let gn = gcur + dist(at, vat) + self.beside_cost(g, z, f, v, req, p) + rc;
@@ -804,7 +817,7 @@ impl Sketch {
                     // crosses the fewest other wires.
                     let mut pick: Option<(u32, Vec<u32>)> = None;
                     for j in 0..=cyc.n[i] {
-                        let blk = Self::blockers(&chords, cyc.len(), p0, cyc.gap(i, j));
+                        let blk = Self::blockers(chords, cyc.len(), p0, cyc.gap(i, j));
                         if blk.is_empty() {
                             pick = Some((j, blk));
                             break;

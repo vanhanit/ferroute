@@ -22,6 +22,7 @@
 
 use crate::access::octilinear_paths;
 use ferroute_geom::{Coord, Dir8, Point, Rect};
+use rustc_hash::FxHashMap;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
@@ -81,7 +82,7 @@ pub struct Goal {
 }
 
 /// What legality is asked for.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Seg {
     /// A segment of a leg between vertices.
     Leg,
@@ -456,6 +457,12 @@ pub fn search(q: &Query<'_>) -> Option<Found> {
         push(&mut heap, &mut pend, h(s.at), Pending { state, parent: NONE, leg, g: 0 });
     }
     let mut attach_hits: Vec<(u32, Point)> = Vec::new();
+    // Exact legality is the costly part and pure within a search: asked once per segment
+    // (the same leg is offered again from every heading its source closes with). Looked
+    // up only, never iterated.
+    let mut legal: FxHashMap<(Point, Point, Seg), bool> = FxHashMap::default();
+    // Candidate targets depend on the node's position only, not on its heading.
+    let mut cands: Vec<Option<Vec<usize>>> = vec![None; nv + ns];
     let mut pops = 0usize;
     while let Some(Reverse((_, _, id))) = heap.pop() {
         pops += 1;
@@ -475,7 +482,9 @@ pub fn search(q: &Query<'_>) -> Option<Found> {
             } else {
                 Seg::Leg
             };
-            if !leg.windows(2).all(|w| (q.ok)(w[0], w[1], kind)) {
+            if !leg.windows(2).all(|w| {
+                *legal.entry((w[0], w[1], kind)).or_insert_with(|| (q.ok)(w[0], w[1], kind))
+            }) {
                 continue;
             }
             // A wire never crosses or touches itself: the leg against the path behind it
@@ -560,19 +569,22 @@ pub fn search(q: &Query<'_>) -> Option<Found> {
         }
         // Candidate targets: the nearest vertices (most long legs are blocked in dense
         // regions and would only be popped to be rejected) plus every goal.
-        let mut cand: Vec<(u64, usize)> = (0..nq)
-            .filter(|&v| v != node && pos(v) != u)
-            .map(|v| (octile(pos(v) - u), v))
-            .collect();
-        if cand.len() > NEAREST {
-            cand.select_nth_unstable(NEAREST);
-            cand.truncate(NEAREST);
-        }
-        // The break-out ray vertices are few and belong to the ends: always candidates.
-        cand.extend((nq..nv).filter(|&v| v != node && pos(v) != u).map(|v| (0, v)));
-        cand.extend((nv + ns..n).map(|v| (0, v)));
-        cand.sort_unstable();
-        for (_, v) in cand {
+        let cand = cands[node].get_or_insert_with(|| {
+            let mut cand: Vec<(u64, usize)> = (0..nq)
+                .filter(|&v| v != node && pos(v) != u)
+                .map(|v| (octile(pos(v) - u), v))
+                .collect();
+            if cand.len() > NEAREST {
+                cand.select_nth_unstable(NEAREST);
+                cand.truncate(NEAREST);
+            }
+            // The break-out ray vertices are few and belong to the ends: always candidates.
+            cand.extend((nq..nv).filter(|&v| v != node && pos(v) != u).map(|v| (0, v)));
+            cand.extend((nv + ns..n).map(|v| (0, v)));
+            cand.sort_unstable();
+            cand.into_iter().map(|(_, v)| v).collect()
+        });
+        for &v in cand.iter() {
             let w = pos(v);
             if w == u {
                 continue;
@@ -753,6 +765,54 @@ mod tests {
         assert!(n >= 3, "{:?}", f.pts);
         assert_eq!(f.pts[n - 2].x, 0, "last segment along the axis: {:?}", f.pts);
         assert!(f.pts[n - 2].y >= zone, "no turn inside the goal zone: {:?}", f.pts);
+    }
+
+    /// Legality is exact and costly: a search asks it at most once per segment, however
+    /// many headings or parents offer the same leg (an unreachable goal makes the search
+    /// pop every state).
+    #[test]
+    fn asks_the_legality_of_each_segment_once() {
+        let asked = std::sync::Mutex::new(std::collections::BTreeMap::new());
+        // A closed box around the goal: nothing reaches it.
+        let boxed = |a: Point, b: Point, s: Seg| {
+            *asked.lock().expect("lock").entry((a.x, a.y, b.x, b.y, s)).or_insert(0u32) += 1;
+            let (lo, hi) = (Point::new(7_500, -1_500), Point::new(10_500, 1_500));
+            let corners = [lo, Point::new(hi.x, lo.y), hi, Point::new(lo.x, hi.y), lo];
+            !corners.windows(2).any(|w| {
+                ferroute_geom::segments_intersect(
+                    ferroute_geom::Segment::new(a, b),
+                    ferroute_geom::Segment::new(w[0], w[1]),
+                )
+            })
+        };
+        let verts: Vec<Vertex> = (0..6)
+            .flat_map(|i| (0..6).map(move |j| (i, j)))
+            .map(|(i, j)| Vertex { at: Point::new(i * 2_000, j * 2_000 - 5_000), arrive: ANY })
+            .collect();
+        let starts = [Start {
+            at: Point::new(0, 0),
+            heading: None,
+            forced: false,
+            tag: 0,
+            avoid: 0,
+            zone: 0,
+        }];
+        let goals =
+            [Goal { at: Point::new(9_000, 0), arrive: None, lmin: 0, tag: 0, avoid: 0, zone: 0 }];
+        let q = Query {
+            verts: &verts,
+            starts: &starts,
+            goals: &goals,
+            attach: &[],
+            ok: &boxed,
+            costs: COSTS,
+            max_pops: 100_000,
+            width: 0,
+        };
+        assert!(search(&q).is_none());
+        let asked = asked.into_inner().expect("lock");
+        let most = asked.values().copied().max().unwrap_or(0);
+        assert_eq!(most, 1, "{} segments, one asked {most} times", asked.len());
     }
 
     #[test]
