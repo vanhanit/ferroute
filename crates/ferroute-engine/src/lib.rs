@@ -124,8 +124,12 @@ pub struct PipelineResult {
     pub rule_notes: Vec<String>,
     /// Per-net electrical constraints the routed board does not meet.
     pub constraint_issues: Vec<ConstraintIssue>,
+    /// The pass's routed candidate before its finishing stage, for the core guard's
+    /// refinement ([`refine_toward`]).
+    staged: Option<Box<Staged>>,
 }
 
+#[derive(Clone, Debug)]
 struct Candidate {
     placed: Board,
     moves: Vec<FootprintMove>,
@@ -224,8 +228,20 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
         // whole pipelines (both pure functions of their inputs), run side by side.
         let (own, lattice) = guard_pipelines(cfg);
         let (topo, lat) = rayon::join(|| run_passes(board, &own), || run_passes(board, &lattice));
-        let (topo, lat) = (topo?, lat?);
-        let keep = topo_wins(&topo, &lat);
+        let (mut topo, lat) = (topo?, lat?);
+        let mut keep = topo_wins(&topo, &lat);
+        // A clean topological result that loses is steered toward the lattice's counts
+        // before the guard gives up on it.
+        let refined = !keep && topo.metrics.drc_clean && {
+            match refine_toward(&topo, &lat.route)? {
+                Some(r) if topo_wins(&r, &lat) => {
+                    topo = r;
+                    keep = true;
+                    true
+                }
+                _ => false,
+            }
+        };
         tracing::debug!(
             topo_missing = topo.metrics.connections_missing,
             topo_cost = topo.route.quality_cost_um(),
@@ -237,6 +253,7 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
             lattice_vias = lat.metrics.vias,
             topo_defects = ?defect_counts(&topo),
             lattice_defects = ?defect_counts(&lat),
+            refined,
             keep,
             "core guard"
         );
@@ -288,6 +305,27 @@ fn topo_wins(topo: &PipelineResult, lat: &PipelineResult) -> bool {
         || t.vias < l.vias
         || td.iter().zip(&ld).any(|(a, b)| a < b);
     t.drc_clean && no_worse && better
+}
+
+/// Re-routes neighbourhoods of the topological pipeline's candidate toward the lattice
+/// pipeline's counts ([`ferroute_router::lns::improve_toward`]) and finishes it again the
+/// way its pass did (same pours kept as obstacles). `None` when no re-route was accepted or
+/// the refill would now split a pour. Its counts go through the guard like any result.
+fn refine_toward(
+    topo: &PipelineResult,
+    rival: &ferroute_router::RouteStats,
+) -> Result<Option<PipelineResult>, RouteError> {
+    let Some(staged) = &topo.staged else { return Ok(None) };
+    let mut s = (**staged).clone();
+    let router = PassRouters::of(&s.cfg).full;
+    let accepted = s.best.out.stats.lns_accepted;
+    let rival = ferroute_router::lns::Figures::of_stats(rival);
+    s.best.out = ferroute_router::lns::improve_toward(&s.best.placed, &router, s.best.out, &rival)?;
+    if s.best.out.stats.lns_accepted == accepted {
+        return Ok(None);
+    }
+    let r = finish(s)?;
+    Ok((!r.refill_disconnects).then_some(r))
 }
 
 fn run_passes(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteError> {
@@ -445,7 +483,7 @@ fn finish_refill(
         let mut res = run_once_with(board, cfg, nets)?;
         if !res.refill_disconnects {
             let names: Vec<&str> = nets.iter().map(|n| board.nets[n.idx()].name.as_str()).collect();
-            res.rule_notes.push(format!(
+            res.note_last(format!(
                 "copper pours of {} kept as obstacles: refill would disconnect them (INV-CONN-1)",
                 names.join(", ")
             ));
@@ -453,7 +491,7 @@ fn finish_refill(
         }
     }
     let mut res = run_once(board, &PipelineConfig { refill_zones: false, ..cfg.clone() })?;
-    res.rule_notes.push(
+    res.note_last(
         "copper pours kept as obstacles: refill would disconnect a pour net (INV-CONN-1)"
             .to_owned(),
     );
@@ -500,12 +538,74 @@ fn run_once(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, Route
     run_once_with(board, cfg, &[])
 }
 
+impl PipelineResult {
+    /// Appends a note that stays the last one when the result is finished again.
+    fn note_last(&mut self, note: String) {
+        if let Some(s) = &mut self.staged {
+            s.trailing_notes.push(note.clone());
+        }
+        self.rule_notes.push(note);
+    }
+}
+
+/// A pass's chosen candidate before its finishing stage (length tuning, refill and
+/// re-stitch, oracle and metrics), with everything that stage needs.
+#[derive(Clone, Debug)]
+struct Staged {
+    t0: Instant,
+    cfg: PipelineConfig,
+    obstacle_nets: Vec<NetId>,
+    policy_board: Board,
+    rule_notes: Vec<String>,
+    best: Candidate,
+    rounds: u32,
+    /// Notes the caller added after finishing (kept last when finished again).
+    trailing_notes: Vec<String>,
+}
+
+/// The router configurations of a pass.
+struct PassRouters {
+    /// With the pass's seed.
+    full: RouterConfig,
+    /// Window re-routes of open connections run once, on the winning candidate, instead of
+    /// inside every nudge round and competitor pass (they are the costliest LNS stage).
+    windows: bool,
+    /// `full` without the window re-routes when `windows` (nudge rounds, re-stitch).
+    router: RouterConfig,
+}
+
+impl PassRouters {
+    fn of(cfg: &PipelineConfig) -> Self {
+        let full = RouterConfig { seed: cfg.seed, ..cfg.router.clone() };
+        let windows = full.lns.rounds > 0 && full.lns.window_rounds > 0;
+        let router = if windows {
+            RouterConfig {
+                lns: ferroute_router::lns::LnsConfig { window_rounds: 0, ..full.lns },
+                ..full.clone()
+            }
+        } else {
+            full.clone()
+        };
+        Self { full, windows, router }
+    }
+}
+
 /// One full pass. Pours of `obstacle_nets` are never refilled (kept as obstacles).
 fn run_once_with(
     board: &Board,
     cfg: &PipelineConfig,
     obstacle_nets: &[NetId],
 ) -> Result<PipelineResult, RouteError> {
+    finish(stage(board, cfg, obstacle_nets)?)
+}
+
+/// The routing stage of a pass: movability policy, rules, nudge rounds, the un-nudged
+/// competitor and the window re-routes of the winner.
+fn stage(
+    board: &Board,
+    cfg: &PipelineConfig,
+    obstacle_nets: &[NetId],
+) -> Result<Staged, RouteError> {
     let t0 = Instant::now();
     let mut policy_board = board.clone();
     if let Some((policy, _)) = &cfg.nudge {
@@ -529,19 +629,7 @@ fn run_once_with(
     ferroute_board::autopair::resolve_auto_pairs(&mut policy_board);
     let mut rule_notes = ferroute_board::constraints::resolve(&mut policy_board);
     rule_notes.extend(ferroute_board::policy::rule_notes(&policy_board));
-    let router = RouterConfig { seed: cfg.seed, ..cfg.router.clone() };
-    // Window re-routes of open connections run once, on the winning candidate, instead of
-    // inside every nudge round and competitor pass (they are the costliest LNS stage).
-    let windows = router.lns.rounds > 0 && router.lns.window_rounds > 0;
-    let router_full = router.clone();
-    let router = if windows {
-        RouterConfig {
-            lns: ferroute_router::lns::LnsConfig { window_rounds: 0, ..router.lns },
-            ..router
-        }
-    } else {
-        router
-    };
+    let PassRouters { full: router_full, windows, router } = PassRouters::of(cfg);
     let nudge =
         |from: &Board, weights: Vec<(NetId, f64)>, round: u32| -> (Board, Option<PlaceResult>) {
             let Some((_, pcfg)) = &cfg.nudge else { return (from.clone(), None) };
@@ -614,6 +702,35 @@ fn run_once_with(
     if windows && !best.windowed && !best.out.failed.is_empty() {
         best.out = ferroute_router::window::improve_windows(&best.placed, &router_full, best.out)?;
     }
+    Ok(Staged {
+        t0,
+        cfg: cfg.clone(),
+        obstacle_nets: obstacle_nets.to_vec(),
+        policy_board,
+        rule_notes,
+        best,
+        rounds,
+        trailing_notes: Vec::new(),
+    })
+}
+
+/// The finishing stage of a pass: length tuning, refill and re-stitch, the oracle and the
+/// metrics.
+fn finish(staged: Staged) -> Result<PipelineResult, RouteError> {
+    let kept = staged.clone();
+    let Staged {
+        t0,
+        cfg,
+        obstacle_nets,
+        policy_board,
+        mut rule_notes,
+        best,
+        rounds,
+        trailing_notes,
+    } = staged;
+    let (cfg, obstacle_nets) = (&cfg, obstacle_nets.as_slice());
+    // The re-stitch passes route with the window re-routes off, like the nudge rounds.
+    let router = PassRouters::of(cfg).router;
     let mut edit = BoardEdit {
         // The router's arcs (pair skew meander corners) are part of its copper.
         new_arcs: best.out.edit.new_arcs.clone(),
@@ -864,8 +981,9 @@ fn run_once_with(
         metrics,
         failed_nets: best.out.failed,
         rounds,
-        rule_notes,
+        rule_notes: rule_notes.into_iter().chain(trailing_notes).collect(),
         constraint_issues,
+        staged: Some(Box::new(kept)),
     })
 }
 

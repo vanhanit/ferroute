@@ -16,7 +16,7 @@
         "moved_footprints": 10,
         "displacement_mm": 14.981353406688742,
         "constraint_issues": 0,
-        "runtime_ms": 1600.0
+        "runtime_ms": 1900.0
       }
     },
     {
@@ -47,7 +47,7 @@
         "completion": 1.0,
         "connections_total": 50,
         "connections_missing": 0,
-        "wirelength_mm": 410.9329806131551,
+        "wirelength_mm": 410.4249481477136,
         "vias": 11,
         "moved_footprints": 30,
         "displacement_mm": 51.73015604586928,
@@ -70,7 +70,7 @@
         "moved_footprints": 0,
         "displacement_mm": 0.0,
         "constraint_issues": 0,
-        "runtime_ms": 2400.0
+        "runtime_ms": 2000.0
       }
     },
     {
@@ -88,7 +88,7 @@
         "moved_footprints": 0,
         "displacement_mm": 0.0,
         "constraint_issues": 0,
-        "runtime_ms": 4400.0
+        "runtime_ms": 3400.0
       }
     },
     {
@@ -124,7 +124,7 @@
         "moved_footprints": 5,
         "displacement_mm": 9.884245466376244,
         "constraint_issues": 0,
-        "runtime_ms": 600.0
+        "runtime_ms": 500.0
       }
     },
     {
@@ -142,7 +142,7 @@
         "moved_footprints": 0,
         "displacement_mm": 0.0,
         "constraint_issues": 0,
-        "runtime_ms": 2000.0
+        "runtime_ms": 3300.0
       }
     },
     {
@@ -160,7 +160,7 @@
         "moved_footprints": 6,
         "displacement_mm": 11.849670547681553,
         "constraint_issues": 0,
-        "runtime_ms": 6000.0
+        "runtime_ms": 6400.0
       }
     },
     {
@@ -196,7 +196,7 @@
         "moved_footprints": 6,
         "displacement_mm": 11.849670547681553,
         "constraint_issues": 0,
-        "runtime_ms": 4300.0
+        "runtime_ms": 5400.0
       }
     },
     {
@@ -214,7 +214,7 @@
         "moved_footprints": 0,
         "displacement_mm": 0.0,
         "constraint_issues": 0,
-        "runtime_ms": 3500.0
+        "runtime_ms": 4300.0
       }
     },
     {
@@ -232,7 +232,7 @@
         "moved_footprints": 6,
         "displacement_mm": 11.849670547681553,
         "constraint_issues": 0,
-        "runtime_ms": 5400.0
+        "runtime_ms": 5600.0
       }
     },
     {
