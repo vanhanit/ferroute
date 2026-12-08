@@ -307,6 +307,12 @@ fn topo_wins(topo: &PipelineResult, lat: &PipelineResult) -> bool {
     t.drc_clean && no_worse && better
 }
 
+/// LNS rounds and patience of the core guard's refinement, in multiples of the pipeline's
+/// own: the refinement starts where the pipeline's own LNS stopped and runs once per call.
+/// Over ci seeds 1–9 twice the budget wins 5 more records than once, and three or five
+/// times win no more.
+const REFINE_BUDGET: u32 = 2;
+
 /// Re-routes neighbourhoods of the topological pipeline's candidate toward the lattice
 /// pipeline's counts ([`ferroute_router::lns::improve_toward`]) and finishes it again the
 /// way its pass did (same pours kept as obstacles). `None` when no re-route was accepted or
@@ -317,7 +323,9 @@ fn refine_toward(
 ) -> Result<Option<PipelineResult>, RouteError> {
     let Some(staged) = &topo.staged else { return Ok(None) };
     let mut s = (**staged).clone();
-    let router = PassRouters::of(&s.cfg).full;
+    let mut router = PassRouters::of(&s.cfg).full;
+    router.lns.rounds = router.lns.rounds.saturating_mul(REFINE_BUDGET);
+    router.lns.patience = router.lns.patience.saturating_mul(REFINE_BUDGET);
     let accepted = s.best.out.stats.lns_accepted;
     let rival = ferroute_router::lns::Figures::of_stats(rival);
     s.best.out = ferroute_router::lns::improve_toward(&s.best.placed, &router, s.best.out, &rival)?;
