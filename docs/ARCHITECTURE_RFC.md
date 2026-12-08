@@ -420,8 +420,9 @@ wire is octilinear, and legality stays the oracle's exact predicates.
 * **Fallback and best-of.** A net the core leaves incomplete loses its topological copper
   and is routed whole by the lattice on top of the rest. Pad axes already used are passed
   as `taken_dirs`, and a lattice route never joins topological copper of its own net.
-  A pure lattice pass then runs as well (`TopoConfig::best_of`, on by default). The better
-  result wins by, in order:
+  A pure lattice pass then runs as well (`TopoConfig::best_of`, on by default for direct
+  router calls; the engine's guard below turns it off). The better result wins by, in
+  order:
   * missing connections;
   * hard rule violations (a length beyond `length_max`, a via count beyond `max_vias`);
   * the quality cost `RouteStats::quality_cost_um`, the measure the engine ranks its
@@ -435,13 +436,16 @@ wire is octilinear, and legality stays the oracle's exact predicates.
   escape best-of, pour repair) start from different results with each core and can still
   end worse than a lattice-only pipeline. On `bga_484_6l` the topological pipeline alone
   ended 17 % longer at equal completion. With `--core topo`, `ferroute_engine::run`
-  therefore runs the lattice pipeline concurrently. It keeps the topological result only
-  if it is clean, no worse on any count of the flip rule, and strictly better on at least
-  one. The counts are open connections, per-net rule issues, wirelength, vias, and each
+  therefore runs topo's own pipeline and the lattice pipeline concurrently. Topo's own
+  pipeline has the per-call best-of off: kept lattice copper would steer it down the
+  lattice's own trajectory (on `mixed_8l` both pipelines then ended identical, while
+  topo's own copper completes the board 18 % shorter with a third fewer vias). The guard
+  keeps the topological result only if it is clean, no worse on any count of the flip
+  rule, and strictly better on at least one. The counts are open connections, per-net rule issues, wirelength, vias, and each
   of slivers, right angles, via jogs, near-pad bends, s-jogs and self-overlaps.
 
   `--core topo` thus never ends worse than `--core lattice` on any count. Its cost is
-  runtime: at most 2.0× the lattice's on the ci records and 1.9–3.7× on the dense suite.
+  runtime: at most 1.7× the lattice's on the ci records and 1.2–3.7× on the dense suite.
 
 **Invariants.**
 * INV-TOPO-1: every topological segment and via is exactly legal against everything placed

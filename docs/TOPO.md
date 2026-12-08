@@ -16,11 +16,11 @@ benchmark record. That is the flip rule, unchanged since the core was opt-in:
 The plan for task #25 adds two conditions: runtime within the bench gate (5× the lattice,
 or the lattice + 2 s), and the result better in aggregate.
 
-Topo meets the rule by construction plus measurement. Each topo router call also routes
-with the lattice alone and keeps the better result. The engine also runs the whole lattice
-pipeline alongside the topological one, and keeps topo's result only where it is no worse
-on every count above and better on one (see [Best-of](#best-of)). Both lattice runs
-execute concurrently with the topological work, which keeps the runtime within the gate.
+Topo meets the rule by construction plus measurement. The engine runs the topological
+pipeline (topo's own copper in every router call) and the whole lattice pipeline side by
+side, and keeps topo's result only where it is no worse on every count above and better
+on one (see [Best-of](#best-of)). The two pipelines run concurrently, which keeps the
+runtime within the gate.
 
 ## How to reproduce
 
@@ -42,20 +42,20 @@ fixture runs twice, with nudging and in fixed placement (`-fixed`).
 
 | board | completion lattice / topo | DRC | wirelength lattice → topo (mm) | vias lattice → topo | runtime lattice → topo (s) |
 |---|---|---|---|---|---|
-| ci-s2-medium | 100 % / 100 % | clean | 347.2 → 347.2 (+0.0 %) | 15 → 15 | 0.9 → 1.5 |
-| ci-s2-small | 100 % / 100 % | clean | 166.3 → 166.3 (+0.0 %) | 5 → 5 | 0.6 → 0.8 |
-| ci-s4-medium | 100 % / 100 % | clean | 414.2 → 414.2 (+0.0 %) | 11 → 11 | 1.6 → 2.9 |
-| bga_planes | 100 % / 100 % | clean | 398.8 → 398.8 (+0.0 %) | 50 → 50 | 2.8 → 3.4 |
-| bga_planes-fixed | 100 % / 100 % | clean | 398.8 → 398.8 (+0.0 %) | 50 → 50 | 1.5 → 2.3 |
+| ci-s2-medium | 100 % / 100 % | clean | 347.2 → 347.2 (+0.0 %) | 15 → 15 | 1.0 → 1.5 |
+| ci-s2-small | 100 % / 100 % | clean | 166.3 → 166.3 (+0.0 %) | 5 → 5 | 0.7 → 0.7 |
+| ci-s4-medium | 100 % / 100 % | clean | 414.2 → 414.2 (+0.0 %) | 11 → 11 | 1.8 → 2.0 |
+| bga_planes | 100 % / 100 % | clean | 398.8 → 398.8 (+0.0 %) | 50 → 50 | 3.0 → 2.9 |
+| bga_planes-fixed | 100 % / 100 % | clean | 398.8 → 398.8 (+0.0 %) | 50 → 50 | 1.9 → 1.9 |
 | bus_match | 100 % / 100 % | clean | 181.5 → 181.5 (+0.0 %) | 3 → 3 | 0.4 → 0.5 |
-| bus_match-fixed | 100 % / 100 % | clean | 195.1 → 195.1 (+0.0 %) | 2 → 2 | 0.2 → 0.3 |
-| copper_logo | 100 % / 100 % | clean | 317.5 → 317.5 (+0.0 %) | 6 → 6 | 1.1 → 1.9 |
-| copper_logo-fixed | 100 % / 100 % | clean | 341.3 → 341.3 (+0.0 %) | 7 → 7 | 0.6 → 1.2 |
-| demo_2layer | 100 % / 100 % | clean | 313.8 → 313.8 (+0.0 %) | 5 → 5 | 1.2 → 2.3 |
-| demo_2layer-fixed | 100 % / 100 % | clean | 339.4 → 339.4 (+0.0 %) | 8 → 8 | 0.4 → 0.8 |
-| demo_dru | 100 % / 100 % | clean | 314.8 → 314.8 (+0.0 %) | 6 → 6 | 1.3 → 2.0 |
-| demo_dru-fixed | 100 % / 100 % | clean | 351.2 → 351.2 (+0.0 %) | 7 → 7 | 0.8 → 1.1 |
-| diff_pair | 100 % / 100 % | clean | 109.6 → 109.6 (+0.0 %) | 1 → 1 | 0.0 → 0.1 |
+| bus_match-fixed | 100 % / 100 % | clean | 195.1 → 195.1 (+0.0 %) | 2 → 2 | 0.2 → 0.2 |
+| copper_logo | 100 % / 100 % | clean | 317.5 → 317.5 (+0.0 %) | 6 → 6 | 1.3 → 2.1 |
+| copper_logo-fixed | 100 % / 100 % | clean | 341.3 → 341.3 (+0.0 %) | 7 → 7 | 0.6 → 1.0 |
+| demo_2layer | 100 % / 100 % | clean | 313.8 → 313.8 (+0.0 %) | 5 → 5 | 1.4 → 2.1 |
+| demo_2layer-fixed | 100 % / 100 % | clean | 339.4 → 339.4 (+0.0 %) | 8 → 8 | 0.6 → 0.6 |
+| demo_dru | 100 % / 100 % | clean | 314.8 → 314.8 (+0.0 %) | 6 → 6 | 1.4 → 1.7 |
+| demo_dru-fixed | 100 % / 100 % | clean | 351.2 → 351.2 (+0.0 %) | 7 → 7 | 0.8 → 1.2 |
+| diff_pair | 100 % / 100 % | clean | 109.6 → 109.6 (+0.0 %) | 1 → 1 | 0.1 → 0.0 |
 | diff_pair-fixed | 100 % / 100 % | clean | 109.6 → 109.6 (+0.0 %) | 1 → 1 | 0.1 → 0.0 |
 | legacy_v9_numeric | 100 % / 100 % | clean | 18.2 → 11.0 (−39.5 %) | 0 → 0 | 0.0 → 0.0 |
 | legacy_v9_numeric-fixed | 100 % / 100 % | clean | 18.2 → 11.0 (−39.5 %) | 0 → 0 | 0.0 → 0.0 |
@@ -65,11 +65,13 @@ fixture runs twice, with nudging and in fixed placement (`-fixed`).
 | pour_gnd-fixed | 100 % / 100 % | clean | 18.2 → 11.0 (−39.5 %) | 0 → 0 | 0.0 → 0.0 |
 
 No record is longer or uses more vias. Over the suite topo is 1.0 % shorter
-(4408.6 → 4365.4 mm) with the same 177 vias, and takes 21.1 s against 13.5 s (at most 2.0×
+(4408.6 → 4365.4 mm) with the same 177 vias, and takes 18.5 s against 15.2 s (at most 1.7×
 on any record).
 
 - **Shorter:** the three small fixtures in both modes (−39.5 %). Their existing track ends
   free, and the topological wire joins it there instead of running back to its pad.
+- **Fewer s-jogs:** `diff_pair` in both modes: the same copper and vias, 2 s-jogs instead
+  of 3.
 - **Equal:** every other record keeps the lattice result. Topo's own copper was shorter on
   `bga_planes` (−3.0 %, but two more vias, one via jog and two self-overlaps) and on
   `demo_dru-fixed` (−0.8 %, one via less, but two more via jogs and one more s-jog), and it used fewer vias on
@@ -78,30 +80,34 @@ on any record).
 
 ### Best-of
 
-Two levels make sure topo never ends worse than the lattice:
+Two comparisons exist. `ferroute route` and `ferroute bench` use the second:
 
-- **Per router call** (`TopoConfig::best_of`, on by default): the topological call also
-  routes the same input with the lattice alone (concurrently, under `rayon::join`) and
-  keeps the better result, compared in this order:
+- **Per router call** (`TopoConfig::best_of`, on by default for direct calls of
+  `ferroute_router::route`): the topological call also routes the same input with the
+  lattice alone (concurrently, under `rayon::join`) and keeps the better result, compared
+  in this order:
   1. fewer missing connections;
   2. fewer hard rule violations (beyond `length_max` or `max_vias`);
   3. a lower `RouteStats::quality_cost_um`: wirelength in µm + 4 mm per via + 2 mm per
      defect (slivers, right angles, via jogs and near-pad bends).
 
-  This keeps the engine's own decisions (nudge rounds, the escape best-of, pour repair)
-  on results that are never worse than the lattice's. The
-  `topo_never_introduces_violations` property test asserts it.
+  The `topo_never_introduces_violations` property test asserts it.
 - **Per pipeline** (`ferroute_engine::run`): the nudge rounds, window re-routes and pour
-  repairs start from different results with each core and can still end worse. On
-  `bga_484_6l` the topological pipeline alone ended 17.2 % longer at equal completion. The
-  engine therefore runs the lattice pipeline alongside and keeps the topological result
-  only if it is clean, no worse on any count of the flip rule (open connections, per-net
-  rule issues, wirelength, vias, and each of slivers, right angles, via jogs, near-pad
-  bends, s-jogs and self-overlaps), and strictly better on at least one. A more complete
-  but longer result does not win: the flip rule asks for both.
+  repairs start from different results with each core and can end worse. The engine
+  therefore runs topo's own pipeline and the lattice pipeline side by side, and keeps the
+  topological result only if it is clean, no worse on any count of the flip rule (open
+  connections, per-net rule issues, wirelength, vias, and each of slivers, right angles,
+  via jogs, near-pad bends, s-jogs and self-overlaps), and strictly better on at least
+  one. A more complete but longer result does not win: the flip rule asks for both.
 
-  `ferroute-engine/tests/core_guard.rs` checks it on `ci-s2-small` in fixed placement,
-  where the topological pipeline alone ends 5 % longer.
+  The per-call best-of is off inside that topological pipeline. Kept lattice copper
+  steers it down the lattice's own trajectory: on `mixed_8l` every call kept the lattice
+  result and both pipelines ended identical, while topo's own pipeline completes the
+  board with 4224.2 mm and 250 vias (lattice 5161.9 mm, 377 vias). It also halves the
+  work: no router call routes twice.
+
+  `ferroute-engine/tests/core_guard.rs` checks the guard on `ci-s2-small` in fixed
+  placement, where the topological pipeline alone ends longer.
 
 ### Quality counts
 
@@ -119,10 +125,11 @@ input copper (498 per core).
 | right-angle bends | 1 | 1 |
 | via jogs | 62 | 62 |
 | near-pad bends | 12 | 12 |
-| s-jogs | 63 | 63 |
+| s-jogs | 63 | 61 |
 | self-overlaps | 15 | 15 |
 
-Every count is equal route by route. Topo is shorter on the six small-fixture routes.
+Every other count is equal route by route. Topo is shorter on the six small-fixture routes
+and has one s-jog fewer on both `diff_pair` routes.
 Before the pipeline guard, topo's own copper won 13 of the 24 routes. It totalled 5488.6 mm
 with 204 vias, 8 slivers and 62 s-jogs (all better), but also 3 right angles, 63 via jogs,
 15 near-pad bends and 23 self-overlaps (all worse). The guard gives those routes back to
@@ -135,28 +142,29 @@ the same 4-core container. Every record is DRC-clean with either core:
 
 | board | completion lattice / topo | DRC | wirelength lattice → topo (mm) | vias lattice → topo | runtime lattice → topo (s) |
 |---|---|---|---|---|---|
-| bga_256_4l | 95.7 % / 95.7 % | clean | 1351.1 → 1351.1 (+0.0 %) | 392 → 392 | 117.5 → 436.0 |
-| bga_484_6l | 99.7 % / 99.7 % | clean | 1445.1 → 1445.1 (+0.0 %) | 611 → 611 | 1086.5 → 2174.4 |
-| mixed_8l | 100 % / 100 % | clean | 5161.9 → 5161.9 (+0.0 %) | 377 → 377 | 100.9 → 231.7 |
-| qfn_dense_2l | 100 % / 100 % | clean | 557.1 → 557.1 (+0.0 %) | 34 → 34 | 7.5 → 13.9 |
+| bga_256_4l | 95.7 % / 95.7 % | clean | 1351.1 → 1351.1 (+0.0 %) | 392 → 392 | 117.5 → 430.5 |
+| bga_484_6l | 99.7 % / 99.7 % | clean | 1445.1 → 1445.1 (+0.0 %) | 611 → 611 | 1086.5 → 1944.8 |
+| mixed_8l | 100 % / 100 % | clean | 5161.9 → 5161.9 (+0.0 %) | 377 → 377 | 100.9 → 132.3 |
+| qfn_dense_2l | 100 % / 100 % | clean | 557.1 → 557.1 (+0.0 %) | 34 → 34 | 7.5 → 8.8 |
 
-The whole suite takes 21.9 min with the lattice and 47.6 min with topo (1.9–3.7× per
+The whole suite takes 21.9 min with the lattice and 41.9 min with topo (1.2–3.7× per
 board). Every dense record returns the lattice result. The guard compared these two
 pipeline results, lattice / topo's own (`--log ferroute_engine=debug`, the `core guard`
 line):
 
 | board | open connections | wirelength (mm) | vias | slivers | right angles | via jogs | near-pad bends | s-jogs | self-overlaps |
 |---|---|---|---|---|---|---|---|---|---|
-| bga_256_4l | 16 / 11 | 1351.1 / 1430.4 | 392 / 407 | 33 / 32 | 2 / 3 | 182 / 206 | 11 / 9 | 23 / 44 | 2 / 6 |
+| bga_256_4l | 16 / 12 | 1351.1 / 1673.9 | 392 / 423 | 33 / 24 | 2 / 2 | 182 / 180 | 11 / 20 | 23 / 32 | 2 / 5 |
 | bga_484_6l | 2 / 2 | 1445.1 / 1694.3 | 611 / 617 | 32 / 27 | 1 / 2 | 194 / 245 | 18 / 28 | 22 / 22 | 0 / 5 |
-| mixed_8l | 0 / 0 | 5161.9 / 5161.9 | 377 / 377 | 13 / 13 | 6 / 6 | 207 / 207 | 8 / 8 | 63 / 63 | 14 / 14 |
+| mixed_8l | 0 / 0 | 5161.9 / 4224.2 | 377 / 250 | 13 / 1 | 6 / 13 | 207 / 178 | 8 / 10 | 63 / 120 | 14 / 44 |
 | qfn_dense_2l | 0 / 0 | 557.1 / 531.1 | 34 / 34 | 4 / 4 | 18 / 0 | 19 / 17 | 33 / 5 | 39 / 36 | 26 / 37 |
 
-
-- On `bga_256_4l` the topological pipeline alone routes five more connections (360
-  instead of 355 of 371), but its copper is 5.9 % longer (1430.4 mm, 407 vias). The flip
+- On `bga_256_4l` the topological pipeline alone routes four more connections (359
+  instead of 355 of 371), but its copper is 23.9 % longer (1673.9 mm, 423 vias). The flip
   rule asks for both completion not lower and wirelength not longer, so the guard keeps
-  the lattice result (see [Where it stands](#where-the-topological-core-stands)).
+  the lattice result (see [Where it stands](#where-the-topological-core-stands)). With
+  the per-call best-of on (the guard before this change) the topological pipeline ended
+  at 360 connections, 1430.4 mm and 407 vias, also not accepted.
 - On `bga_484_6l` the topological pipeline alone ended at equal completion (GND and one
   signal net open) but 17.2 % longer.
 - On `qfn_dense_2l` the topological pipeline alone is 4.7 % shorter (531.1 mm) with the
@@ -165,8 +173,13 @@ line):
   s-jogs (36 against 39), and the same slivers (4). But it has more self-overlaps (37
   against 26), so the guard keeps the lattice result. See
   [Where it stands](#where-the-topological-core-stands) for why.
-- On `mixed_8l` every router call kept the lattice result, so both pipelines end
-  identical.
+- On `mixed_8l` topo's own pipeline completes the board 18.2 % shorter (4224.2 mm) with a
+  third fewer vias (250 against 377), fewer slivers (1 against 13) and via jogs (178
+  against 207). But it has more right angles (13 against 6), near-pad bends (10 against
+  8), s-jogs (120 against 63) and self-overlaps (44 against 14), so the guard keeps the
+  lattice result. Most of the extra s-jogs lie in open copper, where a rubber band
+  threads between the pads of small passives. With the per-call best-of on, every call
+  kept the lattice copper and both pipelines ended identical.
 
 ### KiCad 10 DRC
 
@@ -188,10 +201,10 @@ lattice).
   the thread count.
 - **Default, and never worse.** With the two best-of levels, `--core topo` is no worse
   than `--core lattice` on any count of any ci or dense record. It is better on six: the
-  small-fixture records, 39.5 % shorter. It costs at most 2.0× the lattice's runtime on
-  the ci records and 1.9–3.7× on the dense suite.
+  small-fixture records, 39.5 % shorter. It costs at most 1.7× the lattice's runtime on
+  the ci records and 1.2–3.7× on the dense suite.
 - **Open question: completion against copper.** On `bga_256_4l` topo's own pipeline
-  completes five more connections (97.0 % vs 95.7 %) with 5.9 % more copper. The flip rule
+  completes four more connections (96.8 % vs 95.7 %) with 23.9 % more copper. The flip rule
   as written does not accept that trade, so the default returns the lattice result there.
   Letting higher completion win outright would follow the project's priority order
   (completion before length), but it changes the flip rule, so it is left for the
