@@ -116,6 +116,42 @@ pub struct Term {
     pub core: u32,
 }
 
+/// Entry directions of `pad` along which a trace of `width` can leave straight for one
+/// pitch (`width + clearance`) past the break-out, clear of every pad of another net on the
+/// same part: the others would turn the wire in the gap between the part's pads. A pad
+/// whose directions are all blocked keeps them all.
+fn open_entry_dirs(
+    board: &Board,
+    pad: PadId,
+    hull: &Hull,
+    width: Coord,
+    clearance: Coord,
+) -> Vec<(i64, i64)> {
+    let all = crate::access::entry_dirs(board, pad);
+    let p = board.pad(pad);
+    let c = board.pad_position(pad);
+    let foreign: Vec<(Hull, NetId)> = board
+        .footprint(p.footprint)
+        .pads
+        .iter()
+        .filter(|&&q| q != pad && board.pad(q).net != p.net)
+        .map(|&q| (board.pad_hull(q), board.pad(q).net))
+        .collect();
+    let open: Vec<(i64, i64)> = all
+        .iter()
+        .copied()
+        .filter(|&d| {
+            let Some(dir) = Dir8::from_delta(d.0, d.1) else { return true };
+            let b = breakout(hull, c, d);
+            let leg = Hull::capsule(b, off(b, dir, steps(dir, width + clearance)), width / 2);
+            !foreign.iter().any(|(h, n)| {
+                leg.clearance_violated(h, clearance.max(board.clearance_between(p.net, *n)))
+            })
+        })
+        .collect();
+    if open.is_empty() { all } else { open }
+}
+
 /// Where the ray from the pad centre `c` along `d` leaves the octagon of `hull` (on or just
 /// outside its boundary).
 #[must_use]
@@ -646,7 +682,7 @@ fn round(
                     .into_iter()
                     .filter_map(|d| Dir8::from_delta(d.0, d.1))
                     .fold(0u8, |m, d| m | vis::bit(d));
-                for d in crate::access::entry_dirs(work, pad) {
+                for d in open_entry_dirs(work, pad, &hull, g.width, g.clearance) {
                     let Some(dir) = Dir8::from_delta(d.0, d.1) else { continue };
                     if taken.contains(&(pad, dir)) || pl.is_empty() {
                         continue;

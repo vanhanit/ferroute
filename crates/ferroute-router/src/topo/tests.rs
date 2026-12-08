@@ -568,3 +568,38 @@ fn topological_core_calls_no_host_libm() {
         }
     }
 }
+
+/// A wire never leaves a pad toward a facing pad of another net when it cannot run one
+/// trace pitch straight out before turning: that break-out forces a turn in the gap
+/// between the two pads of a part (and here a wrap around the pad).
+#[test]
+fn no_break_out_into_the_gap_between_the_pads_of_a_part() {
+    let mut b = BoardBuilder::new(mm(50), mm(35), 2);
+    let (x, y, gnd) = (b.net("X"), b.net("Y"), b.net("GND"));
+    b.smd2("R1", Point::new(mm(31), mm(16)), 0.0, x, gnd);
+    b.smd2("R2", Point::new(mm(40), mm(22)), 0.0, y, gnd);
+    let board = b.build();
+    let cfg =
+        RouterConfig { topo: TopoConfig { best_of: false, ..TopoConfig::default() }, ..topo_cfg() };
+    let out = route(&board, &cfg).expect("route");
+    assert_eq!(assert_sound(&board, &out), 0, "{:?}", out.stats);
+    let copper: Vec<_> = out.edit.new_tracks.iter().map(|t| (t.start, t.end)).collect();
+    for fp in ["R1", "R2"] {
+        let f = board.footprints.iter().position(|f| f.reference == fp).expect("part");
+        let pad = board.footprints[f].pads[1];
+        let c = board.pad_position(pad);
+        for &(s, e) in &copper {
+            let other = if s == c {
+                e
+            } else if e == c {
+                s
+            } else {
+                continue;
+            };
+            assert!(
+                !(other.y == c.y && other.x < c.x),
+                "{fp}: the stub leaves {c:?} toward the part's other pad\ncopper {copper:?}"
+            );
+        }
+    }
+}
