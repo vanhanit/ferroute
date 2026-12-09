@@ -11,10 +11,10 @@
         "completion": 1.0,
         "connections_total": 20,
         "connections_missing": 0,
-        "wirelength_mm": 166.3365062112302,
+        "wirelength_mm": 165.91283488052832,
         "vias": 5,
         "moved_footprints": 10,
-        "displacement_mm": 14.981353406688742,
+        "displacement_mm": 15.311866836746388,
         "constraint_issues": 0,
         "runtime_ms": 3500.0
       }
@@ -101,7 +101,7 @@
         "completion": 1.0,
         "connections_total": 10,
         "connections_missing": 0,
-        "wirelength_mm": 195.08519471906087,
+        "wirelength_mm": 194.61656556895935,
         "vias": 2,
         "moved_footprints": 0,
         "displacement_mm": 0.0,

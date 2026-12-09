@@ -448,7 +448,8 @@ wire is octilinear, and legality stays the oracle's exact predicates.
   re-routes and, on the same placement, by grafting the lattice's copper onto
   neighbourhoods its re-routes cannot improve; the result goes through the same guard
   ([`docs/TOPO.md`](TOPO.md#best-of)). Where that loses on a small board, a second
-  topological pipeline from a derived seed gets the same guard and refinements, and last
+  topological pipeline from a derived seed gets the same guard and refinements, then a
+  third from that seed with vias at half the price, and last
   the first candidate takes the lattice's copper in grafts widened by the nets it
   collides with. The refinements go on past a tie with the lattice under the strict
   rule.

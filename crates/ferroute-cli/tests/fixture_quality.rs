@@ -210,6 +210,15 @@ fn a_second_topological_pipeline_may_win_where_the_first_loses() {
     assert!(mm < 195.0, "{mm:.1} mm: the guard returned the lattice's copper");
 }
 
+/// At seed 1 (placement fixed) neither topological pipeline beats the lattice's
+/// `bus_match` (195.1 mm; topo's D1 pair changes layer and walls off GND). The third,
+/// with vias at half the price, routes 194.6 mm at equal counts, and the guard keeps it.
+#[test]
+fn a_third_pipeline_with_cheaper_vias_may_win_where_both_others_lose() {
+    let mm = track_mm(&route("bus_match", &["--seed", "1"]));
+    assert!(mm < 195.0, "{mm:.1} mm: the guard returned the lattice's copper");
+}
+
 /// Total track length of `b` in mm.
 fn track_mm(b: &Board) -> f64 {
     b.tracks.iter().map(|t| t.start.dist(t.end)).sum::<f64>() / 1e6

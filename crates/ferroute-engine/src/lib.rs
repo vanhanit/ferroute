@@ -236,12 +236,17 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
         }
         // Where that loses on a small board, a second topological pipeline from another
         // seed (another nudged placement, net order and LNS stream) gets the same chance:
-        // the topological result swings with the seed.
+        // the topological result swings with the seed. Where that loses too, a third from
+        // the same seed with cheaper vias: it trades vias for length the other way.
+        let mut repriced = false;
         if !keep && small_board(cfg, &lat) {
-            let alt = run_passes(board, &reseed(&own))?;
-            let won = if topo_wins(&alt, &lat) { Some(alt) } else { refine(cfg, &alt, &lat)? };
-            if let Some(r) = won {
-                (topo, keep, reseeded) = (r, true, true);
+            for (k, alt_cfg) in [reseed(&own), reprice(&own)].iter().enumerate() {
+                let alt = run_passes(board, alt_cfg)?;
+                let won = if topo_wins(&alt, &lat) { Some(alt) } else { refine(cfg, &alt, &lat)? };
+                if let Some(r) = won {
+                    (topo, keep, reseeded, repriced) = (r, true, true, k == 1);
+                    break;
+                }
             }
         }
         // Last, the first candidate takes the lattice's copper wherever that wins, each
@@ -268,6 +273,7 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
             lattice_defects = ?defect_counts(&lat),
             refined,
             reseeded,
+            repriced,
             closed,
             keep,
             "core guard"
@@ -348,6 +354,19 @@ fn topo_wins(topo: &PipelineResult, lat: &PipelineResult) -> bool {
 /// [`LnsConfig::small_board`]: ferroute_router::lns::LnsConfig::small_board
 fn small_board(cfg: &PipelineConfig, lat: &PipelineResult) -> bool {
     lat.metrics.connections_total <= cfg.router.lns.small_board
+}
+
+/// Via price of the third topological pipeline, relative to the pipeline's own
+/// ([`reprice`]). Over ci seeds 1–9 at half the price it wins 7 records neither other
+/// pipeline wins.
+const REPRICE_VIAS: f32 = 0.5;
+
+/// [`reseed`] with vias at [`REPRICE_VIAS`] times the price: the third topological
+/// pipeline of the core guard.
+fn reprice(own: &PipelineConfig) -> PipelineConfig {
+    let mut c = reseed(own);
+    c.router.via_cost *= REPRICE_VIAS;
+    c
 }
 
 /// Salt of the second topological pipeline's seed ([`reseed`]).

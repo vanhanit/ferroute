@@ -542,6 +542,27 @@ and makes it cheaper.
   second pipeline's better one: `demo_2layer` at seed 4 314.7 mm instead of 303.1 mm);
   `bus_match-fixed` still ends in a tie (the widened graft reaches the lattice's copper,
   and nothing beats it).
+- **A third pipeline with cheaper vias.** Most remaining losses are trades: topo's
+  copper detours round another net's wire where the lattice changes layer, so it has
+  fewer vias but more length. A third seed was tried earlier and won little, because
+  another seed explores the same trade-off. Diversity in the cost function does better.
+  Where both topological pipelines lose on a small board, a third runs from the second's
+  seed with the via price halved (engine `reprice`, `REPRICE_VIAS`). It gets the same
+  guard and refinement, and runs before the widened grafts.
+
+  Over ci seeds 1–9 the guard keeps 164 records instead of 157. Seven records change and
+  none is worse on any count. The returned copper is 13.3 mm shorter, with 2 vias, 2
+  slivers, a right angle, a via jog, a near-pad bend, 11 s-jogs and 6 self-overlaps
+  fewer. `bus_match-fixed`, a tie until now, wins on seeds 1, 3 and 9 (194.6 against
+  195.1 mm).
+
+  It costs 26 % more CPU on the ci bench at seed 1 (192 → 242 s user time). Records
+  where it runs take up to 7× the lattice's runtime (`demo_2layer`: 4.8 s for the
+  lattice, 33.2 s for topo). All timings were measured under load.
+
+  Tried and not merged: the via price doubled instead (one record more than without a
+  third pipeline), and both as third and fourth pipelines (one record more than half
+  price alone, for another pipeline's time).
 - **Other theories tried and not merged** (ci seeds 1–9, against 130 records, 38643.4 mm,
   1606 vias in the returned copper):
   - constrained via minimisation (Hadlock/Pinter-style layer reassignment: a via is
