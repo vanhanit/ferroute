@@ -446,10 +446,12 @@ wire is octilinear, and legality stays the oracle's exact predicates.
   topological result that loses is first steered toward the lattice's counts by LNS
   re-routes and, on the same placement, by grafting the lattice's copper onto
   neighbourhoods its re-routes cannot improve; the result goes through the same guard
-  ([`docs/TOPO.md`](TOPO.md#best-of)).
+  ([`docs/TOPO.md`](TOPO.md#best-of)). Where that loses on a small board, a second
+  topological pipeline from a derived seed gets the same guard and refinements.
 
   `--core topo` thus never ends worse than `--core lattice` on any count. Its cost is
-  runtime: at most 1.7× the lattice's on the ci records and 1.2–3.7× on the dense suite.
+  runtime: at most 4.5× the lattice's on the ci records at seed 1 and 1.2–3.7× on the
+  dense suite.
 
 **Invariants.**
 * INV-TOPO-1: every topological segment and via is exactly legal against everything placed

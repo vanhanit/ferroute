@@ -123,13 +123,18 @@ Two comparisons exist. `ferroute route` and `ferroute bench` use the second:
   pipelines routed the same placement, the same candidate is refined a second time with
   the lattice pipeline's candidate as a donor: a neighbourhood whose re-routes are all
   refused may take the lattice's copper for its nets instead (`lns::graft`, under the same
-  acceptance and the oracle gate). The result mixes both routings.
+  acceptance and the oracle gate). The result mixes both routings. On a small board (at
+  most `LnsConfig::small_board` connections) where none of that wins, a second
+  topological pipeline runs from another seed (`splitmix64(seed ^ 0xD1CE)`: another
+  nudged placement, net order and LNS stream) and gets the same guard and the same
+  refinements ([second pipeline](#next-steps-task-25)).
 
   `ferroute-engine/tests/core_guard.rs` checks the guard on `ci-s2-small` in fixed
   placement, where the topological pipeline alone ends longer, and the refinement on
   `ci-s2-small` with nudging at seeds 2, 3 and 5, where it turns a loss into a win (at
   seed 3 by a re-route around one of topo's vias), and at seed 8, where only the second
-  refinement with the lattice's copper wins.
+  refinement with the lattice's copper wins. `ferroute-cli/tests/fixture_quality.rs`
+  checks the second pipeline on `bus_match` (placement fixed) at seed 2.
 
 ### Quality counts
 
@@ -251,8 +256,9 @@ lattice).
   the thread count.
 - **Default, and never worse.** With the two best-of levels, `--core topo` is no worse
   than `--core lattice` on any count of any ci or dense record. It is better on six: the
-  small-fixture records, 39.5 % shorter. It costs at most 1.7× the lattice's runtime on
-  the ci records and 1.2–3.7× on the dense suite.
+  small-fixture records, 39.5 % shorter. It costs at most 4.5× the lattice's runtime on
+  the ci records at seed 1 (`ci-s2-medium`; 3.2× before the second topological pipeline)
+  and 1.2–3.7× on the dense suite.
 - **Open question: completion against copper.** On `bga_256_4l` topo's own pipeline
   completes four more connections (96.8 % vs 95.7 %) with 23.9 % more copper. The flip rule
   as written does not accept that trade, so the default returns the lattice result there.
@@ -471,6 +477,52 @@ and makes it cheaper.
     better, for a whole extra pipeline run. The other 30 nudged records topo loses end
     either on the same placement in both pipelines, where the graft already runs, or
     with the lattice's placement un-nudged.
+- **A second topological pipeline (algorithm portfolio).** Topo's own result swings with
+  the seed. Where the guard and both refinements lose on a small board, the engine runs topo's
+  pipeline once more from a derived seed and keeps it if it wins, as it stands or after
+  the same two refinements (`reseed`, `refine`). Over ci seeds 1–9 the guard keeps topo
+  on 142 records instead of 130 and loses none it kept: 4 win as they stand and 8 after
+  a refinement (`demo_2layer` seeds 4, 7, 9, `demo_2layer-fixed` 4, `demo_dru-fixed` 1,
+  `bus_match` 2, 6, `bus_match-fixed` 2, 5, `copper_logo` 2, `ci-s4-medium` 5, 8). The
+  returned copper is 23.3 mm shorter with 10 vias, 2 slivers, 3 right angles, 9 via
+  jogs, 2 near-pad bends, 8 s-jogs and 4 self-overlaps fewer, no count higher. It costs
+  35 % CPU over the nine seeds (run side by side with the old binary): the extra
+  pipeline runs on each small record topo still loses (59 of 189). The ci bench at
+  seed 1 on an idle machine took 62.2 → 90.0 s (`ci-s2-medium` 6.9 → 13.0 s,
+  `demo_dru-fixed` 5.5 → 11.1 s, now a win). Dense boards (more
+  than 100 connections) never run it, and `--core lattice` is unchanged. Tried before
+  settling on it: running the second pipeline on every record and keeping the better of
+  two winners — the same 142 records and returned copper for 56 % CPU (measured under
+  load); two more refinements of the first pipeline's candidate with salted LNS seeds
+  instead — 133 records, 5 mm shorter, 42 % CPU.
+- **Other theories tried and not merged** (ci seeds 1–9, against 130 records, 38643.4 mm,
+  1606 vias in the returned copper):
+  - constrained via minimisation (Hadlock/Pinter-style layer reassignment: a via is
+    deleted by moving one side's copper to its other layer, geometry and length kept):
+    on ci seed 1 none of about 24 000 candidates passed — 13 700 collide with other-net
+    copper on the target layer, 5 800 strand a one-layer SMD pad, 3 800 vias have copper
+    on one layer only (plane drops); on `demo_2layer` one of about 3 200. Both cores
+    already change layer only where they must;
+  - late-acceptance hill climbing (Burke and Bykov) in the LNS: a re-route is accepted
+    when its scalar cost (wirelength + 4 mm per via + 2 mm per defect) is at most the
+    current cost or the cost ten rounds back, and the best Pareto result is returned.
+    102 records, the returned copper 93 mm longer with 28 more vias and more via jogs,
+    s-jogs and self-overlaps; topo's own copper had 65 fewer vias but more of the other
+    counts; 1.9× the CPU. Sideways moves lead the re-routes to states the Pareto rule of
+    the guard cannot leave;
+  - adaptive LNS (Ropke and Pisinger: roulette over the neighbourhood kinds, weights
+    rewarded on acceptance): 129 records, 19 mm longer, 5 vias fewer, more right angles,
+    via jogs and s-jogs; the lattice's own copper 7 mm longer; 10 % CPU. With five kinds
+    and short runs the weights learn nothing the round-robin misses;
+  - path relinking between the two pipelines' results on the same placement (the
+    guard's winner takes the loser's copper neighbourhood by neighbourhood, grafts only,
+    every count no worse and one better): 31 records improve (26 topo, 5 lattice), the
+    returned copper 10.5 mm shorter with a near-pad bend and two s-jogs fewer, at no
+    measurable CPU — too small a gain for another guard stage;
+  - grafting whole coupled pairs (today a coupled pair keeps its copper in re-routes and
+    grafts): never fires on ci. `diff_pair` always keeps topo, and the bench routes
+    `bus_match` without pairs; its 6.5 mm loss in fixed placement is a plain GND net
+    that topo's other copper blocks.
 - **Defects of topo's own copper.** On the ci boards topo's copper is often shorter or uses
   fewer vias but loses the guard on one or two counts:
   - via jogs: sketch via sites are triangle incentres and corners; a site on the line of
