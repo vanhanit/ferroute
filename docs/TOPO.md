@@ -569,7 +569,11 @@ and makes it cheaper.
   - grafting whole coupled pairs (today a coupled pair keeps its copper in re-routes and
     grafts): never fires on ci. `diff_pair` always keeps topo, and the bench routes
     `bus_match` without pairs; its 6.5 mm loss in fixed placement is a plain GND net
-    that topo's other copper blocks.
+    that topo's other copper blocks. Re-routing whole coupled pairs was tried too: a
+    neighbourhood holding one net of a pair takes its partner, and a re-route counts
+    only if the pair stays coupled. At ci seeds 1, 3 and 9 the returned copper is
+    unchanged. At seed 1 `USB_D+/USB_D-` was re-routed 24 times, coupled every time,
+    but no re-route was accepted.
 - **Defects of topo's own copper.** On the ci boards topo's copper is often shorter or uses
   fewer vias but loses the guard on one or two counts:
   - via jogs: sketch via sites are triangle incentres and corners; a site on the line of
