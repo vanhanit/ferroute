@@ -442,7 +442,11 @@ wire is octilinear, and legality stays the oracle's exact predicates.
   topo's own copper completes the board 18 % shorter with a third fewer vias). The guard
   keeps the topological result only if it is clean, no worse on any count of the flip
   rule, and strictly better on at least one. The counts are open connections, per-net rule issues, wirelength, vias, and each
-  of slivers, right angles, via jogs, near-pad bends, s-jogs and self-overlaps.
+  of slivers, right angles, via jogs, near-pad bends, s-jogs and self-overlaps. A clean
+  topological result that loses is first steered toward the lattice's counts by LNS
+  re-routes and, on the same placement, by grafting the lattice's copper onto
+  neighbourhoods its re-routes cannot improve; the result goes through the same guard
+  ([`docs/TOPO.md`](TOPO.md#best-of)).
 
   `--core topo` thus never ends worse than `--core lattice` on any count. Its cost is
   runtime: at most 1.7× the lattice's on the ci records and 1.2–3.7× on the dense suite.

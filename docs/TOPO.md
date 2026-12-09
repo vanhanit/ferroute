@@ -111,7 +111,7 @@ Two comparisons exist. `ferroute route` and `ferroute bench` use the second:
   see the [dense suite](#dense-suite)). It also halves the
   work: no router call routes twice.
 
-  A clean topological result that loses is refined once before the guard gives up on it
+  A clean topological result that loses is refined before the guard gives up on it
   (`refine_toward`). Its pass's chosen candidate, kept from before the finishing stage
   (length tuning, refill and re-stitch, oracle), gets LNS re-routes toward the lattice
   pipeline's counts (`lns::improve_toward`). A re-route is accepted when it passes the
@@ -119,12 +119,17 @@ Two comparisons exist. `ferroute route` and `ferroute bench` use the second:
   lattice's counts is a Pareto improvement: no count exceeds the lattice's by more, and
   one by less. A count within the lattice's may grow up to the lattice's, so vias topo has
   to spare pay for length it lacks. The candidate is then finished again the way its pass
-  finished it, and the result goes through the same guard.
+  finished it, and the result goes through the same guard. If that does not win and both
+  pipelines routed the same placement, the same candidate is refined a second time with
+  the lattice pipeline's candidate as a donor: a neighbourhood whose re-routes are all
+  refused may take the lattice's copper for its nets instead (`lns::graft`, under the same
+  acceptance and the oracle gate). The result mixes both routings.
 
   `ferroute-engine/tests/core_guard.rs` checks the guard on `ci-s2-small` in fixed
   placement, where the topological pipeline alone ends longer, and the refinement on
   `ci-s2-small` with nudging at seeds 2, 3 and 5, where it turns a loss into a win (at
-  seed 3 by a re-route around one of topo's vias).
+  seed 3 by a re-route around one of topo's vias), and at seed 8, where only the second
+  refinement with the lattice's copper wins.
 
 ### Quality counts
 
@@ -412,6 +417,60 @@ and makes it cheaper.
   candidate toward it before the passes are compared. It turned the same 11 records into
   wins with the same returned copper, but the two pipelines no longer ran side by side,
   and the ci bench at seed 1 took 70.5 s instead of 45.2 s.
+- **Grafting the lattice's copper.** Where the refinement does not win and both pipelines
+  routed the same placement, the candidate is refined a second time from the start, with
+  the lattice pipeline's candidate as a donor (`lns::graft`). A neighbourhood whose
+  re-routes are all refused takes the lattice's copper for its nets if that is closer to
+  the lattice's counts and passes the oracle gate. Over ci seeds 1–9 the guard keeps topo
+  on 130 records instead of 121 and loses none it kept: `copper_logo-fixed` on five more
+  seeds (now eight of nine), and `ci-s4-medium` (seed 2), `copper_logo` (5),
+  `ci-s2-medium` (7) and `ci-s2-small` (8). Most are close: on `copper_logo-fixed` the
+  result is the lattice's copper with a few of topo's nets, 0.3–0.4 mm shorter at equal
+  counts (1.5 mm and a via jog and an s-jog fewer at seed 7). Three are real hybrids:
+  `ci-s2-medium` at seed 7 ends 2.6 mm shorter than the lattice with two near-pad
+  bends, two s-jogs and two self-overlaps fewer; `ci-s4-medium` at seed 2 has four
+  near-pad bends, an s-jog and two self-overlaps fewer; `ci-s2-small` at seed 8 has a
+  via and two via jogs fewer. The returned copper over the nine seeds went from
+  38649.9 to 38643.4 mm, with one via, three via jogs, six near-pad bends, four s-jogs
+  and four self-overlaps fewer, and no count higher. It costs 10 % CPU over the nine
+  seeds (the second refinement runs on every record topo still loses on the same
+  placement). The ci bench at seed 1, run back to back under load, took 79.7 → 93.5 s
+  (`copper_logo-fixed` 4.7 → 7.9 s, now a win). It runs only on boards the LNS counts as small (at most 100 connections,
+  `LnsConfig::small_board`; every ci record is): on `qfn_dense_2l` (138 connections) it
+  cost half the record's runtime again (26.9 → 40.6 s) and won nothing. On `mixed_8l` and
+  `bga_256_4l` the two pipelines route different placements, so it never ran (results and
+  runtimes unchanged). The outputs of `--core lattice` are byte-identical on every
+  fixture and ci board in both modes, and so are the lattice sides of all 189 guard
+  records.
+
+  Tried and not merged, over the same nine seeds:
+  - grafting inside the first refinement (after each refused re-route): 130 records,
+    but the returned copper got 15.9 mm longer. A graft accepted early locks a
+    neighbourhood the re-routes would have shortened (`copper_logo-fixed` ended at
+    340 mm instead of 332 mm);
+  - grafting before re-routing (each neighbourhood first tries the lattice's copper):
+    128 records, 14.9 mm longer;
+  - a second refinement that only grafts (no re-routes): 128 records at no measurable
+    cost, but only 2.6 mm shorter and no count lower; starting it from the first
+    refinement's result: 126 records;
+  - the second refinement started from the first one's result, with re-routes and
+    grafts: 128 records, 6.6 mm shorter, but fewer count gains (one via jog and
+    four near-pad bends fewer instead of three and six, no via fewer);
+  - the pipeline's own LNS budget instead of twice that for the second refinement:
+    126 records, 1.2 mm shorter, 1.7 % less CPU;
+  - after the second refinement's rounds, a sweep grafting the lattice's copper net by
+    net (a neighbourhood's other nets can make its graft fail): 131 records, 0.7 mm, a
+    right angle and a self-overlap better than 130;
+  - steering the lattice re-routes' via price toward the count topo has to spare (twice
+    the price where topo has more vias and is no longer, half where it is longer with no
+    more vias): 119 records, 20.6 mm longer;
+  - where the two pipelines nudged to different placements (12 of the lost records), a
+    third pipeline routing the lattice's placement with the topological core, refined
+    and grafted like the others: its own copper was 3–36 mm longer than the lattice's on
+    all twelve, and three won after the refinements, together 1.5 mm and two via jogs
+    better, for a whole extra pipeline run. The other 30 nudged records topo loses end
+    either on the same placement in both pipelines, where the graft already runs, or
+    with the lattice's placement un-nudged.
 - **Defects of topo's own copper.** On the ci boards topo's copper is often shorter or uses
   fewer vias but loses the guard on one or two counts:
   - via jogs: sketch via sites are triangle incentres and corners; a site on the line of
