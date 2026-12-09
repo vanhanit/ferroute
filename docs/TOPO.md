@@ -674,7 +674,16 @@ and makes it cheaper.
   Done: layer changes run straight through their vias. Three things bent them:
   - The shared `straighten` pass took a shortcut with one bend fewer that arrives at a
     via diagonally while the other layer leaves it straight on. A shortcut may now never
-    make a via at its chain's end jog (both cores).
+    make a via at its chain's end jog (both cores), once the routing is complete.
+
+    While connections are still open, the space a shortcut frees comes first. The rule
+    held back copper the window re-routes needed: `bga_484_6l` fell from 99.7 % to 98.3 %
+    (its nudged candidates left 49–68 nets open, so the un-nudged placement won). The
+    dense suite had not been re-run on that board. A bisection over the commits since the
+    last dense run found the rule. Now it applies only to router calls that leave
+    nothing open (`straighten::Opts::via_lines`). `bga_484_6l` is back at 99.7 %
+    (1445.0 mm, 611 vias). On ci seeds 1–9 the lattice side is unchanged and one returned
+    record improved (−1.7 mm, a via, two via jogs and two s-jogs fewer).
   - Realisation: a wire whose via already has the other layer's wire realised is searched
     twice. One search leaves (or arrives) straight through the via for `via_jog_reach + 1`;
     the other is unconstrained. The straight path wins unless it costs more than the 2 mm

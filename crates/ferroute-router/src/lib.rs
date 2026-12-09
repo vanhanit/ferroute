@@ -659,14 +659,23 @@ pub fn route_once(board: &Board, cfg: &RouterConfig) -> Result<RouteOutcome, Rou
 /// Guarded gridless clean-up of emitted copper: redundant loops, octilinear shortcuts,
 /// via relocation, de-jogging and chamfering. Every pass returns its input unchanged unless
 /// the oracle finds the result at least as good.
-pub(crate) fn polish(original: &Board, edit: &BoardEdit, cfg: &RouterConfig) -> BoardEdit {
+///
+/// `open`: connections are still open, so straightening may make a via jog where that
+/// frees space ([`straighten::Opts::via_lines`]).
+pub(crate) fn polish(
+    original: &Board,
+    edit: &BoardEdit,
+    cfg: &RouterConfig,
+    open: bool,
+) -> BoardEdit {
+    let opts = |relaxed| straighten::Opts { relaxed, via_lines: !open };
     let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
     // Redundant same-net copper loops go first, so the passes below see a tree.
     let lap = Instant::now();
     let edit = topology::repair(original, edit);
     let topology_ms = ms(lap);
     let lap = Instant::now();
-    let edit = straighten::straighten(original, &edit);
+    let edit = straighten::straighten_with(original, &edit, opts(false));
     let straighten1_ms = ms(lap);
     let lap = Instant::now();
     // Vias move onto the lines of their traces, then the traces are straightened again.
@@ -675,11 +684,11 @@ pub(crate) fn polish(original: &Board, edit: &BoardEdit, cfg: &RouterConfig) -> 
     });
     let vias_ms = ms(lap);
     let lap = Instant::now();
-    let edit = straighten::straighten(original, &edit);
+    let edit = straighten::straighten_with(original, &edit, opts(false));
     let straighten2_ms = ms(lap);
     let lap = Instant::now();
     // Short zig-zags and S-jogs next to pads.
-    let edit = straighten::dejog(original, &edit);
+    let edit = straighten::straighten_with(original, &edit, opts(true));
     let dejog_ms = ms(lap);
     let lap = Instant::now();
     // No trace bends 90°: every right angle becomes two 45° bends where exactly legal.
@@ -1322,7 +1331,8 @@ pub fn route_prepared(prep: &Prepared, cfg: &RouterConfig) -> Result<RouteOutcom
     // Gridless clean-up of the emitted copper (guarded by the oracle inside).
     // Redundant same-net copper loops go first, so the passes below see a tree.
     tracing::debug!(gate_loop_ms = t2.elapsed().as_secs_f64() * 1e3, "gate loop");
-    let mut edit = polish(original, &assemble(&per_net, &links, &escapes), cfg);
+    let open = !failed.is_empty() || !link_rips.is_empty() || per_net.iter().any(|e| !e.3);
+    let mut edit = polish(original, &assemble(&per_net, &links, &escapes), cfg, open);
     let gate_ms = t2.elapsed().as_secs_f64() * 1e3;
     failed.extend(per_net.iter().filter(|e| !e.3).map(|e| e.0));
     failed.extend(link_rips.iter().copied());

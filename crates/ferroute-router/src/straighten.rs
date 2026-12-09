@@ -207,6 +207,8 @@ pub(crate) struct Statics<'a> {
     hidden: Option<(u32, u32)>,
     /// Admit legs down to half a trace width (de-jog pass) instead of two widths.
     pub(crate) relaxed: bool,
+    /// Refuse shortcuts that make a via of their chain jog (see [`Opts::via_lines`]).
+    pub(crate) via_lines: bool,
 }
 
 /// The segment window being replaced and what is exempt from the same-net checks.
@@ -341,6 +343,7 @@ impl<'a> Statics<'a> {
             via_hole0,
             hidden: None,
             relaxed: false,
+            via_lines: true,
         }
     }
 
@@ -780,7 +783,11 @@ impl<'a> Statics<'a> {
                     );
                     // A shortcut never makes a via of the chain jog (no bend saved there is
                     // worth it); removing a jog is left to via relocation.
-                    let old_jogs = Self::via_jogs(ch, &vias, i, j, &ch.pts[i..=j]);
+                    let old_jogs = if self.via_lines {
+                        Self::via_jogs(ch, &vias, i, j, &ch.pts[i..=j])
+                    } else {
+                        0
+                    };
                     let mut best: Option<(_, Vec<Point>)> = None;
                     // `octilinear_paths` lists the diagonal-first dog-leg first; prefer the
                     // straight-first one on ties ("straight out of the pad, one 45°").
@@ -813,7 +820,7 @@ impl<'a> Statics<'a> {
                         }
                         let wraps = self.wraps(ch, ends, i, j, &cand);
                         if key(s0, wraps) >= old
-                            || Self::via_jogs(ch, &vias, i, j, &cand) > old_jogs
+                            || (self.via_lines && Self::via_jogs(ch, &vias, i, j, &cand) > old_jogs)
                         {
                             continue;
                         }
@@ -1162,7 +1169,7 @@ pub(crate) fn rebuild(edit: &BoardEdit, chains: &[Chain]) -> BoardEdit {
 /// `new_tracks`; vias, moves and all `Origin::Existing` copper are untouched.
 #[must_use]
 pub fn straighten(base: &Board, edit: &BoardEdit) -> BoardEdit {
-    straighten_with(base, edit, false)
+    straighten_with(base, edit, Opts { relaxed: false, via_lines: true })
 }
 
 /// Like [`straighten`] with short legs admitted (down to half a trace width), so S-jogs and
@@ -1170,14 +1177,27 @@ pub fn straighten(base: &Board, edit: &BoardEdit) -> BoardEdit {
 /// accepted only when it is strictly better by the usual score (so no bend is ever added).
 #[must_use]
 pub fn dejog(base: &Board, edit: &BoardEdit) -> BoardEdit {
-    straighten_with(base, edit, true)
+    straighten_with(base, edit, Opts { relaxed: true, via_lines: true })
 }
 
-fn straighten_with(base: &Board, edit: &BoardEdit, relaxed: bool) -> BoardEdit {
+/// How [`straighten_with`] straightens.
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct Opts {
+    /// Short legs admitted ([`dejog`]).
+    pub(crate) relaxed: bool,
+    /// A shortcut never makes a via of its chain jog. Off while connections are still
+    /// open: then the space a shortcut frees counts for more than a via in line (with it on,
+    /// `bga_484_6l` completed 98.3 % instead of 99.7 %).
+    pub(crate) via_lines: bool,
+}
+
+/// [`straighten`] or [`dejog`] with explicit options.
+pub(crate) fn straighten_with(base: &Board, edit: &BoardEdit, opts: Opts) -> BoardEdit {
     let moved = moved_board(base, edit);
     let board = moved.as_ref();
     let mut st = Statics::new(board, edit);
-    st.relaxed = relaxed;
+    st.relaxed = opts.relaxed;
+    st.via_lines = opts.via_lines;
     let mut dynamic = Dynamic::of(&edit.new_tracks);
     let mut chains = st.chains(&edit.new_tracks);
     for ch in &mut chains {
@@ -1422,6 +1442,11 @@ mod tests {
         assert_eq!(jogs(&edit), 0);
         let out = straighten(&base, &edit);
         assert_eq!(jogs(&out), 0, "{:?}", out.new_tracks);
+        // While connections are still open, space comes first: the shortcut with one bend
+        // fewer is taken even though it makes the via jog.
+        let open = straighten_with(&base, &edit, Opts { relaxed: false, via_lines: false });
+        assert_eq!(jogs(&open), 1, "{:?}", open.new_tracks);
+        assert!(bends(&open.new_tracks) < bends(&out.new_tracks));
     }
 
     /// A via 0.1 mm off a pad's axis: the trace from the pad turns 90° just past the via.

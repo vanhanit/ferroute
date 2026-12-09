@@ -1120,7 +1120,7 @@ fn route_own(
     for v in &mut topo_edit.new_vias {
         v.origin = Origin::Routed;
     }
-    let topo_edit = crate::polish(&pre, &topo_edit, cfg);
+    let topo_edit = crate::polish(&pre, &topo_edit, cfg, false);
     // Lattice fallback on top of the topological copper (fixed there).
     let mut base = pre.clone();
     base.tracks.extend(
