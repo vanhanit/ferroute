@@ -19,10 +19,10 @@
 use crate::detour;
 use crate::plan::default_pitch;
 use crate::{RouteError, RouteOutcome, RouterConfig, prepare, route_prepared, splitmix64};
-use ferroute_board::{ArcTrack, Board, BoardEdit, NetId, Origin, PadId, Track, Via};
+use ferroute_board::{ArcTrack, Board, BoardEdit, LayerSet, NetId, Origin, PadId, Track, Via};
 use ferroute_drc::{DrcConfig, check, quality};
 use ferroute_geom::rng::Rng;
-use ferroute_geom::{Coord, Point, Rect};
+use ferroute_geom::{Coord, Hull, Point, Rect};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -446,10 +446,87 @@ fn accepts(
     }
 }
 
+/// Widenings of a graft's neighbourhood by the nets its donor copper collides with
+/// ([`graft`] with `closure`).
+const CLOSURE_STEPS: usize = 3;
+/// Largest neighbourhood a widened graft may reach.
+const CLOSURE_MAX_NETS: usize = 12;
+
 /// `cur` with the copper of the nets of `hood` taken from `donor` (another routing of the
 /// same placed board), if that is accepted under `mode`. Nets of coupled pairs in either
 /// routing keep `cur`'s copper.
+///
+/// With `closure`, a refused graft is widened by the nets of `cur` the donor's copper
+/// collides with ([`conflicts`]) and tried again, up to [`CLOSURE_STEPS`] times and
+/// [`CLOSURE_MAX_NETS`] nets: the donor's copper for a net often runs where `cur` has
+/// other nets' copper, which then has to come from the donor too (an ejection chain).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn graft(
+    board: &Board,
+    cur: &RouteOutcome,
+    cur_m: &Metrics,
+    cur_gate: &Gate,
+    hood: &[NetId],
+    donor: &RouteOutcome,
+    mode: Accept,
+    closure: bool,
+) -> Option<Accepted> {
+    if let Some(a) = graft_once(board, cur, cur_m, cur_gate, hood, donor, mode) {
+        return Some(a);
+    }
+    if !closure {
+        return None;
+    }
+    let mut hood = hood.to_vec();
+    for _ in 0..CLOSURE_STEPS {
+        let more = conflicts(board, cur, &hood, donor);
+        if more.is_empty() || hood.len() + more.len() > CLOSURE_MAX_NETS {
+            return None;
+        }
+        hood.extend(more);
+        if let Some(a) = graft_once(board, cur, cur_m, cur_gate, &hood, donor, mode) {
+            return Some(a);
+        }
+    }
+    None
+}
+
+/// The nets outside `hood` whose new copper in `cur` the new copper of `donor` for the nets
+/// of `hood` comes within clearance of on a shared layer (exact hull predicates), sorted.
+fn conflicts(
+    board: &Board,
+    cur: &RouteOutcome,
+    hood: &[NetId],
+    donor: &RouteOutcome,
+) -> Vec<NetId> {
+    let in_hood = |n: NetId| hood.contains(&n);
+    let copper = |edit: &BoardEdit, keep: &dyn Fn(NetId) -> bool| -> Vec<(Hull, LayerSet, NetId)> {
+        let tracks = edit.new_tracks.iter().filter(|t| keep(t.net)).map(|t| {
+            (Hull::capsule(t.start, t.end, t.width / 2), LayerSet::single(t.layer), t.net)
+        });
+        let vias = edit
+            .new_vias
+            .iter()
+            .filter(|v| keep(v.net))
+            .map(|v| (Hull::disk(v.pos, v.diameter / 2), v.layers, v.net));
+        tracks.chain(vias).collect()
+    };
+    let theirs = copper(&donor.edit, &in_hood);
+    let mut out: Vec<NetId> = copper(&cur.edit, &|n| !in_hood(n))
+        .into_iter()
+        .filter(|(h, ls, net)| {
+            theirs.iter().any(|(d, dl, dn)| {
+                dl.intersects(*ls) && d.clearance_violated(h, board.clearance_between(*dn, *net))
+            })
+        })
+        .map(|(_, _, net)| net)
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+fn graft_once(
     board: &Board,
     cur: &RouteOutcome,
     cur_m: &Metrics,
@@ -557,7 +634,7 @@ pub fn improve(
         return Ok(out);
     }
     let (mut out, m) =
-        rounds(board, cfg, out, 0x4C4E_5332, &KINDS, None, |_, _| Some(Accept::Pareto))?;
+        rounds(board, cfg, out, 0x4C4E_5332, &KINDS, Grafts::None, |_, _| Some(Accept::Pareto))?;
     let Some(m) = m else { return Ok(out) };
     refresh_stats(board, &mut out, &m);
     if lc.window_rounds > 0 {
@@ -635,9 +712,10 @@ impl Figures {
 /// Re-routes neighbourhoods of `out` toward `rival`'s figures (the lattice pipeline's
 /// result in the engine's core guard): a neighbourhood's re-route replaces the current
 /// result when it is [closer to the rival](Figures::closer_to) and passes the oracle gate
-/// with no more missing connections or acute angles. Stops once the result is within the
-/// rival on every figure. Never more failed nets, and no figure past both `out`'s and the
-/// rival's.
+/// with no more missing connections or acute angles. Once the result is within the rival
+/// on every figure, a tie the guard cannot keep, the rounds go on under the strict rule:
+/// no figure higher, one lower ([`toward`]). Never more failed nets, and no figure past
+/// both `out`'s and the rival's.
 ///
 /// With a `donor` (another routing of the same placed board, e.g. the rival itself), a
 /// neighbourhood whose re-routes are all refused may take the donor's copper for its nets
@@ -652,20 +730,60 @@ pub fn improve_toward(
     rival: &Figures,
     donor: Option<&RouteOutcome>,
 ) -> Result<RouteOutcome, RouteError> {
-    let mode = |out: &RouteOutcome, m: &Metrics| {
-        let current = Figures::of(board, &out.edit, m);
-        (!current.within(rival)).then_some(Accept::Toward { rival: *rival, current })
-    };
-    let (mut out, m) = rounds(board, cfg, out, 0x544F_5744, &TOWARD_KINDS, donor, mode)?;
+    let mode = |out: &RouteOutcome, m: &Metrics| Some(toward(board, out, m, rival));
+    let grafts = donor.map_or(Grafts::None, Grafts::Fallback);
+    let (mut out, m) = rounds(board, cfg, out, 0x544F_5744, &TOWARD_KINDS, grafts, mode)?;
     let Some(m) = m else { return Ok(out) };
     refresh_stats(board, &mut out, &m);
     Ok(out)
 }
 
-/// The neighbourhood rounds of [`improve`] and [`improve_toward`]: re-routes neighbourhood
-/// after neighbourhood under the acceptance rule `mode` gives for the current result (asked
-/// at the start and after each accepted re-route; `None` stops), grafting the `donor`'s
-/// copper where every re-route is refused. Returns the result and its metrics (`None`: the
+/// Like [`improve_toward`] with `donor`'s copper, but grafts only (no re-routes), each graft
+/// widened by the nets its copper collides with ([`graft`] with `closure`): the engine's last
+/// try for a topological result that loses to `donor` (the lattice pipeline's candidate on
+/// the same placement) on a small board.
+///
+/// # Errors
+/// [`RouteError`] from the underlying router.
+pub fn graft_toward(
+    board: &Board,
+    cfg: &RouterConfig,
+    out: RouteOutcome,
+    rival: &Figures,
+    donor: &RouteOutcome,
+) -> Result<RouteOutcome, RouteError> {
+    let mode = |out: &RouteOutcome, m: &Metrics| Some(toward(board, out, m, rival));
+    let (mut out, m) =
+        rounds(board, cfg, out, 0x4C41_5354, &TOWARD_KINDS, Grafts::Only(donor), mode)?;
+    let Some(m) = m else { return Ok(out) };
+    refresh_stats(board, &mut out, &m);
+    Ok(out)
+}
+
+/// The acceptance rule toward `rival` for `out` (measured as `m`): [closer to the
+/// rival](Figures::closer_to), or, once `out` is within the rival on every figure, a strict
+/// improvement of its own figures (closer to all zeros).
+fn toward(board: &Board, out: &RouteOutcome, m: &Metrics, rival: &Figures) -> Accept {
+    let current = Figures::of(board, &out.edit, m);
+    let rival = if current.within(rival) { Figures([0; 9]) } else { *rival };
+    Accept::Toward { rival, current }
+}
+
+/// Where [`rounds`] takes another routing's copper.
+#[derive(Clone, Copy)]
+enum Grafts<'a> {
+    /// Nowhere: re-routes only.
+    None,
+    /// For a neighbourhood whose re-routes are all refused.
+    Fallback(&'a RouteOutcome),
+    /// Instead of re-routing, each graft widened by the nets it collides with.
+    Only(&'a RouteOutcome),
+}
+
+/// The neighbourhood rounds of [`improve`], [`improve_toward`] and [`graft_toward`]:
+/// re-routes neighbourhood after neighbourhood under the acceptance rule `mode` gives for
+/// the current result (asked at the start and after each accepted re-route; `None` stops),
+/// taking another routing's copper as `grafts` says. Returns the result and its metrics (`None`: the
 /// oracle gate refused `out` itself, nothing ran).
 #[allow(clippy::cast_possible_truncation)]
 fn rounds(
@@ -674,7 +792,7 @@ fn rounds(
     mut out: RouteOutcome,
     salt: u64,
     kinds: &[Kind],
-    donor: Option<&RouteOutcome>,
+    grafts: Grafts<'_>,
     mode: impl Fn(&RouteOutcome, &Metrics) -> Option<Accept>,
 ) -> Result<(RouteOutcome, Option<Metrics>), RouteError> {
     let lc = cfg.lns;
@@ -711,11 +829,17 @@ fn rounds(
         key.sort_unstable();
         tried.insert(key);
         out.stats.lns_rounds_run += 1;
-        let tries = orders(board, &out, &coupled_free(board, &out, hood));
-        let acc = match replan_with(board, cfg, &out, &cur_m, &cur_gate, hood, &tries, rule)? {
-            None => donor.and_then(|d| graft(board, &out, &cur_m, &cur_gate, hood, d, rule)),
-            replanned => replanned,
+        let replanned = if let Grafts::Only(_) = grafts {
+            None
+        } else {
+            let tries = orders(board, &out, &coupled_free(board, &out, hood));
+            replan_with(board, cfg, &out, &cur_m, &cur_gate, hood, &tries, rule)?
         };
+        let acc = replanned.or_else(|| match grafts {
+            Grafts::None => None,
+            Grafts::Fallback(d) => graft(board, &out, &cur_m, &cur_gate, hood, d, rule, false),
+            Grafts::Only(d) => graft(board, &out, &cur_m, &cur_gate, hood, d, rule, true),
+        });
         if let Some(acc) = acc {
             let (run, accepted) = (out.stats.lns_rounds_run, out.stats.lns_accepted + 1);
             out = acc.out;

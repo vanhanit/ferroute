@@ -209,3 +209,26 @@ fn a_second_topological_pipeline_may_win_where_the_first_loses() {
     let mm = b.tracks.iter().map(|t| t.start.dist(t.end)).sum::<f64>() / 1e6;
     assert!(mm < 195.0, "{mm:.1} mm: the guard returned the lattice's copper");
 }
+
+/// Total track length of `b` in mm.
+fn track_mm(b: &Board) -> f64 {
+    b.tracks.iter().map(|t| t.start.dist(t.end)).sum::<f64>() / 1e6
+}
+
+/// With nudging at seed 1 the refinement of topo's `bus_match` result reaches the
+/// lattice's counts (185.3 mm) and goes on under the strict rule: 181.1 mm, a via jog
+/// fewer, and the guard keeps it.
+#[test]
+fn a_refinement_goes_on_past_a_tie_with_the_lattice() {
+    let mm = track_mm(&route("bus_match", &["--seed", "1", "--allow-move"]));
+    assert!(mm < 185.0, "{mm:.1} mm: the guard returned the lattice's copper");
+}
+
+/// At seed 3 (placement fixed) topo's `demo_2layer` copper is 0.6 mm longer than the
+/// lattice's; no refinement and no second pipeline wins. The last graft, widened by the
+/// nets the lattice's copper collides with, ends 0.3 mm shorter at equal counts.
+#[test]
+fn a_last_graft_widened_by_its_conflicts_may_win() {
+    let mm = track_mm(&route("demo_2layer", &["--seed", "3"]));
+    assert!(mm < 332.9, "{mm:.1} mm: the guard returned the lattice's copper");
+}

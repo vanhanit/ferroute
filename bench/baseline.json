@@ -16,7 +16,7 @@
         "moved_footprints": 10,
         "displacement_mm": 14.981353406688742,
         "constraint_issues": 0,
-        "runtime_ms": 3300.0
+        "runtime_ms": 3500.0
       }
     },
     {
@@ -34,7 +34,7 @@
         "moved_footprints": 22,
         "displacement_mm": 41.56393090327653,
         "constraint_issues": 0,
-        "runtime_ms": 12500.0
+        "runtime_ms": 11600.0
       }
     },
     {
@@ -52,7 +52,7 @@
         "moved_footprints": 30,
         "displacement_mm": 51.73015604586928,
         "constraint_issues": 0,
-        "runtime_ms": 5700.0
+        "runtime_ms": 6600.0
       }
     },
     {
@@ -70,7 +70,7 @@
         "moved_footprints": 0,
         "displacement_mm": 0.0,
         "constraint_issues": 0,
-        "runtime_ms": 2800.0
+        "runtime_ms": 2300.0
       }
     },
     {
@@ -88,7 +88,7 @@
         "moved_footprints": 0,
         "displacement_mm": 0.0,
         "constraint_issues": 0,
-        "runtime_ms": 3800.0
+        "runtime_ms": 3400.0
       }
     },
     {
@@ -119,12 +119,12 @@
         "completion": 1.0,
         "connections_total": 10,
         "connections_missing": 0,
-        "wirelength_mm": 185.26984550744785,
+        "wirelength_mm": 181.1170706323476,
         "vias": 3,
         "moved_footprints": 5,
         "displacement_mm": 9.884245466376244,
         "constraint_issues": 0,
-        "runtime_ms": 1200.0
+        "runtime_ms": 900.0
       }
     },
     {
@@ -142,7 +142,7 @@
         "moved_footprints": 0,
         "displacement_mm": 0.0,
         "constraint_issues": 0,
-        "runtime_ms": 5300.0
+        "runtime_ms": 7300.0
       }
     },
     {
@@ -155,12 +155,12 @@
         "completion": 1.0,
         "connections_total": 18,
         "connections_missing": 0,
-        "wirelength_mm": 316.2708565579837,
+        "wirelength_mm": 316.13319674514133,
         "vias": 6,
         "moved_footprints": 6,
         "displacement_mm": 11.849670547681553,
         "constraint_issues": 0,
-        "runtime_ms": 13800.0
+        "runtime_ms": 12800.0
       }
     },
     {
@@ -178,7 +178,7 @@
         "moved_footprints": 0,
         "displacement_mm": 0.0,
         "constraint_issues": 0,
-        "runtime_ms": 1900.0
+        "runtime_ms": 2000.0
       }
     },
     {
@@ -191,12 +191,12 @@
         "completion": 1.0,
         "connections_total": 18,
         "connections_missing": 0,
-        "wirelength_mm": 311.46158988737494,
+        "wirelength_mm": 311.15227473156904,
         "vias": 6,
         "moved_footprints": 6,
         "displacement_mm": 11.849670547681553,
         "constraint_issues": 0,
-        "runtime_ms": 14200.0
+        "runtime_ms": 14100.0
       }
     },
     {
@@ -209,12 +209,12 @@
         "completion": 1.0,
         "connections_total": 18,
         "connections_missing": 0,
-        "wirelength_mm": 338.63833849592373,
+        "wirelength_mm": 337.9097955655358,
         "vias": 7,
         "moved_footprints": 0,
         "displacement_mm": 0.0,
         "constraint_issues": 0,
-        "runtime_ms": 10700.0
+        "runtime_ms": 12300.0
       }
     },
     {
@@ -227,12 +227,12 @@
         "completion": 1.0,
         "connections_total": 18,
         "connections_missing": 0,
-        "wirelength_mm": 311.56159428395927,
+        "wirelength_mm": 311.1776511075726,
         "vias": 6,
         "moved_footprints": 6,
         "displacement_mm": 11.849670547681553,
         "constraint_issues": 0,
-        "runtime_ms": 14300.0
+        "runtime_ms": 14900.0
       }
     },
     {

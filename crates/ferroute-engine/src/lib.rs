@@ -244,6 +244,17 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
                 (topo, keep, reseeded) = (r, true, true);
             }
         }
+        // Last, the first candidate takes the lattice's copper wherever that wins, each
+        // graft widened by the nets it collides with: often a tie with the lattice that
+        // the strict rule then improves.
+        let mut closed = false;
+        if !keep
+            && small_board(cfg, &lat)
+            && let Some(r) = refine_toward(&topo, &lat, Refinement::Closure)?
+            && topo_wins(&r, &lat)
+        {
+            (topo, keep, closed) = (r, true, true);
+        }
         tracing::debug!(
             topo_missing = topo.metrics.connections_missing,
             topo_cost = topo.route.quality_cost_um(),
@@ -257,6 +268,7 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
             lattice_defects = ?defect_counts(&lat),
             refined,
             reseeded,
+            closed,
             keep,
             "core guard"
         );
@@ -344,9 +356,13 @@ fn refine(
     if !topo.metrics.drc_clean {
         return Ok(None);
     }
-    let stages: &[bool] = if small_board(cfg, lat) { &[false, true] } else { &[false] };
-    for &graft in stages {
-        if let Some(r) = refine_toward(topo, lat, graft)?.filter(|r| topo_wins(r, lat)) {
+    let stages: &[Refinement] = if small_board(cfg, lat) {
+        &[Refinement::Reroute, Refinement::Graft]
+    } else {
+        &[Refinement::Reroute]
+    };
+    for &how in stages {
+        if let Some(r) = refine_toward(topo, lat, how)?.filter(|r| topo_wins(r, lat)) {
             return Ok(Some(r));
         }
     }
@@ -359,22 +375,34 @@ fn refine(
 /// times win no more.
 const REFINE_BUDGET: u32 = 2;
 
-/// Re-routes neighbourhoods of the topological pipeline's candidate toward the lattice
-/// pipeline's counts ([`ferroute_router::lns::improve_toward`]) and finishes it again the
-/// way its pass did (same pours kept as obstacles). With `graft`, a neighbourhood whose
-/// re-routes are refused may take the lattice candidate's copper, if both candidates have
-/// the same placement (`None` otherwise). `None` when nothing was accepted or the refill
-/// would now split a pour. Its counts go through the guard like any result.
+/// How [`refine_toward`] steers a topological candidate toward the lattice's counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Refinement {
+    /// LNS re-routes ([`ferroute_router::lns::improve_toward`]).
+    Reroute,
+    /// Re-routes, and the lattice candidate's copper for a neighbourhood whose re-routes
+    /// are all refused.
+    Graft,
+    /// Only the lattice candidate's copper, each graft widened by the nets it collides
+    /// with ([`ferroute_router::lns::graft_toward`]).
+    Closure,
+}
+
+/// Steers the topological pipeline's candidate toward the lattice pipeline's counts (see
+/// [`Refinement`]) and finishes it again the way its pass did (same pours kept as
+/// obstacles). The grafting refinements need both candidates on the same placement (`None`
+/// otherwise). `None` when nothing was accepted or the refill would now split a pour. Its
+/// counts go through the guard like any result.
 fn refine_toward(
     topo: &PipelineResult,
     lat: &PipelineResult,
-    graft: bool,
+    how: Refinement,
 ) -> Result<Option<PipelineResult>, RouteError> {
     let Some(staged) = &topo.staged else { return Ok(None) };
     let donor = match &lat.staged {
-        Some(l) if graft && l.best.moves == staged.best.moves => Some(&l.best.out),
-        _ if graft => return Ok(None),
-        _ => None,
+        _ if how == Refinement::Reroute => None,
+        Some(l) if l.best.moves == staged.best.moves => Some(&l.best.out),
+        _ => return Ok(None),
     };
     let mut s = (**staged).clone();
     let mut router = PassRouters::of(&s.cfg).full;
@@ -382,8 +410,13 @@ fn refine_toward(
     router.lns.patience = router.lns.patience.saturating_mul(REFINE_BUDGET);
     let accepted = s.best.out.stats.lns_accepted;
     let rival = ferroute_router::lns::Figures::of_stats(&lat.route);
-    s.best.out =
-        ferroute_router::lns::improve_toward(&s.best.placed, &router, s.best.out, &rival, donor)?;
+    let (placed, out) = (&s.best.placed, s.best.out);
+    s.best.out = match (how, donor) {
+        (Refinement::Closure, Some(d)) => {
+            ferroute_router::lns::graft_toward(placed, &router, out, &rival, d)?
+        }
+        _ => ferroute_router::lns::improve_toward(placed, &router, out, &rival, donor)?,
+    };
     if s.best.out.stats.lns_accepted == accepted {
         return Ok(None);
     }

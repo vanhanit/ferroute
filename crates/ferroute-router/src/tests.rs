@@ -729,8 +729,8 @@ fn a_neighbourhood_takes_a_better_donor_s_copper() {
         lns::measure(&board, &start.edit, &start.failed),
         lns::gate(&board, &start.edit).expect("clean start"),
     );
-    let got =
-        lns::graft(&board, &start, &cur_m, &cur_gate, &[a, n], &donor, rule).expect("grafted");
+    let got = lns::graft(&board, &start, &cur_m, &cur_gate, &[a, n], &donor, rule, false)
+        .expect("grafted");
     assert_eq!(sorted_copper(&got.out), sorted_copper(&donor));
     assert!(figures(&got.out).within(&rival));
     assert!(got.out.failed.is_empty());
@@ -759,7 +759,34 @@ fn a_graft_that_shorts_another_net_is_refused() {
         lns::gate(&board, &b_first.edit).expect("clean start"),
     );
     let rule = lns::Accept::Completion;
-    assert!(lns::graft(&board, &b_first, &cur_m, &cur_gate, &[a], &a_first, rule).is_none());
+    assert!(lns::graft(&board, &b_first, &cur_m, &cur_gate, &[a], &a_first, rule, false).is_none());
+}
+
+#[test]
+fn a_graft_widens_to_the_nets_its_copper_collides_with() {
+    // As above, A's copper from the A-first routing shorts B's in the B-first routing.
+    // Widened by B, the net its copper collides with, the graft takes both nets' copper.
+    let (board, a, n) = corridor_board();
+    let cfg = RouterConfig { order_rounds: 0, ..no_lns() };
+    let b_first =
+        route_once(&board, &RouterConfig { first: vec![n], ..cfg.clone() }).expect("route");
+    let a_first = route_once(&board, &RouterConfig { first: vec![a], ..cfg }).expect("route");
+    let figures = |o: &RouteOutcome| {
+        lns::Figures::of(&board, &o.edit, &lns::measure(&board, &o.edit, &o.failed))
+    };
+    let (rival, current) = (figures(&a_first), figures(&b_first));
+    assert!(rival.closer_to(&rival, &current), "A first must be better: {rival:?} {current:?}");
+    let rule = lns::Accept::Toward { rival, current };
+    let (cur_m, cur_gate) = (
+        lns::measure(&board, &b_first.edit, &b_first.failed),
+        lns::gate(&board, &b_first.edit).expect("clean start"),
+    );
+    let graft =
+        |closure| lns::graft(&board, &b_first, &cur_m, &cur_gate, &[a], &a_first, rule, closure);
+    assert!(graft(false).is_none(), "A alone shorts B");
+    let got = graft(true).expect("widened by B");
+    assert_eq!(sorted_copper(&got.out), sorted_copper(&a_first));
+    assert_clean_and_complete(&board, &got.out, true);
 }
 
 #[test]
