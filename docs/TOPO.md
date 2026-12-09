@@ -277,7 +277,16 @@ lattice).
   result wins the guard with no more rule issues and at most 10 % more copper. At 23.9 %
   `bga_256_4l` still returns the lattice result; no ci or dense record changes today
   (elsewhere both cores complete the same, or the lattice completes more). Trades at
-  equal completion stay under strict dominance.
+  equal completion stay under strict dominance. At the current head `bga_256_4l` has
+  8 open connections against 12. Topo's own copper is 1619.0 mm against the lattice's
+  1396.5 mm, 15.9 % more; the cap allows 1536.2 mm. Topo routes the un-nudged placement
+  (its nudged candidates leave 26–32 nets open), and the lattice routes the nudged one
+  (123 parts moved). The refinement's re-routes reach 1602.1 mm.
+
+  Tried and not merged: a refinement for a more complete candidate that holds its
+  failed-net count and aims at the capped wirelength, with twice the refinement budget.
+  It reaches 1586.5 mm, still 50 mm over the cap, with nothing won. The rest of the gap
+  comes from the placement, which re-routes cannot close.
 - **Topo's own copper still loses often.** Most records keep the lattice result: topo's
   own copper is shorter or uses fewer vias, but has a few more via jogs, right angles,
   near-pad bends or self-overlaps. Removing those is the way to more records where topo
