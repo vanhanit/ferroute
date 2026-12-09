@@ -50,17 +50,35 @@ fn assert_no_worse(topo: &PipelineResult, lat: &PipelineResult) {
 /// and the guard keeps it.
 #[test]
 fn a_losing_topological_result_is_steered_toward_the_lattice() {
-    let board = ci_board("ci-s2-small");
     for seed in [2, 3, 5] {
-        let cfg = |core: Core| PipelineConfig {
-            seed,
-            nudge: Some((MovePolicy::default(), PlaceConfig { seed, ..PlaceConfig::default() })),
-            router: RouterConfig { core, ..RouterConfig::default() },
-            ..PipelineConfig::default()
-        };
-        let lat = run(&board, &cfg(Core::Lattice)).expect("lattice");
-        let topo = run(&board, &cfg(Core::Topo)).expect("topo");
+        let (topo, lat) = nudged_ci_s2_small(seed);
         assert_no_worse(&topo, &lat);
         assert_ne!(topo.edit, lat.edit, "seed {seed}: the guard returned the lattice's copper");
     }
+}
+
+/// At seed 8 the topological pipeline ends 9.1 mm longer with three fewer vias, and its
+/// re-routes toward the lattice's counts alone do not win. Re-routed again with the
+/// lattice's copper as a donor for the neighbourhoods its re-routes cannot improve, it
+/// ends shorter with a via and two via jogs fewer than the lattice's, and the guard keeps
+/// it.
+#[test]
+fn a_losing_topological_result_may_take_the_lattice_s_copper_for_a_neighbourhood() {
+    let (topo, lat) = nudged_ci_s2_small(8);
+    assert_no_worse(&topo, &lat);
+    assert_ne!(topo.edit, lat.edit, "the guard returned the lattice's copper");
+}
+
+/// Both pipelines on `ci-s2-small` with nudging at `seed`, as `ferroute bench` runs it:
+/// (topological, lattice).
+fn nudged_ci_s2_small(seed: u64) -> (PipelineResult, PipelineResult) {
+    let board = ci_board("ci-s2-small");
+    let cfg = |core: Core| PipelineConfig {
+        seed,
+        nudge: Some((MovePolicy::default(), PlaceConfig { seed, ..PlaceConfig::default() })),
+        router: RouterConfig { core, ..RouterConfig::default() },
+        ..PipelineConfig::default()
+    };
+    let lat = run(&board, &cfg(Core::Lattice)).expect("lattice");
+    (run(&board, &cfg(Core::Topo)).expect("topo"), lat)
 }

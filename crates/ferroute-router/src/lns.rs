@@ -13,7 +13,8 @@
 //!
 //! [`improve_toward`] runs the same rounds under another acceptance rule: it steers a
 //! result toward a rival's counts ([`Figures::closer_to`]; the engine's core guard gives a
-//! losing topological result one such refinement against the lattice's).
+//! losing topological result such refinements against the lattice's), optionally grafting
+//! a donor routing's copper onto neighbourhoods its re-routes cannot improve.
 
 use crate::detour;
 use crate::plan::default_pitch;
@@ -385,6 +386,104 @@ pub(crate) fn coupled_free(board: &Board, cur: &RouteOutcome, hood: &[NetId]) ->
         .collect()
 }
 
+/// `cur`'s copper and failed nets outside `hood`, with `edit`'s copper and `failed` (both
+/// for nets of `hood`) in their place.
+fn splice(
+    cur: &RouteOutcome,
+    hood: &[NetId],
+    edit: &BoardEdit,
+    failed: &[NetId],
+) -> (BoardEdit, Vec<NetId>) {
+    let out_hood = |n: NetId| !hood.contains(&n);
+    let mut out = BoardEdit {
+        moves: cur.edit.moves.clone(),
+        new_tracks: cur.edit.new_tracks.iter().filter(|t| out_hood(t.net)).cloned().collect(),
+        new_arcs: cur.edit.new_arcs.iter().filter(|t| out_hood(t.net)).cloned().collect(),
+        new_vias: cur.edit.new_vias.iter().filter(|t| out_hood(t.net)).cloned().collect(),
+        zone_fills: Vec::new(),
+    };
+    out.new_tracks.extend(edit.new_tracks.iter().cloned());
+    out.new_arcs.extend(edit.new_arcs.iter().cloned());
+    out.new_vias.extend(edit.new_vias.iter().cloned());
+    let mut f: Vec<NetId> = cur.failed.iter().copied().filter(|&n| out_hood(n)).collect();
+    f.extend(failed.iter().copied());
+    f.sort_unstable();
+    f.dedup();
+    (out, f)
+}
+
+/// The oracle gate of `edit` (measured as `m`) if it replaces the current result (`cur_m`,
+/// `cur_gate`) under `mode`.
+fn accepts(
+    board: &Board,
+    mode: Accept,
+    edit: &BoardEdit,
+    m: &Metrics,
+    cur_m: &Metrics,
+    cur_gate: &Gate,
+) -> Option<Gate> {
+    let no_worse = |g: &Gate| g.missing <= cur_gate.missing && g.acute <= cur_gate.acute;
+    match mode {
+        Accept::Pareto => {
+            if !m.improves_on(cur_m) {
+                return None;
+            }
+            gate(board, edit).filter(no_worse)
+        }
+        Accept::Toward { rival, current } => {
+            if !Figures::of(board, edit, m).closer_to(&rival, &current) {
+                return None;
+            }
+            gate(board, edit).filter(no_worse)
+        }
+        Accept::Completion => {
+            let g = gate(board, edit)?;
+            let better = g.missing < cur_gate.missing
+                || (g.missing == cur_gate.missing && m.improves_on(cur_m));
+            (better && g.acute <= cur_gate.acute && g.critical_missing <= cur_gate.critical_missing)
+                .then_some(g)
+        }
+    }
+}
+
+/// `cur` with the copper of the nets of `hood` taken from `donor` (another routing of the
+/// same placed board), if that is accepted under `mode`. Nets of coupled pairs in either
+/// routing keep `cur`'s copper.
+pub(crate) fn graft(
+    board: &Board,
+    cur: &RouteOutcome,
+    cur_m: &Metrics,
+    cur_gate: &Gate,
+    hood: &[NetId],
+    donor: &RouteOutcome,
+    mode: Accept,
+) -> Option<Accepted> {
+    let hood = coupled_free(board, cur, &coupled_free(board, donor, hood));
+    if hood.is_empty() {
+        return None;
+    }
+    let in_hood = |n: NetId| hood.contains(&n);
+    let part = BoardEdit {
+        moves: Vec::new(),
+        new_tracks: donor.edit.new_tracks.iter().filter(|t| in_hood(t.net)).cloned().collect(),
+        new_arcs: donor.edit.new_arcs.iter().filter(|t| in_hood(t.net)).cloned().collect(),
+        new_vias: donor.edit.new_vias.iter().filter(|t| in_hood(t.net)).cloned().collect(),
+        zone_fills: Vec::new(),
+    };
+    let part_failed: Vec<NetId> = donor.failed.iter().copied().filter(|&n| in_hood(n)).collect();
+    let (edit, failed) = splice(cur, &hood, &part, &part_failed);
+    let m = measure(board, &edit, &failed);
+    let g = accepts(board, mode, &edit, &m, cur_m, cur_gate)?;
+    let lost = |f: &[NetId]| f.iter().filter(|&&n| in_hood(n)).count();
+    let mut out = cur.clone();
+    out.stats.nets_routed =
+        (cur.stats.nets_routed + lost(&cur.failed)).saturating_sub(lost(&failed));
+    out.edit = edit;
+    out.failed = failed;
+    out.stats.nets_failed = out.failed.len();
+    Some(Accepted { out, metrics: m, gate: g })
+}
+
 /// Re-routes `hood` in each of the priority orders `tries` (nets not in `hood` are dropped
 /// from them); returns the first result accepted under `mode`, in sequence.
 #[allow(clippy::too_many_arguments)]
@@ -415,56 +514,9 @@ pub(crate) fn replan_with(
     let prep = prepare(&fixed, &sub)?;
     let eval = |order: &Vec<NetId>| -> Result<Option<Accepted>, RouteError> {
         let cand = route_prepared(&prep, &RouterConfig { first: order.clone(), ..sub.clone() })?;
-        let out_hood = |n: NetId| !hood.contains(&n);
-        let mut edit = BoardEdit {
-            moves: cur.edit.moves.clone(),
-            new_tracks: cur.edit.new_tracks.iter().filter(|t| out_hood(t.net)).cloned().collect(),
-            new_arcs: cur.edit.new_arcs.iter().filter(|t| out_hood(t.net)).cloned().collect(),
-            new_vias: cur.edit.new_vias.iter().filter(|t| out_hood(t.net)).cloned().collect(),
-            zone_fills: Vec::new(),
-        };
-        edit.new_tracks.extend(cand.edit.new_tracks.iter().cloned());
-        edit.new_arcs.extend(cand.edit.new_arcs.iter().cloned());
-        edit.new_vias.extend(cand.edit.new_vias.iter().cloned());
-        let mut failed: Vec<NetId> = cur.failed.iter().copied().filter(|&n| out_hood(n)).collect();
-        failed.extend(cand.failed.iter().copied());
-        failed.sort_unstable();
-        failed.dedup();
+        let (edit, failed) = splice(cur, hood, &cand.edit, &cand.failed);
         let m = measure(board, &edit, &failed);
-        let g = match mode {
-            Accept::Pareto => {
-                if !m.improves_on(cur_m) {
-                    return Ok(None);
-                }
-                let Some(g) = gate(board, &edit) else { return Ok(None) };
-                if g.missing > cur_gate.missing || g.acute > cur_gate.acute {
-                    return Ok(None);
-                }
-                g
-            }
-            Accept::Toward { rival, current } => {
-                if !Figures::of(board, &edit, &m).closer_to(&rival, &current) {
-                    return Ok(None);
-                }
-                let Some(g) = gate(board, &edit) else { return Ok(None) };
-                if g.missing > cur_gate.missing || g.acute > cur_gate.acute {
-                    return Ok(None);
-                }
-                g
-            }
-            Accept::Completion => {
-                let Some(g) = gate(board, &edit) else { return Ok(None) };
-                let better = g.missing < cur_gate.missing
-                    || (g.missing == cur_gate.missing && m.improves_on(cur_m));
-                if !better
-                    || g.acute > cur_gate.acute
-                    || g.critical_missing > cur_gate.critical_missing
-                {
-                    return Ok(None);
-                }
-                g
-            }
-        };
+        let Some(g) = accepts(board, mode, &edit, &m, cur_m, cur_gate) else { return Ok(None) };
         let old_failed_in_hood = cur.failed.iter().filter(|n| hood.contains(n)).count();
         let mut out = cur.clone();
         out.edit = edit;
@@ -504,7 +556,8 @@ pub fn improve(
     if lc.rounds == 0 {
         return Ok(out);
     }
-    let (mut out, m) = rounds(board, cfg, out, 0x4C4E_5332, &KINDS, |_, _| Some(Accept::Pareto))?;
+    let (mut out, m) =
+        rounds(board, cfg, out, 0x4C4E_5332, &KINDS, None, |_, _| Some(Accept::Pareto))?;
     let Some(m) = m else { return Ok(out) };
     refresh_stats(board, &mut out, &m);
     if lc.window_rounds > 0 {
@@ -539,7 +592,7 @@ impl Figures {
 
     /// The figures of `edit` on `board`, measured as `m` (the counts [`refresh_stats`]
     /// reports).
-    fn of(board: &Board, edit: &BoardEdit, m: &Metrics) -> Self {
+    pub(crate) fn of(board: &Board, edit: &BoardEdit, m: &Metrics) -> Self {
         let mut after = board.clone();
         after.apply(edit);
         let audit = crate::topology::audit(&after);
@@ -586,6 +639,10 @@ impl Figures {
 /// rival on every figure. Never more failed nets, and no figure past both `out`'s and the
 /// rival's.
 ///
+/// With a `donor` (another routing of the same placed board, e.g. the rival itself), a
+/// neighbourhood whose re-routes are all refused may take the donor's copper for its nets
+/// instead, under the same rule and gate: the result can mix both routings.
+///
 /// # Errors
 /// [`RouteError`] from the underlying router.
 pub fn improve_toward(
@@ -593,12 +650,13 @@ pub fn improve_toward(
     cfg: &RouterConfig,
     out: RouteOutcome,
     rival: &Figures,
+    donor: Option<&RouteOutcome>,
 ) -> Result<RouteOutcome, RouteError> {
     let mode = |out: &RouteOutcome, m: &Metrics| {
         let current = Figures::of(board, &out.edit, m);
         (!current.within(rival)).then_some(Accept::Toward { rival: *rival, current })
     };
-    let (mut out, m) = rounds(board, cfg, out, 0x544F_5744, &TOWARD_KINDS, mode)?;
+    let (mut out, m) = rounds(board, cfg, out, 0x544F_5744, &TOWARD_KINDS, donor, mode)?;
     let Some(m) = m else { return Ok(out) };
     refresh_stats(board, &mut out, &m);
     Ok(out)
@@ -606,8 +664,9 @@ pub fn improve_toward(
 
 /// The neighbourhood rounds of [`improve`] and [`improve_toward`]: re-routes neighbourhood
 /// after neighbourhood under the acceptance rule `mode` gives for the current result (asked
-/// at the start and after each accepted re-route; `None` stops). Returns the result and
-/// its metrics (`None`: the oracle gate refused `out` itself, nothing ran).
+/// at the start and after each accepted re-route; `None` stops), grafting the `donor`'s
+/// copper where every re-route is refused. Returns the result and its metrics (`None`: the
+/// oracle gate refused `out` itself, nothing ran).
 #[allow(clippy::cast_possible_truncation)]
 fn rounds(
     board: &Board,
@@ -615,6 +674,7 @@ fn rounds(
     mut out: RouteOutcome,
     salt: u64,
     kinds: &[Kind],
+    donor: Option<&RouteOutcome>,
     mode: impl Fn(&RouteOutcome, &Metrics) -> Option<Accept>,
 ) -> Result<(RouteOutcome, Option<Metrics>), RouteError> {
     let lc = cfg.lns;
@@ -652,7 +712,11 @@ fn rounds(
         tried.insert(key);
         out.stats.lns_rounds_run += 1;
         let tries = orders(board, &out, &coupled_free(board, &out, hood));
-        if let Some(acc) = replan_with(board, cfg, &out, &cur_m, &cur_gate, hood, &tries, rule)? {
+        let acc = match replan_with(board, cfg, &out, &cur_m, &cur_gate, hood, &tries, rule)? {
+            None => donor.and_then(|d| graft(board, &out, &cur_m, &cur_gate, hood, d, rule)),
+            replanned => replanned,
+        };
+        if let Some(acc) = acc {
             let (run, accepted) = (out.stats.lns_rounds_run, out.stats.lns_accepted + 1);
             out = acc.out;
             out.stats.lns_rounds_run = run;

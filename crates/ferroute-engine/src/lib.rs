@@ -231,17 +231,19 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
         let (mut topo, lat) = (topo?, lat?);
         let mut keep = topo_wins(&topo, &lat);
         // A clean topological result that loses is steered toward the lattice's counts
-        // before the guard gives up on it.
-        let refined = !keep && topo.metrics.drc_clean && {
-            match refine_toward(&topo, &lat.route)? {
-                Some(r) if topo_wins(&r, &lat) => {
-                    topo = r;
-                    keep = true;
-                    true
+        // before the guard gives up on it: re-routed alone, then (on the same placement
+        // of a small board) again from the same candidate with the lattice's copper as a
+        // graft donor.
+        let mut refined = false;
+        if !keep && topo.metrics.drc_clean {
+            let stages: &[bool] = if grafts_pay(cfg, &lat) { &[false, true] } else { &[false] };
+            for &graft in stages {
+                if let Some(r) = refine_toward(&topo, &lat, graft)?.filter(|r| topo_wins(r, &lat)) {
+                    (topo, keep, refined) = (r, true, true);
+                    break;
                 }
-                _ => false,
             }
-        };
+        }
         tracing::debug!(
             topo_missing = topo.metrics.connections_missing,
             topo_cost = topo.route.quality_cost_um(),
@@ -307,6 +309,18 @@ fn topo_wins(topo: &PipelineResult, lat: &PipelineResult) -> bool {
     t.drc_clean && no_worse && better
 }
 
+/// Whether the core guard's second refinement (with the lattice's copper as a graft
+/// donor) runs: only on boards the LNS counts as small ([`LnsConfig::small_board`]
+/// connections). It repeats the refinement's rounds, and on a larger board each
+/// neighbourhood's whole-board legality build and oracle check make it costly for little
+/// gain: on `qfn_dense_2l` (138 connections) it cost half the record's runtime again
+/// and won nothing.
+///
+/// [`LnsConfig::small_board`]: ferroute_router::lns::LnsConfig::small_board
+fn grafts_pay(cfg: &PipelineConfig, lat: &PipelineResult) -> bool {
+    lat.metrics.connections_total <= cfg.router.lns.small_board
+}
+
 /// LNS rounds and patience of the core guard's refinement, in multiples of the pipeline's
 /// own: the refinement starts where the pipeline's own LNS stopped and runs once per call.
 /// Over ci seeds 1–9 twice the budget wins 5 more records than once, and three or five
@@ -315,20 +329,29 @@ const REFINE_BUDGET: u32 = 2;
 
 /// Re-routes neighbourhoods of the topological pipeline's candidate toward the lattice
 /// pipeline's counts ([`ferroute_router::lns::improve_toward`]) and finishes it again the
-/// way its pass did (same pours kept as obstacles). `None` when no re-route was accepted or
-/// the refill would now split a pour. Its counts go through the guard like any result.
+/// way its pass did (same pours kept as obstacles). With `graft`, a neighbourhood whose
+/// re-routes are refused may take the lattice candidate's copper, if both candidates have
+/// the same placement (`None` otherwise). `None` when nothing was accepted or the refill
+/// would now split a pour. Its counts go through the guard like any result.
 fn refine_toward(
     topo: &PipelineResult,
-    rival: &ferroute_router::RouteStats,
+    lat: &PipelineResult,
+    graft: bool,
 ) -> Result<Option<PipelineResult>, RouteError> {
     let Some(staged) = &topo.staged else { return Ok(None) };
+    let donor = match &lat.staged {
+        Some(l) if graft && l.best.moves == staged.best.moves => Some(&l.best.out),
+        _ if graft => return Ok(None),
+        _ => None,
+    };
     let mut s = (**staged).clone();
     let mut router = PassRouters::of(&s.cfg).full;
     router.lns.rounds = router.lns.rounds.saturating_mul(REFINE_BUDGET);
     router.lns.patience = router.lns.patience.saturating_mul(REFINE_BUDGET);
     let accepted = s.best.out.stats.lns_accepted;
-    let rival = ferroute_router::lns::Figures::of_stats(rival);
-    s.best.out = ferroute_router::lns::improve_toward(&s.best.placed, &router, s.best.out, &rival)?;
+    let rival = ferroute_router::lns::Figures::of_stats(&lat.route);
+    s.best.out =
+        ferroute_router::lns::improve_toward(&s.best.placed, &router, s.best.out, &rival, donor)?;
     if s.best.out.stats.lns_accepted == accepted {
         return Ok(None);
     }

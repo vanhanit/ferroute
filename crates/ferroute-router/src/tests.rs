@@ -697,6 +697,71 @@ fn lns_refreshes_the_topology_counts() {
     );
 }
 
+/// The copper of `out`, sorted (independent of the order it was emitted in).
+fn sorted_copper(out: &RouteOutcome) -> String {
+    let mut items: Vec<String> = out.edit.new_tracks.iter().map(|t| format!("{t:?}")).collect();
+    items.extend(out.edit.new_vias.iter().map(|v| format!("{v:?}")));
+    items.extend(out.edit.new_arcs.iter().map(|a| format!("{a:?}")));
+    items.sort();
+    items.join("\n")
+}
+
+#[test]
+fn a_neighbourhood_takes_a_better_donor_s_copper() {
+    // B first leaves A detouring; LNS recovers the corridor. Grafting {A, B} from that
+    // result (the donor) onto the B-first routing reaches the donor's figures.
+    let (board, a, n) = corridor_board();
+    let cfg = RouterConfig { order_rounds: 0, first: vec![n], ..no_lns() };
+    let start = route_once(&board, &cfg).expect("route");
+    let donor = lns::improve(
+        &board,
+        &RouterConfig { lns: lns::LnsConfig::default(), ..cfg },
+        start.clone(),
+    )
+    .expect("lns");
+    let figures = |o: &RouteOutcome| {
+        lns::Figures::of(&board, &o.edit, &lns::measure(&board, &o.edit, &o.failed))
+    };
+    let (rival, current) = (figures(&donor), figures(&start));
+    assert!(rival.closer_to(&rival, &current), "the donor must be better: {rival:?} {current:?}");
+    let rule = lns::Accept::Toward { rival, current };
+    let (cur_m, cur_gate) = (
+        lns::measure(&board, &start.edit, &start.failed),
+        lns::gate(&board, &start.edit).expect("clean start"),
+    );
+    let got =
+        lns::graft(&board, &start, &cur_m, &cur_gate, &[a, n], &donor, rule).expect("grafted");
+    assert_eq!(sorted_copper(&got.out), sorted_copper(&donor));
+    assert!(figures(&got.out).within(&rival));
+    assert!(got.out.failed.is_empty());
+    assert_clean_and_complete(&board, &got.out, true);
+}
+
+#[test]
+fn a_graft_that_shorts_another_net_is_refused() {
+    // A's direct copper from the A-first routing would run through the corridor B's
+    // direct copper takes in the B-first routing. The completion rule asks the oracle gate
+    // first, and the gate refuses the short.
+    let (board, a, n) = corridor_board();
+    let cfg = RouterConfig { order_rounds: 0, ..no_lns() };
+    let b_first =
+        route_once(&board, &RouterConfig { first: vec![n], ..cfg.clone() }).expect("route");
+    let a_first = route_once(&board, &RouterConfig { first: vec![a], ..cfg }).expect("route");
+    assert!(excess_of(&board, &a_first, a) < excess_of(&board, &b_first, a));
+    let mut mix = b_first.edit.clone();
+    mix.new_tracks.retain(|t| t.net != a);
+    mix.new_vias.retain(|v| v.net != a);
+    mix.new_tracks.extend(a_first.edit.new_tracks.iter().filter(|t| t.net == a).cloned());
+    mix.new_vias.extend(a_first.edit.new_vias.iter().filter(|v| v.net == a).cloned());
+    assert!(lns::gate(&board, &mix).is_none(), "the mix must short");
+    let (cur_m, cur_gate) = (
+        lns::measure(&board, &b_first.edit, &b_first.failed),
+        lns::gate(&board, &b_first.edit).expect("clean start"),
+    );
+    let rule = lns::Accept::Completion;
+    assert!(lns::graft(&board, &b_first, &cur_m, &cur_gate, &[a], &a_first, rule).is_none());
+}
+
 #[test]
 fn lns_is_never_worse_and_stays_clean() {
     for seed in 0..10 {
