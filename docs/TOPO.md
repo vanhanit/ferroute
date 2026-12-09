@@ -280,6 +280,18 @@ lattice).
   failed-net count and aims at the capped wirelength, with twice the refinement budget.
   It reaches 1586.5 mm, still 50 mm over the cap, with nothing won. The rest of the gap
   comes from the placement, which re-routes cannot close.
+
+  Two placement experiments were tried and not merged (after the straightening fix,
+  where topo leaves 6 connections open against 16):
+  - Topo on the lattice's placement: the lattice's final nudged board, routed again from
+    scratch with placement fixed (`--ripup-all`). There topo leaves 12 connections open
+    against the lattice's 10, with 1298.4 against 1262.4 mm. Its lead in completion exists
+    only on the un-nudged placement.
+  - A gentler nudge for topo's own pipeline (the placement's displacement weight raised).
+    At 4× every candidate still moves all 123 parts, and the un-nudged one wins as before.
+    At 16× the first candidate moves nothing (16 nets open before windows), and the later
+    rounds move 67–68 parts and leave 25–29 nets open. Topo's completion on this board
+    collapses as soon as parts move.
 - **Topo's own copper still loses often.** Most records keep the lattice result: topo's
   own copper is shorter or uses fewer vias, but has a few more via jogs, right angles,
   near-pad bends or self-overlaps. Removing those is the way to more records where topo
