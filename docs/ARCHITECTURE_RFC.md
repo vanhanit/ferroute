@@ -455,8 +455,8 @@ wire is octilinear, and legality stays the oracle's exact predicates.
   rule.
 
   `--core topo` thus never ends worse than `--core lattice` on any count. Its cost is
-  runtime: at most 5.5× the lattice's on the ci records at seed 1 and 1.2–3.7× on the
-  dense suite.
+  runtime: up to 7× the lattice's on the ci records at seed 1 and 1.6–4.8× on the dense
+  suite.
 
 **Invariants.**
 * INV-TOPO-1: every topological segment and via is exactly legal against everything placed

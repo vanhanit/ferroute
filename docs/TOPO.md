@@ -177,71 +177,62 @@ the lattice wherever any count was worse.
 
 ### Dense suite
 
-`ferroute bench --suite dense` (seed 1, nudging), with both cores, one after the other on
-the same 4-core container. Every record is DRC-clean with either core:
+`ferroute bench --suite dense` (seed 1, nudging) at the head of 9 December 2026, with both
+cores one after the other on the same 4-core container, while a 1000-case stress test
+ran beside them (runtimes are inflated accordingly). Every record is DRC-clean with either
+core:
 
 | board | completion lattice / topo | DRC | wirelength lattice → topo (mm) | vias lattice → topo | runtime lattice → topo (s) |
 |---|---|---|---|---|---|
-| bga_256_4l | 95.7 % / 95.7 % | clean | 1351.1 → 1351.1 (+0.0 %) | 392 → 392 | 117.5 → 430.5 |
-| bga_484_6l | 99.7 % / 99.7 % | clean | 1445.1 → 1445.1 (+0.0 %) | 611 → 611 | 1086.5 → 1944.8 |
-| mixed_8l | 100 % / 100 % | clean | 5161.9 → 5161.9 (+0.0 %) | 377 → 377 | 100.9 → 132.3 |
-| qfn_dense_2l | 100 % / 100 % | clean | 557.1 → 557.1 (+0.0 %) | 34 → 34 | 7.5 → 8.8 |
+| bga_256_4l | 95.7 % / 95.7 % | clean | 1350.8 → 1350.8 (+0.0 %) | 392 → 392 | 103.3 → 498.1 |
+| bga_484_6l | 99.7 % / 99.7 % | clean | 1445.0 → 1445.0 (+0.0 %) | 611 → 611 | 1041.6 → 2192.8 |
+| mixed_8l | 100 % / 100 % | clean | 4133.4 → 4133.4 (+0.0 %) | 295 → 295 | 104.5 → 188.8 |
+| qfn_dense_2l | 100 % / 100 % | clean | 557.1 → 557.1 (+0.0 %) | 34 → 34 | 7.1 → 11.7 |
 
-The whole suite takes 21.9 min with the lattice and 41.9 min with topo (1.2–3.7× per
+The whole suite takes 20.9 min with the lattice and 48.2 min with topo (1.6–4.8× per
 board). Every dense record returns the lattice result. The guard compared these two
 pipeline results, lattice / topo's own (`--log ferroute_engine=debug`, the `core guard`
 line):
 
 | board | open connections | wirelength (mm) | vias | slivers | right angles | via jogs | near-pad bends | s-jogs | self-overlaps |
 |---|---|---|---|---|---|---|---|---|---|
-| bga_256_4l | 16 / 12 | 1351.1 / 1673.9 | 392 / 423 | 33 / 24 | 2 / 2 | 182 / 180 | 11 / 20 | 23 / 32 | 2 / 5 |
-| bga_484_6l | 2 / 2 | 1445.1 / 1694.3 | 611 / 617 | 32 / 27 | 1 / 2 | 194 / 245 | 18 / 28 | 22 / 22 | 0 / 5 |
-| mixed_8l | 0 / 0 | 5161.9 / 4224.2 | 377 / 250 | 13 / 1 | 6 / 13 | 207 / 178 | 8 / 10 | 63 / 120 | 14 / 44 |
-| qfn_dense_2l | 0 / 0 | 557.1 / 531.1 | 34 / 34 | 4 / 4 | 18 / 0 | 19 / 17 | 33 / 5 | 39 / 36 | 26 / 37 |
+| bga_256_4l | 16 / 6 | 1350.8 / 1633.4 | 392 / 430 | 33 / 34 | 1 / 1 | 182 / 175 | 11 / 8 | 27 / 22 | 2 / 11 |
+| bga_484_6l | 2 / 14 | 1445.0 / 1482.1 | 611 / 624 | 32 / 25 | 1 / 5 | 194 / 238 | 18 / 35 | 11 / 13 | 0 / 1 |
+| mixed_8l | 0 / 0 | 4133.4 / 4227.2 | 295 / 253 | 17 / 2 | 17 / 30 | 181 / 131 | 9 / 15 | 85 / 136 | 20 / 41 |
+| qfn_dense_2l | 0 / 0 | 557.1 / 532.0 | 34 / 34 | 4 / 4 | 18 / 0 | 19 / 17 | 33 / 5 | 35 / 37 | 26 / 37 |
 
-- On `bga_256_4l` the topological pipeline alone routes four more connections (359
-  instead of 355 of 371), but its copper is 23.9 % longer (1673.9 mm, 423 vias). The flip
-  rule asks for both completion not lower and wirelength not longer, so the guard keeps
-  the lattice result (see [Where it stands](#where-the-topological-core-stands)). With
-  the per-call best-of on (the guard before this change) the topological pipeline ended
-  at 360 connections, 1430.4 mm and 407 vias, also not accepted.
-- On `bga_484_6l` the topological pipeline alone ended at equal completion (GND and one
-  signal net open) but 17.2 % longer.
-- On `qfn_dense_2l` the topological pipeline alone is 4.7 % shorter (531.1 mm) with the
-  same 34 vias and a 14.5 % lower quality cost (719 against 841 mm). It also has fewer
-  right angles (0 against 18), via jogs (17 against 19), near-pad bends (5 against 33) and
-  s-jogs (36 against 39), and the same slivers (4). But it has more self-overlaps (37
-  against 26), so the guard keeps the lattice result. See
+- On `bga_256_4l` topo's own pipeline routes ten more connections (365 of 371 against
+  355). Its copper is 20.9 % longer (1633.4 mm, 430 vias), and it has more self-overlaps
+  (11 against 2). That is beyond the 10 % copper cap for more completion, so the guard
+  keeps the lattice result. Topo routes the un-nudged placement; the lattice routes the
+  nudged one, with 123 parts moved.
+- On `bga_484_6l` topo's own pipeline leaves 14 connections open against the lattice's
+  2, with 2.6 % more copper.
+- On `qfn_dense_2l` topo's own pipeline is 4.5 % shorter (532.0 mm) with the same 34
+  vias. It has fewer right angles (0 against 18), via jogs (17 against 19) and near-pad
+  bends (5 against 33). It has two more s-jogs (37 against 35) and more self-overlaps
+  (37 against 26), so the guard keeps the lattice result. See
   [Where it stands](#where-the-topological-core-stands) for why.
-- On `mixed_8l` topo's own pipeline completes the board 18.2 % shorter (4224.2 mm) with a
-  third fewer vias (250 against 377), fewer slivers (1 against 13) and via jogs (178
-  against 207). But it has more right angles (13 against 6), near-pad bends (10 against
-  8), s-jogs (120 against 63) and self-overlaps (44 against 14), so the guard keeps the
-  lattice result. Most of the extra s-jogs lie in open copper, where a rubber band
-  threads between the pads of small passives. With the per-call best-of on, every call
-  kept the lattice copper and both pipelines ended identical.
+- On `mixed_8l` both complete. Topo's own copper is 2.3 % longer (4227.2 mm) with 14 %
+  fewer vias (253 against 295), fewer slivers (2 against 17) and fewer via jogs (131
+  against 181). It has more right angles (30 against 17), near-pad bends (15 against 9),
+  s-jogs (136 against 85) and self-overlaps (41 against 20). Since candidates are ranked
+  after their window re-routes ([Next steps](#next-steps-task-25), engine trajectory), the
+  lattice pipeline keeps its nudged placement (371 parts moved). Before that it fell
+  back to the un-nudged one, at 5161.9 mm with 377 vias.
 
-  The 18.2 % is not a like-for-like comparison. The lattice pipeline's nudged candidate
-  left one connection open, so that pipeline fell back to the un-nudged placement, while
-  topo's pipeline kept its nudged one. Routed on the same nudged placement (one fixed
-  placement router call per core, `--ripup-all`), the lattice is 2.9 % shorter (3951.3
-  against 4070.3 mm), but topo uses 19 % fewer vias (242 against 298) and has a 2.6 %
-  lower quality cost:
+  An earlier comparison on one and the same nudged placement (one fixed-placement router
+  call per core, `--ripup-all`):
 
   | core | wirelength (mm) | vias | slivers | right angles | via jogs | near-pad bends | s-jogs | self-overlaps |
   |---|---|---|---|---|---|---|---|---|
   | lattice | 3951.3 | 298 | 18 | 18 | 193 | 17 | 84 | 23 |
   | topo | 4070.3 | 242 | 1 | 20 | 189 | 16 | 128 | 33 |
 
-  Since candidates are ranked after their window re-routes ([Next steps](#next-steps-task-25),
-  engine trajectory), the lattice pipeline keeps its
-  nudged candidate: the one open connection closes in a window re-route. `mixed_8l` now
-  returns 4131.9 mm with 295 vias (before: 5165.4 mm, 377 vias, nothing moved), DRC-clean
-  and complete, in 162 s instead of 131 s. Topo's own pipeline ends at 4227.2 mm with 253
-  vias (slivers 2 / 17, right angles 30 / 17, via jogs 131 / 174, near-pad bends 15 / 8,
-  s-jogs 136 / 92, self-overlaps 41 / 20, topo / lattice), and the guard keeps the
-  lattice result. `qfn_dense_2l` and `bga_256_4l` are unchanged (`bga_484_6l` was not
-  re-run).
+- Against the previous table, which predates the straightening fix and the ranking change:
+  - `bga_256_4l` and `bga_484_6l` return the same copper as before, within 0.3 mm.
+  - `mixed_8l` is 19.9 % shorter, with 82 vias fewer.
+  - `qfn_dense_2l` is unchanged.
 
   Most of topo's extra s-jogs are bumps around protruding pads of other nets' passives
   (47 against 5): the rubber band hugs each pad's inflated octagon and steps back to its
@@ -267,21 +258,23 @@ lattice).
   the thread count.
 - **Default, and never worse.** With the two best-of levels, `--core topo` is no worse
   than `--core lattice` on any count of any ci or dense record. It is better on six: the
-  small-fixture records, 39.5 % shorter. It costs at most 5.5× the lattice's runtime on
-  the ci records at seed 1 (`copper_logo-fixed`; 3.2× before the second topological
-  pipeline, 4.5× with it, before the strict rounds and the widened grafts) and 1.2–3.7×
-  on the dense suite.
+  small-fixture records, 39.5 % shorter. Its runtime on the ci records at seed 1 is up
+  to 7× the lattice's (`demo_2layer`, with the third pipeline; 3.2× before the second
+  pipeline, 5.5× before the third). On the dense suite it is 1.6–4.8× (all measured under
+  load).
 - **Completion against copper (decided).** On `bga_256_4l` topo's own pipeline
-  completes four more connections (96.8 % vs 95.7 %) with 23.9 % more copper. The
+  completes more connections with much more copper (ten more and 20.9 % more copper on
+  the current table; four more and 23.9 % more when the cap was decided). The
   maintainers chose completion before length within a cap: a more complete topological
-  result wins the guard with no more rule issues and at most 10 % more copper. At 23.9 %
+  result wins the guard with no more rule issues and at most 10 % more copper.
   `bga_256_4l` still returns the lattice result; no ci or dense record changes today
   (elsewhere both cores complete the same, or the lattice completes more). Trades at
-  equal completion stay under strict dominance. At the current head `bga_256_4l` has
-  8 open connections against 12. Topo's own copper is 1619.0 mm against the lattice's
-  1396.5 mm, 15.9 % more; the cap allows 1536.2 mm. Topo routes the un-nudged placement
-  (its nudged candidates leave 26–32 nets open), and the lattice routes the nudged one
-  (123 parts moved). The refinement's re-routes reach 1602.1 mm.
+  equal completion stay under strict dominance. Before the straightening fix (see
+  below), `bga_256_4l` had 8 open connections against the lattice's 12. Topo's own
+  copper was 1619.0 mm against the lattice's 1396.5 mm, 15.9 % more; the cap allowed
+  1536.2 mm. Topo routes the un-nudged placement (its nudged candidates leave 26–32 nets
+  open), and the lattice routes the nudged one (123 parts moved). The refinement's
+  re-routes reached 1602.1 mm. After the fix it is 6 open against 16, at +20.9 %.
 
   Tried and not merged: a refinement for a more complete candidate that holds its
   failed-net count and aims at the capped wirelength, with twice the refinement budget.
