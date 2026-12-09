@@ -440,7 +440,8 @@ wire is octilinear, and legality stays the oracle's exact predicates.
   pipeline has the per-call best-of off: kept lattice copper would steer it down the
   lattice's own trajectory (on `mixed_8l` both pipelines then ended identical, while
   topo's own copper completes the board 18 % shorter with a third fewer vias). The guard
-  keeps the topological result only if it is clean, no worse on any count of the flip
+  keeps the topological result only if it is clean and either completes more connections
+  with no more rule issues and at most 10 % more copper, or is no worse on any count of the flip
   rule, and strictly better on at least one. The counts are open connections, per-net rule issues, wirelength, vias, and each
   of slivers, right angles, via jogs, near-pad bends, s-jogs and self-overlaps. A clean
   topological result that loses is first steered toward the lattice's counts by LNS

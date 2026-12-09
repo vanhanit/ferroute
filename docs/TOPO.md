@@ -13,13 +13,16 @@ benchmark record. That is the flip rule, unchanged since the core was opt-in:
 - vias are within +5 %;
 - the quality counts are no worse.
 
+One exception, by the maintainers' decision: a record topo completes further may use up to
+10 % more copper, with no more per-net rule issues (vias and defects may then grow).
+
 The plan for task #25 adds two conditions: runtime within the bench gate (5× the lattice,
 or the lattice + 2 s), and the result better in aggregate.
 
 Topo meets the rule by construction plus measurement. The engine runs the topological
 pipeline (topo's own copper in every router call) and the whole lattice pipeline side by
 side, and keeps topo's result only where it is no worse on every count above and better
-on one (see [Best-of](#best-of)). A losing topological result is first re-routed toward
+on one, or completes more within the copper cap (see [Best-of](#best-of)). A losing topological result is first re-routed toward
 the lattice's counts and checked again. The two pipelines run concurrently, which keeps
 the runtime within the gate.
 
@@ -102,7 +105,9 @@ Two comparisons exist. `ferroute route` and `ferroute bench` use the second:
   topological result only if it is clean, no worse on any count of the flip rule (open
   connections, per-net rule issues, wirelength, vias, and each of slivers, right angles,
   via jogs, near-pad bends, s-jogs and self-overlaps), and strictly better on at least
-  one. A more complete but longer result does not win: the flip rule asks for both.
+  one — or, by the maintainers' decision (completion before length, within reason), if it
+  is clean, completes more connections, has no more per-net rule issues and uses at most
+  10 % more copper (`COMPLETION_COPPER_PCT`; vias and defects may then grow).
 
   The per-call best-of is off inside that topological pipeline. Kept lattice copper
   steers it down the lattice's own trajectory: on `mixed_8l` every call kept the lattice
@@ -266,12 +271,13 @@ lattice).
   the ci records at seed 1 (`copper_logo-fixed`; 3.2× before the second topological
   pipeline, 4.5× with it, before the strict rounds and the widened grafts) and 1.2–3.7×
   on the dense suite.
-- **Open question: completion against copper.** On `bga_256_4l` topo's own pipeline
-  completes four more connections (96.8 % vs 95.7 %) with 23.9 % more copper. The flip rule
-  as written does not accept that trade, so the default returns the lattice result there.
-  Letting higher completion win outright would follow the project's priority order
-  (completion before length), but it changes the flip rule, so it is left for the
-  maintainers to decide.
+- **Completion against copper (decided).** On `bga_256_4l` topo's own pipeline
+  completes four more connections (96.8 % vs 95.7 %) with 23.9 % more copper. The
+  maintainers chose completion before length within a cap: a more complete topological
+  result wins the guard with no more rule issues and at most 10 % more copper. At 23.9 %
+  `bga_256_4l` still returns the lattice result; no ci or dense record changes today
+  (elsewhere both cores complete the same, or the lattice completes more). Trades at
+  equal completion stay under strict dominance.
 - **Topo's own copper still loses often.** Most records keep the lattice result: topo's
   own copper is shorter or uses fewer vias, but has a few more via jogs, right angles,
   near-pad bends or self-overlaps. Removing those is the way to more records where topo

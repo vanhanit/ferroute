@@ -301,13 +301,28 @@ fn defect_counts(r: &PipelineResult) -> [usize; 6] {
     [s.slivers, s.right_angle_bends, s.via_jogs, s.near_pad_bends, s.s_jogs, s.self_overlaps]
 }
 
-/// Does the topological pipeline's result beat the lattice pipeline's? Only if it is clean,
-/// no worse on any count the flip rule checks (`docs/TOPO.md`: open connections, per-net
-/// rule issues, wirelength, vias and every defect count) and strictly better on at least
-/// one. A more complete but longer result does not win: anything else keeps the lattice
-/// result, so `--core topo` never ends worse than `--core lattice` on any count.
+/// How much more copper (percent of the lattice's wirelength) a more complete topological
+/// result may use and still win the core guard ([`topo_wins`]): completion comes before
+/// length, within reason (a maintainers' decision; `bga_256_4l`'s 1.1 % more completion
+/// for 23.9 % more copper stays out).
+const COMPLETION_COPPER_PCT: u32 = 10;
+
+/// Does the topological pipeline's result beat the lattice pipeline's? Only if it is clean
+/// and either
+/// - completes more connections with no more per-net rule issues and at most
+///   [`COMPLETION_COPPER_PCT`] more copper (vias and defects may grow), or
+/// - is no worse on any count the flip rule checks (`docs/TOPO.md`: open connections,
+///   per-net rule issues, wirelength, vias and every defect count) and strictly better on
+///   at least one.
+///
+/// Anything else keeps the lattice result, so at equal completion `--core topo` never ends
+/// worse than `--core lattice` on any count.
 fn topo_wins(topo: &PipelineResult, lat: &PipelineResult) -> bool {
     let (t, l) = (&topo.metrics, &lat.metrics);
+    let cap = 1.0 + f64::from(COMPLETION_COPPER_PCT) / 100.0;
+    let more_complete = t.connections_missing < l.connections_missing
+        && t.constraint_issues <= l.constraint_issues
+        && t.wirelength_mm <= l.wirelength_mm * cap;
     let (td, ld) = (defect_counts(topo), defect_counts(lat));
     let no_worse = t.connections_missing <= l.connections_missing
         && t.constraint_issues <= l.constraint_issues
@@ -319,7 +334,7 @@ fn topo_wins(topo: &PipelineResult, lat: &PipelineResult) -> bool {
         || t.wirelength_mm < l.wirelength_mm
         || t.vias < l.vias
         || td.iter().zip(&ld).any(|(a, b)| a < b);
-    t.drc_clean && no_worse && better
+    t.drc_clean && (more_complete || (no_worse && better))
 }
 
 /// Whether the core guard's costlier steps run: the second refinement (with the
@@ -1535,7 +1550,7 @@ mod core_guard_tests {
         assert!(!topo_wins(&lat.clone(), &lat), "a tie keeps the lattice");
         let shorter = with(&|t| t.metrics.wirelength_mm -= 1.0);
         assert!(topo_wins(&shorter, &lat));
-        // More complete but longer: completion does not buy extra copper.
+        // More complete but far longer: completion does not buy unlimited copper.
         let longer_more_complete = with(&|t| {
             t.metrics.connections_missing = lat.metrics.connections_missing.saturating_sub(1);
             t.metrics.wirelength_mm += 5.0;
@@ -1560,5 +1575,33 @@ mod core_guard_tests {
             t.metrics.drc_clean = false;
         });
         assert!(!topo_wins(&unclean, &lat));
+    }
+
+    /// More completion wins on its own while the copper stays within
+    /// [`COMPLETION_COPPER_PCT`] of the lattice's, even with more vias and defects; past
+    /// the cap, with more rule issues or unclean it does not.
+    #[test]
+    fn more_completion_wins_within_the_copper_cap() {
+        let mut lat = result();
+        lat.metrics.connections_missing += 1;
+        lat.metrics.wirelength_mm = 100.0;
+        let with = |f: &dyn Fn(&mut PipelineResult)| {
+            let mut t = lat.clone();
+            t.metrics.connections_missing -= 1;
+            f(&mut t);
+            t
+        };
+        let near = with(&|t| {
+            t.metrics.wirelength_mm = 109.9;
+            t.metrics.vias += 3;
+            t.route.s_jogs += 2;
+        });
+        assert!(topo_wins(&near, &lat), "more complete, 9.9 % more copper");
+        assert!(!topo_wins(&with(&|t| t.metrics.wirelength_mm = 110.1), &lat), "past the cap");
+        assert!(
+            !topo_wins(&with(&|t| t.metrics.constraint_issues += 1), &lat),
+            "a rule issue more"
+        );
+        assert!(!topo_wins(&with(&|t| t.metrics.drc_clean = false), &lat), "unclean");
     }
 }
