@@ -283,15 +283,19 @@ lattice).
 
   Two placement experiments were tried and not merged (after the straightening fix,
   where topo leaves 6 connections open against 16):
-  - Topo on the lattice's placement: the lattice's final nudged board, routed again from
-    scratch with placement fixed (`--ripup-all`). There topo leaves 12 connections open
-    against the lattice's 10, with 1298.4 against 1262.4 mm. Its lead in completion exists
-    only on the un-nudged placement.
+  - Topo on the lattice's placement: the lattice's final nudged board was written and
+    routed again from scratch with placement fixed (`ferroute route --ripup-all`). There
+    topo leaves 12 connections open against the lattice's 10, with 1298.4 against
+    1262.4 mm. The measurement does not carry over to the bench: the command reads the
+    board's `.kicad_pro` and its own defaults. On the original, un-nudged board the same
+    command leaves 3 connections open with the lattice and 17 with topo, while in the
+    bench topo leads there. A fair test needs the engine to route the lattice's
+    placement in-process.
   - A gentler nudge for topo's own pipeline (the placement's displacement weight raised).
     At 4× every candidate still moves all 123 parts, and the un-nudged one wins as before.
     At 16× the first candidate moves nothing (16 nets open before windows), and the later
-    rounds move 67–68 parts and leave 25–29 nets open. Topo's completion on this board
-    collapses as soon as parts move.
+    rounds move 67–68 parts and leave 25–29 nets open. In the bench, topo's completion on
+    this board collapses as soon as parts move.
 - **Topo's own copper still loses often.** Most records keep the lattice result: topo's
   own copper is shorter or uses fewer vias, but has a few more via jogs, right angles,
   near-pad bends or self-overlaps. Removing those is the way to more records where topo
