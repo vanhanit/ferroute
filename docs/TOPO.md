@@ -494,7 +494,10 @@ and makes it cheaper.
   settling on it: running the second pipeline on every record and keeping the better of
   two winners — the same 142 records and returned copper for 56 % CPU (measured under
   load); two more refinements of the first pipeline's candidate with salted LNS seeds
-  instead — 133 records, 5 mm shorter, 42 % CPU.
+  instead — 133 records, 5 mm shorter, 42 % CPU; a third pipeline from another derived
+  seed where the second also loses — 149 records, but the returned copper only 9.0 mm
+  shorter with a sliver, two via jogs, two s-jogs and two self-overlaps fewer, for 28 %
+  more CPU again (the records it wins were already close).
 - **Other theories tried and not merged** (ci seeds 1–9, against 130 records, 38643.4 mm,
   1606 vias in the returned copper):
   - constrained via minimisation (Hadlock/Pinter-style layer reassignment: a via is
