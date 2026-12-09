@@ -118,7 +118,9 @@ Two comparisons exist. `ferroute route` and `ferroute bench` use the second:
   oracle gate with no more missing connections or acute angles and its excess over the
   lattice's counts is a Pareto improvement: no count exceeds the lattice's by more, and
   one by less. A count within the lattice's may grow up to the lattice's, so vias topo has
-  to spare pay for length it lacks. The candidate is then finished again the way its pass
+  to spare pay for length it lacks. Once the candidate is within the lattice's counts —
+  a tie the guard does not keep — the rounds go on under the strict rule: no count
+  higher, one lower. The candidate is then finished again the way its pass
   finished it, and the result goes through the same guard. If that does not win and both
   pipelines routed the same placement, the same candidate is refined a second time with
   the lattice pipeline's candidate as a donor: a neighbourhood whose re-routes are all
@@ -127,14 +129,18 @@ Two comparisons exist. `ferroute route` and `ferroute bench` use the second:
   most `LnsConfig::small_board` connections) where none of that wins, a second
   topological pipeline runs from another seed (`splitmix64(seed ^ 0xD1CE)`: another
   nudged placement, net order and LNS stream) and gets the same guard and the same
-  refinements ([second pipeline](#next-steps-task-25)).
+  refinements ([second pipeline](#next-steps-task-25)). Last, on the same placement, the
+  first candidate is refined with grafts only, each widened by the nets the lattice's
+  copper collides with (`lns::graft_toward`).
 
   `ferroute-engine/tests/core_guard.rs` checks the guard on `ci-s2-small` in fixed
   placement, where the topological pipeline alone ends longer, and the refinement on
   `ci-s2-small` with nudging at seeds 2, 3 and 5, where it turns a loss into a win (at
   seed 3 by a re-route around one of topo's vias), and at seed 8, where only the second
   refinement with the lattice's copper wins. `ferroute-cli/tests/fixture_quality.rs`
-  checks the second pipeline on `bus_match` (placement fixed) at seed 2.
+  checks the second pipeline on `bus_match` (placement fixed) at seed 2, the strict
+  rounds past a tie on `bus_match` with nudging at seed 1, and the widened grafts on
+  `demo_2layer` (placement fixed) at seed 3.
 
 ### Quality counts
 
@@ -256,9 +262,10 @@ lattice).
   the thread count.
 - **Default, and never worse.** With the two best-of levels, `--core topo` is no worse
   than `--core lattice` on any count of any ci or dense record. It is better on six: the
-  small-fixture records, 39.5 % shorter. It costs at most 4.5× the lattice's runtime on
-  the ci records at seed 1 (`ci-s2-medium`; 3.2× before the second topological pipeline)
-  and 1.2–3.7× on the dense suite.
+  small-fixture records, 39.5 % shorter. It costs at most 5.5× the lattice's runtime on
+  the ci records at seed 1 (`copper_logo-fixed`; 3.2× before the second topological
+  pipeline, 4.5× with it, before the strict rounds and the widened grafts) and 1.2–3.7×
+  on the dense suite.
 - **Open question: completion against copper.** On `bga_256_4l` topo's own pipeline
   completes four more connections (96.8 % vs 95.7 %) with 23.9 % more copper. The flip rule
   as written does not accept that trade, so the default returns the lattice result there.
@@ -498,6 +505,28 @@ and makes it cheaper.
   seed where the second also loses — 149 records, but the returned copper only 9.0 mm
   shorter with a sliver, two via jogs, two s-jogs and two self-overlaps fewer, for 28 %
   more CPU again (the records it wins were already close).
+- **Past a tie, and grafts widened by their conflicts.** Two of the remaining losses
+  were ties: the refinement stopped as soon as topo's candidate was within the lattice's
+  counts, which the guard does not keep, and a graft of the lattice's copper for a
+  neighbourhood was refused whenever that copper ran where topo has other nets' copper
+  (on `bus_match-fixed` topo's D1_P and D1_N take B.Cu with two vias and wall off GND,
+  6.5 mm longer; every neighbourhood holding GND lacked D1_N). Now the refinements go on
+  past a tie under the strict rule (`lns::improve_toward`), and a last refinement on the
+  same placement, after both pipelines lost, grafts only: a refused graft is widened by
+  the nets whose copper the lattice's copper comes within clearance of (exact hull
+  predicates), up to three times and twelve nets (`lns::graft_toward`, an ejection
+  chain). Over ci seeds 1–9 the guard keeps 157 records instead of 142 and loses none;
+  36 records changed, none worse on any count. The returned copper is 29.4 mm shorter
+  with 2 vias, 2 slivers, a right angle, 5 via jogs and 4 s-jogs fewer, no count higher,
+  for about 8 % more CPU (the ci bench at seed 1: 91.0 → 99.5 s). Most of the new wins are close (the lattice's copper with a
+  few of topo's nets, 0.1–1.1 mm shorter at equal counts); `bus_match` with nudging at
+  seed 1 is 181.1 mm against 185.3 mm with a via jog fewer. The lattice sides of all
+  189 records are unchanged, and the dense boards never run either step. Tried: the
+  widened grafts inside the second refinement instead of last — 157 records, but the
+  returned copper 10.8 mm longer with 3 more s-jogs (an early, close win pre-empts the
+  second pipeline's better one: `demo_2layer` at seed 4 314.7 mm instead of 303.1 mm);
+  `bus_match-fixed` still ends in a tie (the widened graft reaches the lattice's copper,
+  and nothing beats it).
 - **Other theories tried and not merged** (ci seeds 1–9, against 130 records, 38643.4 mm,
   1606 vias in the returned copper):
   - constrained via minimisation (Hadlock/Pinter-style layer reassignment: a via is

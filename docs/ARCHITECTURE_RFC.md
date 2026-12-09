@@ -447,10 +447,13 @@ wire is octilinear, and legality stays the oracle's exact predicates.
   re-routes and, on the same placement, by grafting the lattice's copper onto
   neighbourhoods its re-routes cannot improve; the result goes through the same guard
   ([`docs/TOPO.md`](TOPO.md#best-of)). Where that loses on a small board, a second
-  topological pipeline from a derived seed gets the same guard and refinements.
+  topological pipeline from a derived seed gets the same guard and refinements, and last
+  the first candidate takes the lattice's copper in grafts widened by the nets it
+  collides with. The refinements go on past a tie with the lattice under the strict
+  rule.
 
   `--core topo` thus never ends worse than `--core lattice` on any count. Its cost is
-  runtime: at most 4.5× the lattice's on the ci records at seed 1 and 1.2–3.7× on the
+  runtime: at most 5.5× the lattice's on the ci records at seed 1 and 1.2–3.7× on the
   dense suite.
 
 **Invariants.**
