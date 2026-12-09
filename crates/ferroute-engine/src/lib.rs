@@ -436,6 +436,14 @@ fn refine_toward(
         return Ok(None);
     }
     let r = finish(s)?;
+    tracing::debug!(
+        ?how,
+        missing = r.metrics.connections_missing,
+        mm = r.metrics.wirelength_mm,
+        vias = r.route.vias,
+        refill_disconnects = r.refill_disconnects,
+        "core guard refinement"
+    );
     Ok((!r.refill_disconnects).then_some(r))
 }
 
