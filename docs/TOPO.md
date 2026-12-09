@@ -289,8 +289,11 @@ lattice).
     1262.4 mm. The measurement does not carry over to the bench: the command reads the
     board's `.kicad_pro` and its own defaults. On the original, un-nudged board the same
     command leaves 3 connections open with the lattice and 17 with topo, while in the
-    bench topo leads there. A fair test needs the engine to route the lattice's
-    placement in-process.
+    bench topo leads there. Routed in-process instead (the engine runs topo's own
+    pipeline, placement fixed, on the lattice pipeline's final board), topo leaves 16
+    connections open at 1432.7 mm with 396 vias, against the lattice's 16 at 1350.8 mm
+    with 392. The lattice's placement suits the lattice: topo gains no completion
+    there, and its copper is 6.1 % longer.
   - A gentler nudge for topo's own pipeline (the placement's displacement weight raised).
     At 4× every candidate still moves all 123 parts, and the un-nudged one wins as before.
     At 16× the first candidate moves nothing (16 nets open before windows), and the later
