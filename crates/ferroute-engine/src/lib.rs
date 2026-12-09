@@ -230,18 +230,18 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
         let (topo, lat) = rayon::join(|| run_passes(board, &own), || run_passes(board, &lattice));
         let (mut topo, lat) = (topo?, lat?);
         let mut keep = topo_wins(&topo, &lat);
-        // A clean topological result that loses is steered toward the lattice's counts
-        // before the guard gives up on it: re-routed alone, then (on the same placement
-        // of a small board) again from the same candidate with the lattice's copper as a
-        // graft donor.
-        let mut refined = false;
-        if !keep && topo.metrics.drc_clean {
-            let stages: &[bool] = if grafts_pay(cfg, &lat) { &[false, true] } else { &[false] };
-            for &graft in stages {
-                if let Some(r) = refine_toward(&topo, &lat, graft)?.filter(|r| topo_wins(r, &lat)) {
-                    (topo, keep, refined) = (r, true, true);
-                    break;
-                }
+        let (mut refined, mut reseeded) = (false, false);
+        if !keep && let Some(r) = refine(cfg, &topo, &lat)? {
+            (topo, keep, refined) = (r, true, true);
+        }
+        // Where that loses on a small board, a second topological pipeline from another
+        // seed (another nudged placement, net order and LNS stream) gets the same chance:
+        // the topological result swings with the seed.
+        if !keep && small_board(cfg, &lat) {
+            let alt = run_passes(board, &reseed(&own))?;
+            let won = if topo_wins(&alt, &lat) { Some(alt) } else { refine(cfg, &alt, &lat)? };
+            if let Some(r) = won {
+                (topo, keep, reseeded) = (r, true, true);
             }
         }
         tracing::debug!(
@@ -256,6 +256,7 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
             topo_defects = ?defect_counts(&topo),
             lattice_defects = ?defect_counts(&lat),
             refined,
+            reseeded,
             keep,
             "core guard"
         );
@@ -309,16 +310,47 @@ fn topo_wins(topo: &PipelineResult, lat: &PipelineResult) -> bool {
     t.drc_clean && no_worse && better
 }
 
-/// Whether the core guard's second refinement (with the lattice's copper as a graft
-/// donor) runs: only on boards the LNS counts as small ([`LnsConfig::small_board`]
-/// connections). It repeats the refinement's rounds, and on a larger board each
-/// neighbourhood's whole-board legality build and oracle check make it costly for little
-/// gain: on `qfn_dense_2l` (138 connections) it cost half the record's runtime again
-/// and won nothing.
+/// Whether the core guard's costlier steps run: the second refinement (with the
+/// lattice's copper as a graft donor) and the second topological pipeline. Only on boards
+/// the LNS counts as small ([`LnsConfig::small_board`] connections): the graft repeats the
+/// refinement's rounds, and on a larger board each neighbourhood's whole-board legality
+/// build and oracle check make it costly for little gain (on `qfn_dense_2l`, 138
+/// connections, it cost half the record's runtime again and won nothing); a second
+/// pipeline on a dense board costs minutes.
 ///
 /// [`LnsConfig::small_board`]: ferroute_router::lns::LnsConfig::small_board
-fn grafts_pay(cfg: &PipelineConfig, lat: &PipelineResult) -> bool {
+fn small_board(cfg: &PipelineConfig, lat: &PipelineResult) -> bool {
     lat.metrics.connections_total <= cfg.router.lns.small_board
+}
+
+/// Salt of the second topological pipeline's seed ([`reseed`]).
+const RESEED_SALT: u64 = 0xD1CE;
+
+/// `own` with another seed, derived from its own: the second topological pipeline of the
+/// core guard.
+fn reseed(own: &PipelineConfig) -> PipelineConfig {
+    PipelineConfig { seed: ferroute_geom::rng::splitmix64(own.seed ^ RESEED_SALT), ..own.clone() }
+}
+
+/// A clean topological result that loses is steered toward the lattice's counts before the
+/// guard gives up on it: re-routed alone, then (on the same placement of a small board)
+/// again from the same candidate with the lattice's copper as a graft donor. Returns the
+/// first refinement that wins.
+fn refine(
+    cfg: &PipelineConfig,
+    topo: &PipelineResult,
+    lat: &PipelineResult,
+) -> Result<Option<PipelineResult>, RouteError> {
+    if !topo.metrics.drc_clean {
+        return Ok(None);
+    }
+    let stages: &[bool] = if small_board(cfg, lat) { &[false, true] } else { &[false] };
+    for &graft in stages {
+        if let Some(r) = refine_toward(topo, lat, graft)?.filter(|r| topo_wins(r, lat)) {
+            return Ok(Some(r));
+        }
+    }
+    Ok(None)
 }
 
 /// LNS rounds and patience of the core guard's refinement, in multiples of the pipeline's

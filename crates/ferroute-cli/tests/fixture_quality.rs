@@ -198,3 +198,14 @@ fn topo_core_keeps_its_own_copper_on_the_demo_board() {
     assert!(len(&topo) < len(&lat), "{} vs {} nm", len(&topo), len(&lat));
     assert!(topo.vias.len() <= lat.vias.len(), "{} vs {} vias", topo.vias.len(), lat.vias.len());
 }
+
+/// At seed 2 the topological pipeline on `bus_match` (placement fixed) ends 6.5 mm longer
+/// than the lattice's at equal counts, and its refinements do not win. A second
+/// topological pipeline from another seed ends 0.5 mm shorter than the lattice's at equal
+/// counts, and the guard keeps it.
+#[test]
+fn a_second_topological_pipeline_may_win_where_the_first_loses() {
+    let b = route("bus_match", &["--seed", "2"]);
+    let mm = b.tracks.iter().map(|t| t.start.dist(t.end)).sum::<f64>() / 1e6;
+    assert!(mm < 195.0, "{mm:.1} mm: the guard returned the lattice's copper");
+}
