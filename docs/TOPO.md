@@ -442,10 +442,25 @@ lattice).
   - a flip rule that weighs the counts together (the engine's quality cost already does,
     and there topo is 14.5 % lower).
 
-  Tried and not merged: a placement rule of that kind as a nudger cost. A two-pad net
-  whose pads are offset across their run by more than nothing and less than one track
-  pitch is charged 4 mm of wire (`ferroute-place`), so the 32 resistors stay in line
-  with their pins.
+  **Merged: a placement that keeps such lines competes.** A two-pad net whose pads are
+  in line in the input breaks its line if a move leaves them offset across their run by
+  more than nothing and less than one track pitch. Where the best nudged placement breaks
+  any line (`ferroute_place::broken_lines`), the engine nudges once more with a 4 mm wire
+  charge per broken line (`PlaceConfig::keep_lines`), routes that placement, and ranks it
+  against the others like any candidate, in both pipelines.
+  - On `qfn_dense_2l` the lattice pipeline takes it: 557.1 → 546.8 mm, right angles 18 → 0,
+    near-pad bends 33 → 6, self-overlaps 26 → 8, quality cost −10.7 %; via jogs 19 → 23,
+    s-jogs 35 → 38. Runtime 12 → 20 s.
+  - Topo's own pipeline keeps its earlier placement (the kept-lines placement leaves a
+    connection open there), so topo's 532.0 mm still loses the guard.
+  - ci seeds 1–9 and `mixed_8l` are unchanged: no line breaks there. On `bga_256_4l` the
+    candidate is tried and refused (31 nets open before the windows), and the result is
+    unchanged.
+
+  Tried first and not merged: the same charge in every nudge. A two-pad net whose pads
+  are offset across their run by more than nothing and less than one track pitch is
+  charged 4 mm of wire (`ferroute-place`), so the 32 resistors stay in line with their
+  pins.
   - On `qfn_dense_2l` the returned copper improves: 557.1 → 546.8 mm, right angles
     18 → 0, near-pad bends 33 → 6, self-overlaps 26 → 8, quality cost −10.7 %. Via jogs
     rise 19 → 23 and s-jogs 35 → 38. Topo's own copper then ends level with the
@@ -458,10 +473,12 @@ lattice).
     and leaves ci seeds 1–9 unchanged. Still, `bga_256_4l` returns the same worse result,
     and `mixed_8l` ends at 4154.2 mm with 19 more vias.
 
-  The nudged placements of the dense boards are chaotic under any change to the cost. A
-  grid rule per axis would keep the line without a cost term: a part moved along its run
-  keeps its off-grid coordinate across the run. That changes INV-PLACE-3, which is for
-  the maintainers to decide.
+  The nudged placements of the dense boards are chaotic under any change to the cost,
+  hence the extra candidate instead. Restoring the broken lines of the best placement
+  alone (moving those parts back) gives back the un-nudged placement on `qfn_dense_2l`,
+  where every nudged resistor broke its line. A grid rule per axis would keep the line
+  without a cost term: a part moved along its run keeps its off-grid coordinate across
+  the run. That changes INV-PLACE-3, which is for the maintainers to decide.
 - **Typical outcome of a round.** On the ci boards, about 55–70 % of the sketched
   connections are realised in the first round, and further rounds recover part of the
   rest. Nets still open after three rounds are routed whole by the lattice. On
