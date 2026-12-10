@@ -295,17 +295,25 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
 /// it then ended identical to the lattice), and the guard already keeps the lattice result
 /// wherever topo's is not better. In both, the window re-routes of open connections may
 /// fall back on the topological core ([`ferroute_router::topo::TopoConfig::windows`]):
-/// gridless channels close connections no lattice row reaches (`bga_256_4l`: the lattice
-/// pipeline leaves 10 connections open instead of 16, `bga_484_6l` 1 instead of 2).
+/// gridless channels close connections no lattice row reaches, so each window call gets
+/// [`TOPO_WINDOW_BUDGET`] times the lattice's window budget.
 fn guard_pipelines(cfg: &PipelineConfig) -> (PipelineConfig, PipelineConfig) {
     let mut own = cfg.clone();
     own.router.topo.best_of = false;
-    own.router.topo.windows = true;
     let mut lattice = cfg.clone();
     lattice.router.core = ferroute_router::Core::Lattice;
-    lattice.router.topo.windows = true;
+    for c in [&mut own, &mut lattice] {
+        c.router.topo.windows = true;
+        c.router.lns.window_rounds = c.router.lns.window_rounds.saturating_mul(TOPO_WINDOW_BUDGET);
+    }
     (own, lattice)
 }
+
+/// Window re-routes with the topological fallback succeed where lattice windows stall, so
+/// the lattice's cap of windows per call (`LnsConfig::window_rounds`) cuts them short:
+/// `bga_256_4l`'s lattice pipeline leaves 10 connections open at the cap of 40, 1 at 80,
+/// and the same 1 at 160 (the calls then end by patience); 16 with lattice windows alone.
+const TOPO_WINDOW_BUDGET: u32 = 2;
 
 fn defect_counts(r: &PipelineResult) -> [usize; 6] {
     let s = &r.route;
@@ -1560,6 +1568,8 @@ mod core_guard_tests {
         assert_eq!((own.router.max_iterations, lat.router.max_iterations), (17, 17));
         assert!(own.router.topo.windows && lat.router.topo.windows);
         assert!(!cfg.router.topo.windows, "off unless the guard runs");
+        let budget = cfg.router.lns.window_rounds * TOPO_WINDOW_BUDGET;
+        assert_eq!((own.router.lns.window_rounds, lat.router.lns.window_rounds), (budget, budget));
     }
 
     /// A routed result to vary: two parts joined by one net.
