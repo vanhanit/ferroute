@@ -290,6 +290,24 @@ byte-identical).
   The cap of 40 windows binds, not the patience: with 80, 64 windows are accepted and
   91 refused before the open connections run out of windows that help. Not merged: the
   two-tier retry (closes 4 instead of 9, costs 1.6× the time of the doubled budget).
+- Where the window time goes (both BGA boards, whole engine, window decisions logged): on
+  `bga_256_4l` 116 windows are accepted (264 s) and 157 refused (676 s); on `bga_484_6l`
+  129 accepted (2222 s) and 138 refused (4466 s), times measured beside a stress job.
+  - Net 1 alone, a ground net, took 16 refused windows of about 107 s each on
+    `bga_484_6l`, with one accepted. Each re-routed the whole net topologically.
+    **Merged:** an open connection of a net with more than 16 pads gets no topological
+    window re-route. Both boards' results are identical, and window time falls 6688 →
+    3707 s on `bga_484_6l` (runtime 7788 → 4938 s, both beside the same job).
+  - **Not merged: the budget doubled only for the lattice pipeline.** The topological
+    pipeline's extra windows never changed a returned dense result (`bga_256_4l` 2 open
+    either way; `bga_484_6l` 7 → 2, still behind the lattice's 1). The results are
+    identical, but the runtime falls only 12 % (`bga_484_6l` 4482 against 5112 s), because
+    the lattice pipeline's own windows carry the cost.
+  - **Not merged: refusals that stand across acceptances.** A refused window was tried
+    again only once an accepted window moved one of its nets or copper in its reach, instead
+    of retrying every refusal after each acceptance. It gave 155 instead of 157 refused
+    windows on `bga_256_4l` and 137 instead of 138 on `bga_484_6l`: the repeated
+    refusals (106 and 94) come from separate calls, not from retries inside one.
 
 ### KiCad 10 DRC
 
