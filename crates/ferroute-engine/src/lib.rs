@@ -781,21 +781,26 @@ fn stage(
     let mut rule_notes = ferroute_board::constraints::resolve(&mut policy_board);
     rule_notes.extend(ferroute_board::policy::rule_notes(&policy_board));
     let PassRouters { full: router_full, windows, router } = PassRouters::of(cfg);
-    let nudge =
-        |from: &Board, weights: Vec<(NetId, f64)>, round: u32| -> (Board, Option<PlaceResult>) {
-            let Some((_, pcfg)) = &cfg.nudge else { return (from.clone(), None) };
-            let pc = PlaceConfig {
-                seed: ferroute_geom::rng::splitmix64(cfg.seed ^ u64::from(round)),
-                net_weights: weights,
-                ..pcfg.clone()
-            };
-            let r = ferroute_place::optimize(from, &pc);
-            let mut placed = from.clone();
-            for m in &r.moves {
-                placed.footprints[m.footprint.idx()].placement = m.to;
-            }
-            (placed, Some(r))
+    let nudge_with = |from: &Board,
+                      weights: Vec<(NetId, f64)>,
+                      round: u32,
+                      keep_lines: bool|
+     -> (Board, Option<PlaceResult>) {
+        let Some((_, pcfg)) = &cfg.nudge else { return (from.clone(), None) };
+        let pc = PlaceConfig {
+            seed: ferroute_geom::rng::splitmix64(cfg.seed ^ u64::from(round)),
+            net_weights: weights,
+            keep_lines: keep_lines || pcfg.keep_lines,
+            ..pcfg.clone()
         };
+        let r = ferroute_place::optimize(from, &pc);
+        let mut placed = from.clone();
+        for m in &r.moves {
+            placed.footprints[m.footprint.idx()].placement = m.to;
+        }
+        (placed, Some(r))
+    };
+    let nudge = |from: &Board, weights, round| nudge_with(from, weights, round, false);
     let ranked = windows.then_some(&router_full);
     let (placed, place) = nudge(&policy_board, Vec::new(), 0);
     let out = ferroute_router::route(&placed, &router)?;
@@ -832,6 +837,25 @@ fn stage(
             if better {
                 best = cand;
             }
+        }
+    }
+    // A grid move that leaves a pad just off the line of the pad it links to costs the
+    // router a step or a dog-leg (`qfn_dense_2l`): a placement nudged with those lines
+    // kept competes too.
+    if cfg.nudge.is_some() && ferroute_place::broken_lines(&best.placed) > 0 {
+        let (placed, place) = nudge_with(&policy_board, Vec::new(), 0, true);
+        let out = ferroute_router::route(&placed, &router)?;
+        let mut lined = Candidate {
+            moves: moves_between(&policy_board, &placed),
+            placed,
+            out,
+            place,
+            windowed: false,
+        };
+        let better = ranks_better(&mut best, &mut lined, ranked)?;
+        log_candidate("lines kept", &lined, better);
+        if better {
+            best = lined;
         }
     }
     if cfg.nudge.is_some() && !best.moves.is_empty() {
@@ -1273,6 +1297,53 @@ mod nudge_tests {
             assert_eq!(m.to.pos.x % grid, 0, "INV-PLACE-3");
             assert_eq!(m.to.pos.y % grid, 0, "INV-PLACE-3");
         }
+    }
+}
+
+#[cfg(test)]
+mod line_tests {
+    use super::*;
+    use ferroute_board::Mobility;
+    use ferroute_board::builder::{BoardBuilder, mm};
+    use ferroute_geom::Point;
+
+    /// R1 sits in line with R0's pin, both off the 0.1 mm placement grid, between two
+    /// locked parts that leave it ±0.06 mm across; R2 is far from R3, so nudging pays.
+    /// Every grid move of R1 toward R0 breaks the line by 0.05 mm.
+    fn board() -> (Board, NetId) {
+        let mut b = BoardBuilder::new(mm(30), mm(24), 2);
+        let (x, a, y, n, z) = (b.net("X"), b.net("A"), b.net("Y"), b.net("B"), b.net("Z"));
+        let at = |x_um: i64, y_um: i64| Point::new(x_um * 1_000, y_um * 1_000);
+        let r0 = b.smd2("R0", at(5_000, 10_250), 0.0, x, a);
+        b.mobility(r0, Mobility::Locked);
+        b.smd2("R1", at(8_400, 10_250), 0.0, a, y);
+        for (name, y_um) in [("B1", 8_740), ("B2", 11_760)] {
+            let f = b.smd2(name, at(8_400, y_um), 0.0, NetId::NONE, NetId::NONE);
+            b.mobility(f, Mobility::Locked);
+        }
+        let r3 = b.smd2("R3", at(5_000, 16_000), 0.0, z, n);
+        b.mobility(r3, Mobility::Locked);
+        b.smd2("R2", at(14_000, 16_000), 0.0, n, NetId::NONE);
+        (b.build(), a)
+    }
+
+    #[test]
+    fn a_placement_that_keeps_pad_lines_competes() {
+        let (board, a) = board();
+        let cfg = PipelineConfig {
+            router: RouterConfig { accel: ferroute_router::Accel::Cpu, ..RouterConfig::default() },
+            nudge: Some((MovePolicy::default(), PlaceConfig::default())),
+            ..PipelineConfig::default()
+        };
+        let r = run(&board, &cfg).expect("run");
+        assert!(r.metrics.drc_clean);
+        assert_eq!(r.metrics.connections_missing, 0);
+        assert!(!r.edit.moves.is_empty(), "R2 still moves");
+        let after = &r.board_after;
+        let pads: Vec<Point> =
+            after.pads_by_net()[a.idx()].iter().map(|&p| after.pad_position(p)).collect();
+        assert_eq!(pads[0].y, pads[1].y, "R1 stays in line with R0: {pads:?}");
+        assert_eq!(ferroute_place::broken_lines(after), 0);
     }
 }
 
