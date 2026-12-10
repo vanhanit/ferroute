@@ -286,8 +286,6 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
     Ok(res)
 }
 
-/// Quality counts an engineer checks by eye: slivers, right angles, via jogs, near-pad
-/// bends, s-jogs and self-overlaps.
 /// The two pipelines the core guard compares: the topological core with its own copper in
 /// every router call, and the lattice alone. The per-call best-of
 /// ([`ferroute_router::topo::TopoConfig::best_of`]) is off in the first: kept lattice copper
@@ -315,6 +313,8 @@ fn guard_pipelines(cfg: &PipelineConfig) -> (PipelineConfig, PipelineConfig) {
 /// and the same 1 at 160 (the calls then end by patience); 16 with lattice windows alone.
 const TOPO_WINDOW_BUDGET: u32 = 2;
 
+/// Quality counts an engineer checks by eye: slivers, right angles, via jogs, near-pad
+/// bends, s-jogs and self-overlaps.
 fn defect_counts(r: &PipelineResult) -> [usize; 6] {
     let s = &r.route;
     [s.slivers, s.right_angle_bends, s.via_jogs, s.near_pad_bends, s.s_jogs, s.self_overlaps]
