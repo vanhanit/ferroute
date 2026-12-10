@@ -71,7 +71,7 @@ tempfile = "3.27.0"
 thiserror = "2.0.21"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
-wgpu = "30.0.2"
+wgpu = "31.0.1"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
