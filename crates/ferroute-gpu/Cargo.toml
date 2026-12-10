@@ -21,7 +21,7 @@ pollster = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest.workspace = true
-naga = { version = "30.0.2", features = ["wgsl-in"] }
+naga = { version = "31.0.1", features = ["wgsl-in"] }
 
 [features]
 default = []
