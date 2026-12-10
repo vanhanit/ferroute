@@ -181,37 +181,41 @@ the lattice wherever any count was worse.
 cores one after the other on the same 4-core container, while a 1000-case stress test
 ran beside them (runtimes are inflated accordingly). The topo column was measured again
 on 10 December, with window re-routes that fall back on the topological core
-([below](#window-re-routes-with-the-topological-core)), with no stress test beside it.
+([below](#window-re-routes-with-the-topological-core)) at twice the window budget, with no
+stress test beside it.
 Every record is DRC-clean with either core:
 
 | board | completion lattice / topo | DRC | wirelength lattice → topo (mm) | vias lattice → topo | runtime lattice → topo (s) |
 |---|---|---|---|---|---|
-| bga_256_4l | 95.7 % / 97.3 % | clean | 1350.8 → 1428.0 (+5.7 %) | 392 → 416 | 103.3 → 431.8 |
-| bga_484_6l | 99.7 % / 99.8 % | clean | 1445.0 → 1478.2 (+2.3 %) | 611 → 619 | 1041.6 → 2736.0 |
-| mixed_8l | 100 % / 100 % | clean | 4133.4 → 4133.4 (+0.0 %) | 295 → 295 | 104.5 → 231.8 |
-| qfn_dense_2l | 100 % / 100 % | clean | 557.1 → 557.1 (+0.0 %) | 34 → 34 | 7.1 → 8.5 |
+| bga_256_4l | 95.7 % / 99.7 % | clean | 1350.8 → 1581.6 (+17.1 %) | 392 → 422 | 103.3 → 758.2 |
+| bga_484_6l | 99.7 % / 99.8 % | clean | 1445.0 → 1478.2 (+2.3 %) | 611 → 619 | 1041.6 → 4331.6 |
+| mixed_8l | 100 % / 100 % | clean | 4133.4 → 4133.4 (+0.0 %) | 295 → 295 | 104.5 → 274.4 |
+| qfn_dense_2l | 100 % / 100 % | clean | 557.1 → 557.1 (+0.0 %) | 34 → 34 | 7.1 → 12.2 |
 
-The whole suite takes 20.9 min with the lattice and 56.8 min with topo (1.2–4.2× per
-board; 48.2 min before the topological windows). Every dense record returns the lattice
-pipeline's result; on both BGA boards its window re-routes now close connections with the
-topological core (`bga_256_4l` 16 → 10 open, `bga_484_6l` 2 → 1). The guard compared these two
+The whole suite takes 20.9 min with the lattice and 89.6 min with topo (1.7–7.3× per
+board; 48.2 min before the topological windows, 56.8 min with them at the single budget).
+Every dense record returns the lattice pipeline's result; on both BGA boards its window
+re-routes now close connections with the topological core (`bga_256_4l` 16 → 1 open,
+`bga_484_6l` 2 → 1; 16 → 10 at the single budget). The guard compared these two
 pipeline results, lattice / topo's own (`--log ferroute_engine=debug`, the `core guard`
 line):
 
 | board | open connections | wirelength (mm) | vias | slivers | right angles | via jogs | near-pad bends | s-jogs | self-overlaps |
 |---|---|---|---|---|---|---|---|---|---|
-| bga_256_4l | 10 / 2 | 1428.0 / 1729.0 | 416 / 449 | 28 / 33 | 3 / 2 | 211 / 197 | 11 / 6 | 34 / 22 | 5 / 8 |
-| bga_484_6l | 1 / 7 | 1478.2 / 1444.4 | 619 / 630 | 33 / 28 | 1 / 4 | 214 / 216 | 29 / 32 | 19 / 25 | 0 / 6 |
+| bga_256_4l | 1 / 2 | 1581.6 / 1729.0 | 422 / 449 | 34 / 33 | 4 / 2 | 222 / 197 | 13 / 6 | 45 / 22 | 7 / 8 |
+| bga_484_6l | 1 / 2 | 1478.2 / 1484.2 | 619 / 639 | 33 / 29 | 1 / 4 | 214 / 223 | 29 / 33 | 19 / 28 | 0 / 7 |
 | mixed_8l | 0 / 0 | 4133.4 / 4227.2 | 295 / 253 | 17 / 2 | 17 / 30 | 181 / 131 | 9 / 15 | 85 / 136 | 20 / 41 |
 | qfn_dense_2l | 0 / 0 | 557.1 / 532.0 | 34 / 34 | 4 / 4 | 18 / 0 | 19 / 17 | 33 / 5 | 35 / 37 | 26 / 37 |
 
-- On `bga_256_4l` topo's own pipeline routes eight more connections (369 of 371 against
-  361). Its copper is 21.1 % longer (1729.0 mm, 449 vias). That is beyond the 10 % copper
-  cap for more completion, so the guard keeps the lattice pipeline's result. Topo routes
-  the un-nudged placement; the lattice routes the nudged one, with 123 parts moved.
-  Before the topological windows it was 6 open against 16, at +20.9 %.
-- On `bga_484_6l` topo's own pipeline leaves 7 connections open (14 before the
-  topological windows) against the lattice's 1, with 2.3 % less copper.
+- On `bga_256_4l` the lattice pipeline now completes one connection more than topo's
+  own (1 open against 2, 370 of 371), with 9.3 % less copper and 27 fewer vias, so the
+  completion rule does not apply and the guard keeps it. Topo routes the un-nudged
+  placement; the lattice routes the nudged one, with 123 parts moved. At the single
+  window budget topo's own pipeline was 2 open against 10, at +21.1 %, beyond the 10 %
+  cap; before the topological windows 6 against 16, at +20.9 %.
+- On `bga_484_6l` topo's own pipeline leaves 2 connections open (7 at the single window
+  budget, 14 before the topological windows) against the lattice's 1, with 0.4 % more
+  copper.
 - On `qfn_dense_2l` topo's own pipeline is 4.5 % shorter (532.0 mm) with the same 34
   vias. It has fewer right angles (0 against 18), via jogs (17 against 19) and near-pad
   bends (5 against 33). It has two more s-jogs (37 against 35) and more self-overlaps
@@ -251,8 +255,9 @@ re-route by the topological core (`TopoConfig::windows`, `lns::replan_topo`): on
 topological round, the lattice for whatever it leaves, the same acceptance (more
 connections complete, none lost by a critical net, clean oracle gate). Gridless channels
 pass where no lattice row fits. The engine's core guard turns it on in both of its
-pipelines; `--core lattice` and the router's own default stay lattice-only (ci records
-byte-identical).
+pipelines at twice the window budget (`TOPO_WINDOW_BUDGET`, both pipelines); an open
+connection of a net with more than 16 pads gets no topological window. `--core lattice` and
+the router's own default stay lattice-only (ci records byte-identical).
 
 - Random boards (`topo::tests::random_board`, a weak 4-iteration lattice start, then the
   windows): on 2 layers (24 pads, seeds 0–19) the topological windows leave every
@@ -330,19 +335,19 @@ lattice).
 - **Default, and never worse.** With the two best-of levels, `--core topo` is no worse
   than `--core lattice` on any count of any ci record or of `mixed_8l` and
   `qfn_dense_2l`. It is better on six: the small-fixture records, 39.5 % shorter. On both
-  BGA boards it completes more (16 → 10 and 2 → 1 open) with 5.7 % and 2.3 % more copper,
+  BGA boards it completes more (16 → 1 and 2 → 1 open) with 17.1 % and 2.3 % more copper,
   the completion-first trade the maintainers decided. Its runtime on the ci records at seed 1 is up
   to 7× the lattice's (`demo_2layer`, with the third pipeline; 3.2× before the second
-  pipeline, 5.5× before the third). On the dense suite it is 1.2–4.2× (the lattice
-  measured under load), and it completes more on both BGA boards through the
-  topological windows.
+  pipeline, 5.5× before the third). On the dense suite it is 1.7–7.3× (the lattice
+  measured under load; `bga_256_4l` 758 s against 103 s), and it completes more on both
+  BGA boards through the topological windows.
 - **Completion against copper (decided).** On `bga_256_4l` topo's own pipeline
-  completes more connections with much more copper (ten more and 20.9 % more copper on
-  the current table; four more and 23.9 % more when the cap was decided). The
+  completed more connections with much more copper (eight more and 21.1 % more copper at
+  the single window budget; four more and 23.9 % more when the cap was decided). The
   maintainers chose completion before length within a cap: a more complete topological
   result wins the guard with no more rule issues and at most 10 % more copper.
-  `bga_256_4l` still returns the lattice pipeline's result (with the topological windows,
-  10 open against topo's own 2 at +21.1 %); no ci record changes today (elsewhere both
+  `bga_256_4l` still returns the lattice pipeline's result (with the doubled window
+  budget it leaves 1 open against topo's own 2); no ci record changes today (elsewhere both
   cores complete the same, or the lattice completes more). Trades at
   equal completion stay under strict dominance. Before the straightening fix (see
   below), `bga_256_4l` had 8 open connections against the lattice's 12. Topo's own

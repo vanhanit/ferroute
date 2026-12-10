@@ -453,12 +453,12 @@ wire is octilinear, and legality stays the oracle's exact predicates.
   the first candidate takes the lattice's copper in grafts widened by the nets it
   collides with. The refinements go on past a tie with the lattice under the strict
   rule. In both pipelines, a window re-route of an open connection that no lattice order
-  completes gets one topological re-route (`TopoConfig::windows`): gridless channels close
-  connections no lattice row reaches (`bga_256_4l` 16 → 10 open).
+  completes gets one topological re-route (`TopoConfig::windows`, twice the window budget):
+  gridless channels close connections no lattice row reaches (`bga_256_4l` 16 → 1 open).
 
   At equal completion `--core topo` thus never ends worse than `--core lattice` on any
   count; with more completion it may use up to 10 % more copper. Its cost is runtime: up
-  to 7× the lattice's on the ci records at seed 1 and 1.2–4.2× on the dense suite.
+  to 7× the lattice's on the ci records at seed 1 and 1.7–7.3× on the dense suite.
 
 **Invariants.**
 * INV-TOPO-1: every topological segment and via is exactly legal against everything placed
