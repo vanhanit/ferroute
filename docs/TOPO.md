@@ -328,8 +328,8 @@ the router's own default stay lattice-only (ci records byte-identical).
     candidate is checked against what the acceptance needs: no lost connection or critical
     connection (connectivity alone), and no extra failed net (`lns::can_accept`, through
     `route_prepared_if`). The polish changes neither, so the check is exact. Results are
-    identical (21 ci records, `bga_256_4l`), and `bga_256_4l` takes 686 s instead of
-    737–758 s.
+    identical (21 ci records, both BGA boards); `bga_256_4l` takes 686 s instead of
+    737–758 s, `bga_484_6l` 3715 s instead of 4332 s.
   - **Not merged: crossover between the orders.** Where no order is accepted, each net's
     copper is taken from one of the orders, the copper sets that clear each other (exact
     hull predicates) are packed, and the mix that routes the most nets is kept.
