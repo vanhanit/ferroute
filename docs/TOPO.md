@@ -275,6 +275,21 @@ byte-identical).
   therefore stay fixed unless the open connection is theirs (`TOPO_WINDOW_MAX_PADS`).
   This closes two connections fewer, and costs a quarter of the time per call. With every
   net re-routed, `bga_484_6l` did not finish within 1.5 h.
+- Window budget (the same lattice pipeline with topological windows; runtimes measured
+  next to another job, compare within the table only):
+
+  | `window_rounds` / `window_patience` | open | wirelength (mm) | vias | runtime (s) |
+  |---|---|---|---|---|
+  | 40 / 8 (default) | 10 | 1428.0 | 416 | 213 |
+  | 40 / 16 | 10 | 1428.0 | 416 | 207 |
+  | 80 / 8 (merged: `TOPO_WINDOW_BUDGET` = 2) | 1 | 1581.6 | 422 | 414 |
+  | 80 / 16 | 1 | 1581.6 | 422 | 380 |
+  | 160 / 32 | 1 | 1581.6 | 422 | 383 |
+  | 40 / 8, a refused window retried with every net of the window | 6 | 1496.9 | 403 | 679 |
+
+  The cap of 40 windows binds, not the patience: with 80, 64 windows are accepted and
+  91 refused before the open connections run out of windows that help. Not merged: the
+  two-tier retry (closes 4 instead of 9, costs 1.6× the time of the doubled budget).
 
 ### KiCad 10 DRC
 
