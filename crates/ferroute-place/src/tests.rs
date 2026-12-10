@@ -298,3 +298,34 @@ fn colliding_rotation_is_repaired_by_a_shift() {
     assert!(legal_with(&board, &pf, &cur, fid, got));
     assert_eq!((got.pos.x % 100_000, got.pos.y % 100_000), (0, 0));
 }
+
+/// R1 sits in line with the pin it connects to (both off the placement grid). A grid move
+/// toward it would leave the two pads less than a track pitch apart across the run, so
+/// the link needs a step; with `keep_lines` the nudger keeps the line instead.
+#[test]
+fn nudging_with_keep_lines_never_breaks_a_pad_alignment_by_less_than_a_track_pitch() {
+    let mut b = BoardBuilder::new(mm(30), mm(20), 2);
+    let (x, a, y) = (b.net("X"), b.net("A"), b.net("Y"));
+    let r0 = b.smd2("R0", Point::new(5_000_000, 10_250_000), 0.0, x, a);
+    b.mobility(r0, Mobility::Locked);
+    b.smd2("R1", Point::new(8_400_000, 10_250_000), 0.0, a, y);
+    let mut board = b.build();
+    apply_policy(&mut board, &MovePolicy { max_displacement: mm(5), ..MovePolicy::default() });
+    let class = &board.rules.classes[0];
+    let pitch = class.track_width + class.clearance;
+    assert_eq!(broken_lines(&board), 0);
+    let free = optimize(&board, &PlaceConfig { seed: 1, ..PlaceConfig::default() });
+    let mut moved = board.clone();
+    moved.apply(&edit_of(&free));
+    assert_eq!(broken_lines(&moved), 1, "without keep_lines R1 moves off the line");
+    for seed in 1..=4 {
+        let r = optimize(&board, &PlaceConfig { seed, keep_lines: true, ..PlaceConfig::default() });
+        let mut after = board.clone();
+        after.apply(&edit_of(&r));
+        let pads: Vec<Point> =
+            after.pads_by_net()[a.idx()].iter().map(|&p| after.pad_position(p)).collect();
+        let dy = (pads[0].y - pads[1].y).abs();
+        assert!(dy == 0 || dy >= pitch, "seed {seed}: pads {pads:?} {dy} nm apart across the run");
+        assert_eq!(broken_lines(&after), 0);
+    }
+}
