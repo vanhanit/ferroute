@@ -213,6 +213,13 @@ line):
   placement; the lattice routes the nudged one, with 123 parts moved. At the single
   window budget topo's own pipeline was 2 open against 10, at +21.1 %, beyond the 10 %
   cap; before the topological windows 6 against 16, at +20.9 %.
+  On one and the same nudged placement (`ferroute route --allow-move --seed 1`, which ends
+  on another placement than the bench) both pipelines leave only the exposed pad open.
+  Topo's own copper is 7.8 % shorter (1566.2 against 1699.4 mm), with 20 fewer vias
+  (409 against 429) and a lower quality cost. It loses on via jogs (216 against 176),
+  near-pad bends (18 against 2), s-jogs (32 against 16), right angles (2 against 0) and
+  self-overlaps (2 against 1). The near-pad bends are wires that leave a BGA ball and bend
+  within a ball pitch to reach an 0402 resistor nudged next to the array.
 - On `bga_484_6l` topo's own pipeline leaves 2 connections open (7 at the single window
   budget, 14 before the topological windows) against the lattice's 1, with 0.4 % more
   copper.
@@ -313,6 +320,30 @@ the router's own default stay lattice-only (ci records byte-identical).
     of retrying every refusal after each acceptance. It gave 155 instead of 157 refused
     windows on `bga_256_4l` and 137 instead of 138 on `bga_484_6l`: the repeated
     refusals (106 and 94) come from separate calls, not from retries inside one.
+- Inside a window (`bga_256_4l`, whole engine, 941 lattice candidates over 268 windows,
+  two orders each): building the window's tables takes 0.09 s per window; per candidate,
+  negotiation takes 0.30 s, and polish plus the router's DRC gate 0.22 s. The oracle check
+  of the acceptance itself takes 9 ms.
+  - **Merged: losing candidates are refused before their polish.** Before polishing, a
+    candidate is checked against what the acceptance needs: no lost connection or critical
+    connection (connectivity alone), and no extra failed net (`lns::can_accept`, through
+    `route_prepared_if`). The polish changes neither, so the check is exact. Results are
+    identical (21 ci records, `bga_256_4l`), and `bga_256_4l` takes 686 s instead of
+    737–758 s.
+  - **Not merged: crossover between the orders.** Where no order is accepted, each net's
+    copper is taken from one of the orders, the copper sets that clear each other (exact
+    hull predicates) are packed, and the mix that routes the most nets is kept.
+    Measured on the 190 refused lattice windows of `bga_256_4l`: in 34 windows the mix
+    routes one more net than the better order, but only in 3 does it route every net of
+    the window. In the other 31 the window's open net, or another, stays open, so the
+    acceptance would still refuse. That is too little for the finishing path a mixed
+    candidate needs (its own polish, stats and gate).
+- **The last open connection of `bga_256_4l` cannot be routed under the default rules.**
+  Both pipelines leave GND to U4's exposed pad (a QFN beside the BGA) open. The pad may only
+  be left along an axis through its centre (INV-ROUTE-2), which runs into the pin rows
+  on every side, and via-in-pad is opt-in (`--allow-via-in-pad`). So 99.7 % is the
+  ceiling for both cores here, and topo can win the record only on equal completion,
+  under strict dominance.
 
 ### KiCad 10 DRC
 
