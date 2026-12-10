@@ -915,8 +915,22 @@ pub fn prepare(board: &Board, cfg: &RouterConfig) -> Result<Prepared, RouteError
 ///
 /// # Errors
 /// [`RouteError`] for invalid boards or impossible lattices.
-#[allow(clippy::too_many_lines)]
 pub fn route_prepared(prep: &Prepared, cfg: &RouterConfig) -> Result<RouteOutcome, RouteError> {
+    route_prepared_if(prep, cfg, &|_, _| true)
+        .map(|o| o.unwrap_or_else(|| unreachable!("every candidate is viable")))
+}
+
+/// Whether a routed candidate (its copper and failed nets, before the gridless polish) can
+/// still be accepted by the caller. The polish changes neither, so a refusal here saves it.
+pub(crate) type Viable<'a> = &'a (dyn Fn(&BoardEdit, &[NetId]) -> bool + Sync);
+
+/// [`route_prepared`], `None` when `viable` refuses the candidate before its polish.
+#[allow(clippy::too_many_lines)]
+pub(crate) fn route_prepared_if(
+    prep: &Prepared,
+    cfg: &RouterConfig,
+    viable: Viable<'_>,
+) -> Result<Option<RouteOutcome>, RouteError> {
     let Prepared {
         grid,
         plan,
@@ -1332,19 +1346,27 @@ pub fn route_prepared(prep: &Prepared, cfg: &RouterConfig) -> Result<RouteOutcom
     // Redundant same-net copper loops go first, so the passes below see a tree.
     tracing::debug!(gate_loop_ms = t2.elapsed().as_secs_f64() * 1e3, "gate loop");
     let open = !failed.is_empty() || !link_rips.is_empty() || per_net.iter().any(|e| !e.3);
-    let mut edit = polish(original, &assemble(&per_net, &links, &escapes), cfg, open);
-    let gate_ms = t2.elapsed().as_secs_f64() * 1e3;
     failed.extend(per_net.iter().filter(|e| !e.3).map(|e| e.0));
     failed.extend(link_rips.iter().copied());
     failed.sort_unstable();
     failed.dedup();
+    let routed = assemble(&per_net, &links, &escapes);
+    let with_stage = |mut edit: BoardEdit| {
+        // Coupled pairs are emitted exactly as built: the gridless passes only see them as
+        // fixed obstacles (they are Existing copper of `original`).
+        edit.new_tracks.splice(0..0, pair_tracks.iter().cloned());
+        edit.new_vias.splice(0..0, stage.vias());
+        edit.new_arcs.splice(0..0, stage.arcs());
+        edit
+    };
+    if !viable(&with_stage(routed.clone()), &failed) {
+        return Ok(None);
+    }
+    let polished = polish(original, &routed, cfg, open);
+    let gate_ms = t2.elapsed().as_secs_f64() * 1e3;
     let Measured { right_angle_bends, near_pad_bends, slivers, via_jogs, via_in_pad, topo } =
-        measure(original, &edit);
-    // Coupled pairs are emitted exactly as built: the gridless passes above only saw them
-    // as fixed obstacles (they are Existing copper of `original`).
-    edit.new_tracks.splice(0..0, pair_tracks.iter().cloned());
-    edit.new_vias.splice(0..0, stage.vias());
-    edit.new_arcs.splice(0..0, stage.arcs());
+        measure(original, &polished);
+    let edit = with_stage(polished);
     let stats = RouteStats {
         pitch,
         grid: (grid.nx, grid.ny, grid.nl()),
@@ -1411,12 +1433,12 @@ pub fn route_prepared(prep: &Prepared, cfg: &RouterConfig) -> Result<RouteOutcom
             })
             .collect(),
     };
-    Ok(RouteOutcome {
+    Ok(Some(RouteOutcome {
         edit,
         stats,
         timings: Timings { legality_ms, negotiation_ms, gate_ms },
         failed,
-    })
+    }))
 }
 
 /// Chooses the lattice pitch and origin.

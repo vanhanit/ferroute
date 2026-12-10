@@ -943,3 +943,23 @@ fn window_reroute_is_off_with_zero_rounds() {
     let out = window::improve_windows(&board, &cfg, start.clone()).expect("windows");
     assert_eq!(out.edit, start.edit);
 }
+
+#[test]
+fn a_refused_candidate_is_skipped_and_an_accepted_one_is_unchanged() {
+    let board = random_board(3, 24);
+    let cfg = exact_cfg();
+    let prep = prepare(&board, &cfg).expect("prepare");
+    let plain = route_prepared(&prep, &cfg).expect("route");
+    let seen = std::sync::Mutex::new(Vec::new());
+    let kept = route_prepared_if(&prep, &cfg, &|_, failed| {
+        seen.lock().expect("lock").push(failed.to_vec());
+        true
+    })
+    .expect("route")
+    .expect("viable");
+    assert_eq!(kept.edit, plain.edit);
+    assert_eq!(kept.failed, plain.failed);
+    // The test sees the failed nets the outcome reports (the polish never changes them).
+    assert_eq!(*seen.lock().expect("lock"), vec![plain.failed]);
+    assert!(route_prepared_if(&prep, &cfg, &|_, _| false).expect("route").is_none());
+}

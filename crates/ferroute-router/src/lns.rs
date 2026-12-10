@@ -18,7 +18,7 @@
 
 use crate::detour;
 use crate::plan::default_pitch;
-use crate::{RouteError, RouteOutcome, RouterConfig, prepare, route_prepared, splitmix64};
+use crate::{RouteError, RouteOutcome, RouterConfig, prepare, route_prepared_if, splitmix64};
 use ferroute_board::{ArcTrack, Board, BoardEdit, LayerSet, NetId, Origin, PadId, Track, Via};
 use ferroute_drc::{DrcConfig, check, quality};
 use ferroute_geom::rng::Rng;
@@ -563,6 +563,38 @@ fn graft_once(
 
 /// `cand`, a re-route of `hood` on the board with every other net's copper fixed, spliced
 /// into `cur` if `mode` accepts the result.
+/// Whether a re-routed candidate (`edit` and `failed` spliced into the current result,
+/// before the gridless polish) can still pass [`accepts`]: the polish changes neither its
+/// failed nets nor its connectivity, so one that already loses on them is refused before
+/// it. Exact (a necessary condition of [`accepts`]), so results never change.
+fn can_accept(
+    board: &Board,
+    mode: Accept,
+    edit: &BoardEdit,
+    failed: &[NetId],
+    cur_m: &Metrics,
+    cur_gate: &Gate,
+) -> bool {
+    match mode {
+        Accept::Pareto => failed.len() <= cur_m.failed,
+        Accept::Toward { .. } => true,
+        Accept::Completion => {
+            let mut after = board.clone();
+            after.apply(edit);
+            let items = ferroute_drc::copper_items(&after);
+            let c = ferroute_drc::connectivity::analyse(&after, &items);
+            let critical = c
+                .unconnected
+                .iter()
+                .filter(|u| ferroute_board::policy::criticality(board, u.net).tier <= 1)
+                .count();
+            critical <= cur_gate.critical_missing
+                && (c.connections_missing < cur_gate.missing
+                    || (c.connections_missing == cur_gate.missing && failed.len() <= cur_m.failed))
+        }
+    }
+}
+
 fn accept_reroute(
     board: &Board,
     cur: &RouteOutcome,
@@ -671,8 +703,13 @@ pub(crate) fn replan_with(
     };
     // Legality, lattice and direct links depend only on `fixed`: built once for all orders.
     let prep = prepare(&fixed, &sub)?;
+    let viable = |edit: &BoardEdit, failed: &[NetId]| {
+        let (edit, failed) = splice(cur, hood, edit, failed);
+        can_accept(board, mode, &edit, &failed, cur_m, cur_gate)
+    };
     let eval = |order: &Vec<NetId>| -> Result<Option<Accepted>, RouteError> {
-        let cand = route_prepared(&prep, &RouterConfig { first: order.clone(), ..sub.clone() })?;
+        let order_cfg = RouterConfig { first: order.clone(), ..sub.clone() };
+        let Some(cand) = route_prepared_if(&prep, &order_cfg, &viable)? else { return Ok(None) };
         Ok(accept_reroute(board, cur, cur_m, cur_gate, hood, &cand, mode))
     };
     // Each order is an independent pure evaluation: chunks run in parallel, but the first
@@ -968,6 +1005,32 @@ mod tests {
         let hood = vec![NetId(0), NetId(1), NetId(3)];
         assert_eq!(topo_window_nets(&pads, hood.clone(), NetId(0)), vec![NetId(0), NetId(1)]);
         assert!(topo_window_nets(&pads, hood, NetId(3)).is_empty());
+    }
+
+    #[test]
+    fn candidates_that_lose_on_connectivity_or_failed_nets_are_refused_before_their_polish() {
+        use super::{Accept, can_accept, gate, measure};
+        use ferroute_board::BoardEdit;
+        use ferroute_board::builder::{BoardBuilder, mm, pt10};
+        let mut b = BoardBuilder::new(mm(30), mm(20), 2);
+        let (x, y) = (b.net("A"), b.net("B"));
+        b.smd2("R1", pt10(100, 50), 0.0, x, y);
+        b.smd2("R2", pt10(200, 150), 90.0, y, x);
+        let board = b.build();
+        let cur = crate::route(&board, &crate::RouterConfig::default()).expect("route");
+        let cur_gate = gate(&board, &cur.edit).expect("clean");
+        let cur_m = measure(&board, &cur.edit, &cur.failed);
+        let ok = |mode, edit: &BoardEdit, failed: &[_]| {
+            can_accept(&board, mode, edit, failed, &cur_m, &cur_gate)
+        };
+        // No copper: connections lost.
+        assert!(!ok(Accept::Completion, &BoardEdit::default(), &[x, y]));
+        // The same copper may still win on its polished quality.
+        assert!(ok(Accept::Completion, &cur.edit, &cur.failed));
+        assert!(ok(Accept::Pareto, &cur.edit, &cur.failed));
+        // One more failed net is never a Pareto improvement.
+        assert!(!ok(Accept::Pareto, &cur.edit, &[x]));
+        assert!(!ok(Accept::Completion, &cur.edit, &[x]));
     }
 
     #[test]
