@@ -11,7 +11,8 @@
 //! partial corridor is then free), in two other orders as fallbacks. With
 //! [`crate::TopoConfig::windows`] a window no order completes gets one more re-route by the
 //! topological core ([`crate::lns::replan_topo`]): its gridless channels pass where no
-//! lattice row fits.
+//! lattice row fits. Power and ground nets (more than 16 pads) stay fixed in it, and their
+//! own open connections get none.
 //!
 //! * Acceptance: strictly more connections complete, none lost by a critical net
 //!   (tier ≤ 1), no new acute angle, oracle gate clean; on equal completion the Pareto rule

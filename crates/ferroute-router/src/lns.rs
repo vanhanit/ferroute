@@ -587,16 +587,28 @@ fn accept_reroute(
 }
 
 /// Nets with more pads than this stay fixed copper in a topological window re-route
-/// ([`replan_topo`]) unless the open connection is theirs: re-routing a power or ground net
-/// wholly costs most of the call (`bga_256_4l`: 4 s against 1 s per window, two more
-/// connections closed in all).
+/// ([`replan_topo`]): re-routing a power or ground net wholly costs most of the call
+/// (`bga_256_4l`: 4 s against 1 s per window, two more connections closed in all). A window
+/// for an open connection of such a net gets no topological re-route at all: on
+/// `bga_484_6l` those took 16 windows of about 100 s each, for one accepted that changed
+/// nothing in the result.
 const TOPO_WINDOW_MAX_PADS: usize = 16;
+
+/// The nets of `hood` a topological window re-route takes (`pads`: pad count per net):
+/// those of at most [`TOPO_WINDOW_MAX_PADS`] pads, none if the failed net `own` has more.
+fn topo_window_nets(pads: &[usize], hood: Vec<NetId>, own: NetId) -> Vec<NetId> {
+    let small = |n: NetId| pads[n.idx()] <= TOPO_WINDOW_MAX_PADS;
+    if !small(own) {
+        return Vec::new();
+    }
+    hood.into_iter().filter(|&n| small(n)).collect()
+}
 
 /// Re-routes `hood` with the topological core (one round on its own, then the lattice for
 /// the nets it leaves incomplete) and returns the result if `mode` accepts it. Gridless
 /// channels can pass where no lattice row fits: the window fallback of
-/// [`crate::TopoConfig::windows`]. Nets of more than [`TOPO_WINDOW_MAX_PADS`] pads other
-/// than `own` (the open connection's net) stay as they are.
+/// [`crate::TopoConfig::windows`]. Nets of more than [`TOPO_WINDOW_MAX_PADS`] pads stay as
+/// they are; if `own` (the open connection's net) is one of them, nothing is tried.
 ///
 /// # Errors
 /// [`RouteError`] from the router.
@@ -611,9 +623,8 @@ pub(crate) fn replan_topo(
     own: NetId,
     mode: Accept,
 ) -> Result<Option<Accepted>, RouteError> {
-    let mut hood = coupled_free(board, cur, hood);
-    let pads = board.pads_by_net();
-    hood.retain(|&n| n == own || pads[n.idx()].len() <= TOPO_WINDOW_MAX_PADS);
+    let pads: Vec<usize> = board.pads_by_net().iter().map(Vec::len).collect();
+    let hood = topo_window_nets(&pads, coupled_free(board, cur, hood), own);
     if hood.is_empty() {
         return Ok(None);
     }
@@ -946,6 +957,17 @@ mod tests {
     /// near-pad bends, s-jogs, self-overlaps, wirelength (µm).
     fn f(vias: u64, s_jogs: u64, wire_um: u64) -> Figures {
         Figures([0, vias, 0, 0, 0, 0, s_jogs, 0, wire_um])
+    }
+
+    #[test]
+    fn topological_windows_take_small_nets_only_and_none_for_a_large_failed_net() {
+        use super::{TOPO_WINDOW_MAX_PADS, topo_window_nets};
+        use ferroute_board::NetId;
+        let mut pads = vec![2; 4];
+        pads[3] = TOPO_WINDOW_MAX_PADS + 1;
+        let hood = vec![NetId(0), NetId(1), NetId(3)];
+        assert_eq!(topo_window_nets(&pads, hood.clone(), NetId(0)), vec![NetId(0), NetId(1)]);
+        assert!(topo_window_nets(&pads, hood, NetId(3)).is_empty());
     }
 
     #[test]
