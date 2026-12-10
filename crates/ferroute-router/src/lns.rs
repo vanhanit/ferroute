@@ -561,6 +561,77 @@ fn graft_once(
     Some(Accepted { out, metrics: m, gate: g })
 }
 
+/// `cand`, a re-route of `hood` on the board with every other net's copper fixed, spliced
+/// into `cur` if `mode` accepts the result.
+fn accept_reroute(
+    board: &Board,
+    cur: &RouteOutcome,
+    cur_m: &Metrics,
+    cur_gate: &Gate,
+    hood: &[NetId],
+    cand: &RouteOutcome,
+    mode: Accept,
+) -> Option<Accepted> {
+    let (edit, failed) = splice(cur, hood, &cand.edit, &cand.failed);
+    let m = measure(board, &edit, &failed);
+    let g = accepts(board, mode, &edit, &m, cur_m, cur_gate)?;
+    let old_failed_in_hood = cur.failed.iter().filter(|n| hood.contains(n)).count();
+    let mut out = cur.clone();
+    out.edit = edit;
+    out.failed = failed;
+    out.stats.nets_routed = (cur.stats.nets_routed + cand.stats.nets_routed)
+        .saturating_sub(hood.len().saturating_sub(old_failed_in_hood));
+    out.stats.nets_failed = out.failed.len();
+    out.stats.drc_gate_rips += cand.stats.drc_gate_rips;
+    Some(Accepted { out, metrics: m, gate: g })
+}
+
+/// Nets with more pads than this stay fixed copper in a topological window re-route
+/// ([`replan_topo`]) unless the open connection is theirs: re-routing a power or ground net
+/// wholly costs most of the call (`bga_256_4l`: 4 s against 1 s per window, two more
+/// connections closed in all).
+const TOPO_WINDOW_MAX_PADS: usize = 16;
+
+/// Re-routes `hood` with the topological core (one round on its own, then the lattice for
+/// the nets it leaves incomplete) and returns the result if `mode` accepts it. Gridless
+/// channels can pass where no lattice row fits: the window fallback of
+/// [`crate::TopoConfig::windows`]. Nets of more than [`TOPO_WINDOW_MAX_PADS`] pads other
+/// than `own` (the open connection's net) stay as they are.
+///
+/// # Errors
+/// [`RouteError`] from the router.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn replan_topo(
+    board: &Board,
+    cfg: &RouterConfig,
+    cur: &RouteOutcome,
+    cur_m: &Metrics,
+    cur_gate: &Gate,
+    hood: &[NetId],
+    own: NetId,
+    mode: Accept,
+) -> Result<Option<Accepted>, RouteError> {
+    let mut hood = coupled_free(board, cur, hood);
+    let pads = board.pads_by_net();
+    hood.retain(|&n| n == own || pads[n.idx()].len() <= TOPO_WINDOW_MAX_PADS);
+    if hood.is_empty() {
+        return Ok(None);
+    }
+    let fixed = fixed_board(board, &cur.edit, &hood);
+    let mut sub = RouterConfig {
+        core: crate::Core::Topo,
+        nets: Some(hood.clone()),
+        order_rounds: 0,
+        lns: LnsConfig { rounds: 0, ..cfg.lns },
+        ..cfg.clone()
+    };
+    sub.topo.best_of = false;
+    sub.topo.windows = false;
+    sub.topo.rounds = 1;
+    let cand = crate::topo::route(&fixed, &sub)?;
+    Ok(accept_reroute(board, cur, cur_m, cur_gate, &hood, &cand, mode))
+}
+
 /// Re-routes `hood` in each of the priority orders `tries` (nets not in `hood` are dropped
 /// from them); returns the first result accepted under `mode`, in sequence.
 #[allow(clippy::too_many_arguments)]
@@ -591,18 +662,7 @@ pub(crate) fn replan_with(
     let prep = prepare(&fixed, &sub)?;
     let eval = |order: &Vec<NetId>| -> Result<Option<Accepted>, RouteError> {
         let cand = route_prepared(&prep, &RouterConfig { first: order.clone(), ..sub.clone() })?;
-        let (edit, failed) = splice(cur, hood, &cand.edit, &cand.failed);
-        let m = measure(board, &edit, &failed);
-        let Some(g) = accepts(board, mode, &edit, &m, cur_m, cur_gate) else { return Ok(None) };
-        let old_failed_in_hood = cur.failed.iter().filter(|n| hood.contains(n)).count();
-        let mut out = cur.clone();
-        out.edit = edit;
-        out.failed = failed;
-        out.stats.nets_routed = (cur.stats.nets_routed + cand.stats.nets_routed)
-            .saturating_sub(hood.len().saturating_sub(old_failed_in_hood));
-        out.stats.nets_failed = out.failed.len();
-        out.stats.drc_gate_rips += cand.stats.drc_gate_rips;
-        Ok(Some(Accepted { out, metrics: m, gate: g }))
+        Ok(accept_reroute(board, cur, cur_m, cur_gate, hood, &cand, mode))
     };
     // Each order is an independent pure evaluation: chunks run in parallel, but the first
     // accepted order *in sequence* wins, so the result never depends on the thread count.

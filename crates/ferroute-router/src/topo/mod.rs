@@ -56,11 +56,22 @@ pub struct TopoConfig {
     /// Topological rounds (each re-sketches the nets still incomplete around the copper
     /// realised before).
     pub rounds: u32,
+    /// Window re-routes of open connections ([`crate::window`]) also try the topological
+    /// core where no lattice order is accepted (with either core; off by default, the
+    /// engine's core guard turns it on for both of its pipelines).
+    pub windows: bool,
 }
 
 impl Default for TopoConfig {
     fn default() -> Self {
-        Self { relax_rounds: 3, sample: 2_000_000, fallback: true, best_of: true, rounds: 3 }
+        Self {
+            relax_rounds: 3,
+            sample: 2_000_000,
+            fallback: true,
+            best_of: true,
+            rounds: 3,
+            windows: false,
+        }
     }
 }
 

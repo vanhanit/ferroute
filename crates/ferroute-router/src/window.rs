@@ -8,7 +8,10 @@
 //! 2 → 6 → 12 lattice pitches on retry), rips the routed nets whose copper crosses the
 //! window and re-routes them together with the failed net under the usual PathFinder
 //! negotiation, everything else being fixed copper. The failed net is routed first (its
-//! partial corridor is then free), in two other orders as fallbacks.
+//! partial corridor is then free), in two other orders as fallbacks. With
+//! [`crate::TopoConfig::windows`] a window no order completes gets one more re-route by the
+//! topological core ([`crate::lns::replan_topo`]): its gridless channels pass where no
+//! lattice row fits.
 //!
 //! * Acceptance: strictly more connections complete, none lost by a critical net
 //!   (tier ≤ 1), no new acute angle, oracle gate clean; on equal completion the Pareto rule
@@ -22,7 +25,8 @@
 //! * Deterministic: fixed candidate order, first accepted order in sequence wins.
 
 use crate::lns::{
-    Accept, Gate, centre, copper_boxes, coupled_free, gate, measure, refresh_stats, replan_with,
+    Accept, Gate, centre, copper_boxes, coupled_free, gate, measure, refresh_stats, replan_topo,
+    replan_with,
 };
 use crate::plan::default_pitch;
 use crate::{RouteError, RouteOutcome, RouterConfig};
@@ -154,16 +158,13 @@ pub fn improve_windows(
                 out.stats.lns_rounds_run += 1;
                 let t_try = Instant::now();
                 let tries = orders(board, conn.net, &coupled_free(board, &out, &hood));
-                if let Some(acc) = replan_with(
-                    board,
-                    cfg,
-                    &out,
-                    &cur_m,
-                    &cur_gate,
-                    &hood,
-                    &tries,
-                    Accept::Completion,
-                )? {
+                let (m, g) = (&cur_m, &cur_gate);
+                let mut acc =
+                    replan_with(board, cfg, &out, m, g, &hood, &tries, Accept::Completion)?;
+                if acc.is_none() && cfg.topo.windows {
+                    acc = replan_topo(board, cfg, &out, m, g, &hood, conn.net, Accept::Completion)?;
+                }
+                if let Some(acc) = acc {
                     tracing::info!(
                         net = conn.net.0,
                         k,

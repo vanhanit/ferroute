@@ -668,3 +668,37 @@ fn wires_do_not_wrap_around_their_own_pads() {
         assert!(wraps.is_empty(), "seed {seed} n {n} layers {layers}: {wraps:?}");
     }
 }
+
+/// The window re-routes of open connections (`window::improve_windows`) fall back on the
+/// topological core where no lattice order is accepted: its gridless channels close
+/// connections the lattice windows leave open.
+#[test]
+fn topological_windows_close_what_lattice_windows_leave_open() {
+    use crate::{lns, window};
+    let open = |b: &Board, e: &ferroute_board::BoardEdit| {
+        let mut a = b.clone();
+        a.apply(e);
+        check(&a, &DrcConfig::default()).connectivity.connections_missing
+    };
+    let board = random_board(12, 24, 2);
+    let base = RouterConfig {
+        accel: Accel::Cpu,
+        max_iterations: 4,
+        lns: lns::LnsConfig { rounds: 0, ..lns::LnsConfig::default() },
+        ..RouterConfig::default()
+    };
+    let start = crate::route(&board, &base).expect("route");
+    let mut cfg = RouterConfig { lns: lns::LnsConfig::default(), ..base };
+    let lattice = window::improve_windows(&board, &cfg, start.clone()).expect("windows");
+    assert!(open(&board, &lattice.edit) > 0, "the lattice windows must leave some open");
+    cfg.topo.windows = true;
+    let run = |threads: usize| {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().expect("pool");
+        pool.install(|| window::improve_windows(&board, &cfg, start.clone()).expect("windows"))
+    };
+    let (out, again) = (run(1), run(4));
+    assert_eq!(open(&board, &out.edit), 0);
+    assert!(out.failed.is_empty(), "{:?}", out.failed);
+    assert_sound(&board, &out);
+    assert_eq!(out.edit, again.edit, "deterministic across thread counts");
+}

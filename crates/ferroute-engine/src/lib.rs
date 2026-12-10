@@ -293,12 +293,17 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
 /// ([`ferroute_router::topo::TopoConfig::best_of`]) is off in the first: kept lattice copper
 /// would steer the topological pipeline down the lattice's own trajectory (on `mixed_8l`
 /// it then ended identical to the lattice), and the guard already keeps the lattice result
-/// wherever topo's is not better.
+/// wherever topo's is not better. In both, the window re-routes of open connections may
+/// fall back on the topological core ([`ferroute_router::topo::TopoConfig::windows`]):
+/// gridless channels close connections no lattice row reaches (`bga_256_4l`: the lattice
+/// pipeline leaves 10 connections open instead of 16, `bga_484_6l` 1 instead of 2).
 fn guard_pipelines(cfg: &PipelineConfig) -> (PipelineConfig, PipelineConfig) {
     let mut own = cfg.clone();
     own.router.topo.best_of = false;
+    own.router.topo.windows = true;
     let mut lattice = cfg.clone();
     lattice.router.core = ferroute_router::Core::Lattice;
+    lattice.router.topo.windows = true;
     (own, lattice)
 }
 
@@ -1541,7 +1546,8 @@ mod core_guard_tests {
 
     /// The guard compares whole pipelines: topo's own copper in every call (no per-call
     /// lattice pass, which would steer the topo pipeline down the lattice's trajectory)
-    /// against the lattice alone, everything else equal.
+    /// against the lattice alone, everything else equal; in both, window re-routes may fall
+    /// back on the topological core (off for `--core lattice`, which runs no guard).
     #[test]
     fn the_guard_compares_topo_own_pipeline_with_the_lattice_pipeline() {
         let mut cfg = PipelineConfig::default();
@@ -1552,6 +1558,8 @@ mod core_guard_tests {
         assert!(!own.router.topo.best_of);
         assert_eq!(lat.router.core, ferroute_router::Core::Lattice);
         assert_eq!((own.router.max_iterations, lat.router.max_iterations), (17, 17));
+        assert!(own.router.topo.windows && lat.router.topo.windows);
+        assert!(!cfg.router.topo.windows, "off unless the guard runs");
     }
 
     /// A routed result to vary: two parts joined by one net.
