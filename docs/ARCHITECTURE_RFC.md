@@ -256,8 +256,10 @@ members cannot read or write each other's cells, the result equals sequential ro
 * **Hard constraints (exact):** displacement/rotation bounds; courtyard inside the board,
   not intersecting other courtyards on the same side or footprint keep-outs; moved pads
   clear of all other copper and the edge.
-* **Placement grid (INV-PLACE-3):** a translated footprint's anchor always lands on an
-  absolute multiple of the placement grid (`--move-grid`, default 0.1 mm).
+* **Placement grid (INV-PLACE-3):** each anchor coordinate a translation moves lands on
+  an absolute multiple of the placement grid (`--move-grid`, default 0.1 mm); a
+  coordinate it does not move keeps its original, possibly off-grid, value, so a part
+  nudged along a row of pins stays in line with them.
 * **Search:** seeded multi-start annealing (parallel chains, deterministic winner), window
   shrinking with temperature; then routing; then LNS rounds that up-weight failed nets.
 
@@ -498,7 +500,7 @@ option.
 | **INV-ROUTE-1** | *Lattice separation theorem* (below): no base node of one net in a ring of another ⇒ inter-net clearance holds | `debug_assert` + `routing_never_introduces_violations` proptest (400 dense boards in stress mode) |
 | **INV-EDIT-1** | Edits are additive (never delete/modify existing copper) and only move `Movable` footprints within bounds | `BoardEdit::check_invariants`, re-checked by the KiCad writer |
 | **INV-PLACE-1** | Locked/Fixed footprints never move; hard constraints always hold | Nudger proptest |
-| **INV-PLACE-3** | Translated footprints land on the absolute placement grid | `moves_land_on_the_placement_grid` |
+| **INV-PLACE-3** | Each moved coordinate lands on the absolute placement grid; an unmoved one keeps its value | `moved_coordinates_land_on_the_placement_grid` |
 | **INV-ROUTE-2** | Every connection terminates at the pad centre, enters along a pad axis (side midpoint) or 0/45/90° line for circular pads, and every segment is 0°/45°/90° | `tracks_terminate_at_pad_centres_and_stay_octilinear` |
 | **INV-CONN-1** | Connectivity is monotone: a run never disconnects pads that were connected | Additive edits + connectivity analysis |
 | **INV-COST-1** | PathFinder costs are non-negative; `pres_fac` and history are monotone non-decreasing | Construction (all factors ≥ 1, multipliers > 1) |

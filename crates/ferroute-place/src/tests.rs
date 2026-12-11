@@ -138,9 +138,9 @@ proptest::proptest! {
 }
 
 #[test]
-fn moves_land_on_the_placement_grid() {
+fn moved_coordinates_land_on_the_placement_grid() {
     let mut board = stretched();
-    // Put R2 off-grid first: its new position must still be snapped.
+    // Put R2 off-grid first: each coordinate it moves along must still be snapped.
     board.footprints[2].placement.pos =
         board.footprints[2].placement.pos + Point::new(12_345, -6_789);
     board.footprints[2].original = board.footprints[2].placement;
@@ -149,14 +149,33 @@ fn moves_land_on_the_placement_grid() {
         let r = optimize(&board, &PlaceConfig { seed: 3, grid, ..PlaceConfig::default() });
         assert!(!r.moves.is_empty());
         for m in &r.moves {
-            if m.to.pos != m.from.pos {
-                assert_eq!(
-                    (m.to.pos.x % grid, m.to.pos.y % grid),
-                    (0, 0),
-                    "{m:?} off the {grid} nm grid"
-                );
-            }
+            assert!(lands_on_grid(m.from.pos, m.to.pos, grid), "{m:?} off the {grid} nm grid");
         }
+    }
+    assert!(lands_on_grid(Point::new(12_345, 7), Point::new(12_345, 100_000), 100_000));
+    assert!(lands_on_grid(Point::new(12_345, 7), Point::new(-200_000, 7), 100_000));
+    assert!(!lands_on_grid(Point::new(12_345, 7), Point::new(12_345, 8), 100_000));
+}
+
+/// R1 sits 0.05 mm off the 0.1 mm grid, in line with the locked R0. Pulled toward R0 along
+/// the run, it keeps its off-grid y (per-axis grid), so the line survives.
+#[test]
+fn a_move_along_one_axis_keeps_the_other_coordinate() {
+    let mut b = BoardBuilder::new(mm(30), mm(20), 2);
+    let (x, a, y) = (b.net("X"), b.net("A"), b.net("Y"));
+    let r0 = b.smd2("R0", Point::new(5_000_000, 10_250_000), 0.0, x, a);
+    b.mobility(r0, Mobility::Locked);
+    b.smd2("R1", Point::new(8_400_000, 10_250_000), 0.0, a, y);
+    let mut board = b.build();
+    apply_policy(&mut board, &MovePolicy { max_displacement: mm(5), ..MovePolicy::default() });
+    for seed in 1..=4 {
+        let r = optimize(&board, &PlaceConfig { seed, ..PlaceConfig::default() });
+        let m = r.moves.iter().find(|m| m.to.pos != m.from.pos).expect("R1 moves");
+        assert!(m.to.pos.x < m.from.pos.x, "seed {seed}: {m:?}");
+        assert_eq!(m.to.pos.y, 10_250_000, "seed {seed}: {m:?}");
+        let mut after = board.clone();
+        after.apply(&edit_of(&r));
+        assert_eq!(broken_lines(&after), 0, "seed {seed}");
     }
 }
 
@@ -299,9 +318,9 @@ fn colliding_rotation_is_repaired_by_a_shift() {
     assert_eq!((got.pos.x % 100_000, got.pos.y % 100_000), (0, 0));
 }
 
-/// R1 sits in line with the pin it connects to (both off the placement grid). A grid move
-/// toward it would leave the two pads less than a track pitch apart across the run, so
-/// the link needs a step; with `keep_lines` the nudger keeps the line instead.
+/// R1 sits in line with the pin it connects to (both off the placement grid). A step
+/// across the run by less than a track pitch would make the link need a step: with
+/// `keep_lines` the nudger charges it and keeps the line.
 #[test]
 fn nudging_with_keep_lines_never_breaks_a_pad_alignment_by_less_than_a_track_pitch() {
     let mut b = BoardBuilder::new(mm(30), mm(20), 2);
@@ -314,10 +333,19 @@ fn nudging_with_keep_lines_never_breaks_a_pad_alignment_by_less_than_a_track_pit
     let class = &board.rules.classes[0];
     let pitch = class.track_width + class.clearance;
     assert_eq!(broken_lines(&board), 0);
-    let free = optimize(&board, &PlaceConfig { seed: 1, ..PlaceConfig::default() });
-    let mut moved = board.clone();
-    moved.apply(&edit_of(&free));
-    assert_eq!(broken_lines(&moved), 1, "without keep_lines R1 moves off the line");
+    // R1 0.05 mm across the run breaks the line: charged only with keep_lines.
+    let mut cur: Vec<Placement> = board.footprints.iter().map(|f| f.placement).collect();
+    let aligned = cur.clone();
+    cur[1].pos = cur[1].pos + Point::new(0, 50_000);
+    let mut stepped = board.clone();
+    stepped.footprints[1].placement = cur[1];
+    assert_eq!(broken_lines(&stepped), 1);
+    let charge = |keep_lines: bool| {
+        let cfg = PlaceConfig { keep_lines, ..PlaceConfig::default() };
+        let m = Model::new(&board, &cfg);
+        m.cost(&cur).wire_mm - m.cost(&aligned).wire_mm
+    };
+    assert!(charge(false) < 0.1 && charge(true) > 1.0, "{} {}", charge(false), charge(true));
     for seed in 1..=4 {
         let r = optimize(&board, &PlaceConfig { seed, keep_lines: true, ..PlaceConfig::default() });
         let mut after = board.clone();

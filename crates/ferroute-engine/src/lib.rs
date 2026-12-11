@@ -1294,8 +1294,7 @@ mod nudge_tests {
         assert!(!moved.edit.moves.is_empty());
         let grid = PlaceConfig::default().grid;
         for m in &moved.edit.moves {
-            assert_eq!(m.to.pos.x % grid, 0, "INV-PLACE-3");
-            assert_eq!(m.to.pos.y % grid, 0, "INV-PLACE-3");
+            assert!(ferroute_place::lands_on_grid(m.from.pos, m.to.pos, grid), "INV-PLACE-3");
         }
     }
 }

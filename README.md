@@ -22,8 +22,8 @@ when moving one resistor half a millimetre would open a channel. ferroute combin
 * **Negotiated congestion (PathFinder)** on a multi-layer octilinear lattice: all nets
   compete for resources with present + history costs, followed by LNS rip-up rounds.
 * **Placement co-optimisation:** explicitly *unlocked* parts (default `R*`, `C*`, `L*`,
-  `FB*`; your globs) are nudged within a bound, onto an absolute placement grid
-  (`--move-grid`), with 90 deg / 180 deg rotations when that helps routing.
+  `FB*`; your globs) are nudged within a bound, each moved coordinate onto an absolute
+  placement grid (`--move-grid`; an unmoved coordinate keeps its value), with 90 deg / 180 deg rotations when that helps routing.
   **Locked footprints never move.**
 * **Clean geometry:** 0/45/90 deg tracks, straightened and de-kinked; every connection
   enters its pad along an axis through the centre and ends exactly at the centre; no acid

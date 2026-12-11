@@ -111,7 +111,7 @@ Update the benchmark baseline only on purpose:
 - [ ] **INV-ROUTE-1** no base node of one net inside another net's ring; `routing_never_introduces_violations` proptest green; `drc_gate_rips == 0`.
 - [ ] **INV-EDIT-1** edits are additive except an explicit user rip-up of unlocked existing tracks/vias/arcs (`--ripup-all` / `--ripup-nets`; `RemovedItems::check_invariants`); only `Movable` footprints move, within bounds (`BoardEdit::check_invariants`).
 - [ ] **INV-PLACE-1** locked/fixed parts never move; nudged parts satisfy every hard constraint.
-- [ ] **INV-PLACE-3** translated footprints land on the absolute placement grid (`PlaceConfig::grid`, `--move-grid`).
+- [ ] **INV-PLACE-3** each coordinate a translation moves lands on the absolute placement grid (`PlaceConfig::grid`, `--move-grid`); a coordinate it does not move keeps its original value (`ferroute_place::lands_on_grid`).
 - [ ] **INV-ROUTE-2** every routed connection ends exactly at the pad centre, crosses the pad edge on an axis through the centre (side midpoint for rectangular pads, any 0/45/90° line for circular pads), and every segment is 0°/45°/90°.
 - [ ] **INV-ROUTE-3** no acid traps: same-net copper never meets at < 90° outside pad/via copper (`ferroute_drc::quality::acute_angles` is empty), and no overlapping same-net copper.
 - [ ] **INV-RULE-1** traces are never narrower than their net's rule width (net class, current-derived or impedance-derived, whichever is widest); per-net clearance, via size and via limits are always honoured.

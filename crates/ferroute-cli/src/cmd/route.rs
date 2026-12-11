@@ -68,7 +68,8 @@ pub struct RouteArgs {
     /// Maximum displacement of a movable footprint.
     #[arg(long, default_value = "2mm", value_parser = parse_length)]
     pub max_move: Coord,
-    /// Placement grid for nudged footprints: moved anchors land on multiples of this step.
+    /// Placement grid for nudged footprints: each moved anchor coordinate lands on a
+    /// multiple of this step (an unmoved coordinate keeps its value).
     #[arg(long, default_value = "0.1mm", value_parser = parse_length)]
     pub move_grid: Coord,
     /// Forbid 90° rotations of movable footprints.

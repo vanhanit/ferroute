@@ -42,29 +42,25 @@ fn assert_no_worse(topo: &PipelineResult, lat: &PipelineResult) {
 }
 
 /// On `ci-s2-small` with nudging (as `ferroute bench` runs it) the topological pipeline
-/// ends longer than the lattice's with fewer vias: at seed 2 4.5 mm longer with four fewer,
-/// at seed 3 8.0 mm longer with four fewer (won by a re-route around one of its vias), at
-/// seed 5 2.3 mm longer with two fewer. Its candidate re-routed toward the lattice's
-/// counts spends vias it has to spare on a shorter path, ends no longer than the
-/// lattice's (seed 2 shorter, seed 5 on other counts better) and no worse on any count,
-/// and the guard keeps it.
+/// alone loses the guard at seeds 3, 5 and 7. Its candidate re-routed toward the
+/// lattice's counts spends vias it has to spare on a shorter path, ends no longer than the
+/// lattice's and no worse on any count, and the guard keeps it.
 #[test]
 fn a_losing_topological_result_is_steered_toward_the_lattice() {
-    for seed in [2, 3, 5] {
+    for seed in [3, 5, 7] {
         let (topo, lat) = nudged_ci_s2_small(seed);
         assert_no_worse(&topo, &lat);
         assert_ne!(topo.edit, lat.edit, "seed {seed}: the guard returned the lattice's copper");
     }
 }
 
-/// At seed 8 the topological pipeline ends 9.1 mm longer with three fewer vias, and its
-/// re-routes toward the lattice's counts alone do not win. Re-routed again with the
-/// lattice's copper as a donor for the neighbourhoods its re-routes cannot improve, it
-/// ends shorter with a via and two via jogs fewer than the lattice's, and the guard keeps
-/// it.
+/// At seed 4 the topological pipeline's re-routes toward the lattice's counts alone do
+/// not win. Re-routed again with the lattice's copper as a donor for the neighbourhoods its
+/// re-routes cannot improve, it ends shorter with fewer slivers, near-pad bends, s-jogs
+/// and self-overlaps than the lattice's, and the guard keeps it.
 #[test]
 fn a_losing_topological_result_may_take_the_lattice_s_copper_for_a_neighbourhood() {
-    let (topo, lat) = nudged_ci_s2_small(8);
+    let (topo, lat) = nudged_ci_s2_small(4);
     assert_no_worse(&topo, &lat);
     assert_ne!(topo.edit, lat.edit, "the guard returned the lattice's copper");
 }
