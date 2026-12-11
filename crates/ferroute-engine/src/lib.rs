@@ -714,6 +714,22 @@ struct Staged {
     trailing_notes: Vec<String>,
 }
 
+/// Connections above which the topological core ranks nudged placements by lattice routes
+/// ([`stage`]): every ci record and `qfn_dense_2l` (138) stay below, the dense BGA and
+/// mixed boards (371–588) above.
+const PROXY_RANK_CONNECTIONS: usize = 200;
+
+/// On a large board the topological core ranks the nudged placements by lattice routes (an
+/// order of magnitude cheaper there) and routes only the winner topologically.
+fn ranks_by_lattice(cfg: &PipelineConfig, board: &Board) -> bool {
+    cfg.router.core == ferroute_router::Core::Topo && connections(board) > PROXY_RANK_CONNECTIONS
+}
+
+/// Connections a board needs: one fewer than the pads of each net.
+fn connections(board: &Board) -> usize {
+    board.pads_by_net().iter().skip(NetId::NONE.idx() + 1).map(|p| p.len().saturating_sub(1)).sum()
+}
+
 /// The router configurations of a pass.
 struct PassRouters {
     /// With the pass's seed.
@@ -781,6 +797,15 @@ fn stage(
     let mut rule_notes = ferroute_board::constraints::resolve(&mut policy_board);
     rule_notes.extend(ferroute_board::policy::rule_notes(&policy_board));
     let PassRouters { full: router_full, windows, router } = PassRouters::of(cfg);
+    let proxy = ranks_by_lattice(cfg, &policy_board);
+    let lattice_of = |r: &RouterConfig| {
+        if proxy {
+            RouterConfig { core: ferroute_router::Core::Lattice, ..r.clone() }
+        } else {
+            r.clone()
+        }
+    };
+    let (rank_router, rank_full) = (lattice_of(&router), lattice_of(&router_full));
     let nudge_with = |from: &Board,
                       weights: Vec<(NetId, f64)>,
                       round: u32,
@@ -801,9 +826,9 @@ fn stage(
         (placed, Some(r))
     };
     let nudge = |from: &Board, weights, round| nudge_with(from, weights, round, false);
-    let ranked = windows.then_some(&router_full);
+    let ranked = windows.then_some(&rank_full);
     let (placed, place) = nudge(&policy_board, Vec::new(), 0);
-    let out = ferroute_router::route(&placed, &router)?;
+    let out = ferroute_router::route(&placed, &rank_router)?;
     let mut best = Candidate {
         moves: moves_between(&policy_board, &placed),
         placed,
@@ -823,7 +848,10 @@ fn stage(
             let (placed, place) = nudge(&best.placed, weights, round);
             let out = ferroute_router::route(
                 &placed,
-                &RouterConfig { seed: cfg.seed.wrapping_add(u64::from(round)), ..router.clone() },
+                &RouterConfig {
+                    seed: cfg.seed.wrapping_add(u64::from(round)),
+                    ..rank_router.clone()
+                },
             )?;
             let mut cand = Candidate {
                 moves: moves_between(&policy_board, &placed),
@@ -844,7 +872,7 @@ fn stage(
     // kept competes too.
     if cfg.nudge.is_some() && ferroute_place::broken_lines(&best.placed) > 0 {
         let (placed, place) = nudge_with(&policy_board, Vec::new(), 0, true);
-        let out = ferroute_router::route(&placed, &router)?;
+        let out = ferroute_router::route(&placed, &rank_router)?;
         let mut lined = Candidate {
             moves: moves_between(&policy_board, &placed),
             placed,
@@ -860,7 +888,7 @@ fn stage(
     }
     if cfg.nudge.is_some() && !best.moves.is_empty() {
         // Nudging may only help: after the LNS rounds, the un-nudged placement competes too.
-        let out = ferroute_router::route(&policy_board, &router)?;
+        let out = ferroute_router::route(&policy_board, &rank_router)?;
         let mut fixed = Candidate {
             moves: Vec::new(),
             placed: policy_board.clone(),
@@ -873,6 +901,10 @@ fn stage(
         if better {
             best = fixed;
         }
+    }
+    if proxy {
+        best.out = ferroute_router::route(&best.placed, &router)?;
+        best.windowed = false;
     }
     if windows && !best.windowed && !best.out.failed.is_empty() {
         best.out = ferroute_router::window::improve_windows(&best.placed, &router_full, best.out)?;
@@ -1343,6 +1375,43 @@ mod line_tests {
             after.pads_by_net()[a.idx()].iter().map(|&p| after.pad_position(p)).collect();
         assert_eq!(pads[0].y, pads[1].y, "R1 stays in line with R0: {pads:?}");
         assert_eq!(ferroute_place::broken_lines(after), 0);
+    }
+}
+
+#[cfg(test)]
+mod proxy_tests {
+    use super::*;
+    use ferroute_board::builder::{BoardBuilder, mm};
+    use ferroute_geom::Point;
+
+    /// A chain of `n` resistors: `n + 1` nets, each pad pair one connection.
+    fn chain(n: usize) -> Board {
+        let mut b = BoardBuilder::new(mm(100), mm(100), 2);
+        let nets: Vec<NetId> = (0..=n).map(|i| b.net(&format!("N{i}"))).collect();
+        for i in 0..n {
+            #[allow(clippy::cast_possible_wrap)]
+            let (x, y) =
+                ((i % 20) as i64 * 4_000_000 + 5_000_000, (i / 20) as i64 * 3_000_000 + 5_000_000);
+            b.smd2(&format!("R{i}"), Point::new(x, y), 0.0, nets[i], nets[i + 1]);
+        }
+        b.build()
+    }
+
+    #[test]
+    fn only_the_topological_core_on_a_large_board_ranks_placements_by_lattice_routes() {
+        let (small, large) = (chain(PROXY_RANK_CONNECTIONS), chain(PROXY_RANK_CONNECTIONS + 1));
+        assert_eq!(connections(&small), PROXY_RANK_CONNECTIONS - 1);
+        assert_eq!(connections(&large), PROXY_RANK_CONNECTIONS);
+        let huge = chain(PROXY_RANK_CONNECTIONS + 2);
+        let cfg = |core| PipelineConfig {
+            router: RouterConfig { core, ..RouterConfig::default() },
+            ..PipelineConfig::default()
+        };
+        let (topo, lattice) =
+            (cfg(ferroute_router::Core::Topo), cfg(ferroute_router::Core::Lattice));
+        assert!(!ranks_by_lattice(&topo, &large));
+        assert!(ranks_by_lattice(&topo, &huge));
+        assert!(!ranks_by_lattice(&lattice, &huge));
     }
 }
 
