@@ -222,7 +222,7 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
     // Wall time of the whole pipeline (escape, plain and pour-repair passes), not only of the
     // winning pass.
     let t0 = Instant::now();
-    let mut res = if cfg.router.core == ferroute_router::Core::Topo && cfg.router.topo.best_of {
+    let mut res = if guards(cfg, board) {
         // The nudge rounds, window re-routes and pour repairs downstream start from
         // different results with each core and can end worse, so the comparison is between
         // whole pipelines (both pure functions of their inputs), run side by side.
@@ -279,6 +279,8 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
             "core guard"
         );
         if keep { topo } else { lat }
+    } else if cfg.router.core == ferroute_router::Core::Topo && cfg.router.topo.best_of {
+        run_passes(board, &guard_pipelines(cfg).1)?
     } else {
         run_passes(board, cfg)?
     };
@@ -714,15 +716,26 @@ struct Staged {
     trailing_notes: Vec<String>,
 }
 
-/// Connections above which the topological core ranks nudged placements by lattice routes
-/// ([`stage`]): every ci record and `qfn_dense_2l` (138) stay below, the dense BGA and
+/// Connections above which a board is large: the core guard runs only the lattice pipeline
+/// ([`guards`]) and a topological pipeline ranks nudged placements by lattice routes
+/// ([`stage`]). Every ci record and `qfn_dense_2l` (138) stay below, the dense BGA and
 /// mixed boards (371–588) above.
-const PROXY_RANK_CONNECTIONS: usize = 200;
+const LARGE_BOARD_CONNECTIONS: usize = 200;
+
+/// Does `run` compare a topological pipeline with the lattice's? Only for the topological
+/// core with its best-of, on a board of at most [`LARGE_BOARD_CONNECTIONS`]. On the larger
+/// dense boards topo's own pipeline never won the guard (the maintainers' decision): they
+/// run the lattice pipeline alone, with its topological windows.
+fn guards(cfg: &PipelineConfig, board: &Board) -> bool {
+    cfg.router.core == ferroute_router::Core::Topo
+        && cfg.router.topo.best_of
+        && connections(board) <= LARGE_BOARD_CONNECTIONS
+}
 
 /// On a large board the topological core ranks the nudged placements by lattice routes (an
 /// order of magnitude cheaper there) and routes only the winner topologically.
 fn ranks_by_lattice(cfg: &PipelineConfig, board: &Board) -> bool {
-    cfg.router.core == ferroute_router::Core::Topo && connections(board) > PROXY_RANK_CONNECTIONS
+    cfg.router.core == ferroute_router::Core::Topo && connections(board) > LARGE_BOARD_CONNECTIONS
 }
 
 /// Connections a board needs: one fewer than the pads of each net.
@@ -1399,10 +1412,10 @@ mod proxy_tests {
 
     #[test]
     fn only_the_topological_core_on_a_large_board_ranks_placements_by_lattice_routes() {
-        let (small, large) = (chain(PROXY_RANK_CONNECTIONS), chain(PROXY_RANK_CONNECTIONS + 1));
-        assert_eq!(connections(&small), PROXY_RANK_CONNECTIONS - 1);
-        assert_eq!(connections(&large), PROXY_RANK_CONNECTIONS);
-        let huge = chain(PROXY_RANK_CONNECTIONS + 2);
+        let (small, large) = (chain(LARGE_BOARD_CONNECTIONS), chain(LARGE_BOARD_CONNECTIONS + 1));
+        assert_eq!(connections(&small), LARGE_BOARD_CONNECTIONS - 1);
+        assert_eq!(connections(&large), LARGE_BOARD_CONNECTIONS);
+        let huge = chain(LARGE_BOARD_CONNECTIONS + 2);
         let cfg = |core| PipelineConfig {
             router: RouterConfig { core, ..RouterConfig::default() },
             ..PipelineConfig::default()
@@ -1412,6 +1425,23 @@ mod proxy_tests {
         assert!(!ranks_by_lattice(&topo, &large));
         assert!(ranks_by_lattice(&topo, &huge));
         assert!(!ranks_by_lattice(&lattice, &huge));
+    }
+
+    #[test]
+    fn only_boards_up_to_the_large_size_run_the_topological_pipeline_in_the_guard() {
+        let (large, huge) =
+            (chain(LARGE_BOARD_CONNECTIONS + 1), chain(LARGE_BOARD_CONNECTIONS + 2));
+        let cfg = |core| PipelineConfig {
+            router: RouterConfig { core, ..RouterConfig::default() },
+            ..PipelineConfig::default()
+        };
+        let topo = cfg(ferroute_router::Core::Topo);
+        assert!(guards(&topo, &large));
+        assert!(!guards(&topo, &huge));
+        assert!(!guards(&cfg(ferroute_router::Core::Lattice), &large));
+        let mut direct = topo;
+        direct.router.topo.best_of = false;
+        assert!(!guards(&direct, &large));
     }
 }
 
