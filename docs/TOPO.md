@@ -446,6 +446,27 @@ lattice).
   pipeline, 5.5× before the third). On the dense suite it is 1.7–7.3× (the lattice
   measured under load; `bga_256_4l` 758 s against 103 s), and it completes more on both
   BGA boards through the topological windows.
+- **Better on every count in total.** The topological pipeline's candidates, summed
+  over the 189 records of ci seeds 1–9, against the lattice pipeline's:
+
+  | count | topo | lattice |
+  |---|---|---|
+  | copper | 38704.7 mm | 39393.7 mm (−1.75 %) |
+  | vias | 1554 | 1590 |
+  | slivers | 33 | 45 |
+  | right angles | 12 | 20 |
+  | via jogs | 334 | 372 |
+  | near-pad bends | 64 | 85 |
+  | s-jogs | 392 | 428 |
+  | self-overlaps | 4509 | 4535 |
+
+  Each candidate is counted after its refinement where it won the guard, and refined
+  candidates hold some of the lattice's grafted copper.
+
+  The guard keeps 164 of the 189 records. Of the 25 it loses:
+  - 20 lose on two or more counts at once, and are trades under strict dominance;
+  - 4 lose on length alone;
+  - 1 loses on via jogs alone.
 - **Completion against copper (decided).** On `bga_256_4l` topo's own pipeline
   completed more connections with much more copper (eight more and 21.1 % more copper at
   the single window budget; four more and 23.9 % more when the cap was decided). The
