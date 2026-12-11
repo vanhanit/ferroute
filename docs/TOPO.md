@@ -823,12 +823,16 @@ and makes it cheaper.
   |---|---|---|---|---|---|---|---|---|
   | every LNS call | 167 | −87.8 mm | −19 | −9 | −18 | −15 | **+27** | 2.8× |
   | refinements only (`Accept::Toward`) | 171 | −22.5 mm | −1 | −5 | **+6** | −7 | −4 | 1.66× |
+  | every call, ≤ 8 per call, no added s-jog | 164 | −58.0 mm | −3 | −7 | −8 | −9 | +1 | 1.87× |
 
   - **Every LNS call** makes the copper shorter and removes vias, but its s-jogs grow:
     the LNS acceptance does not count them. Every accepted re-route also resets the
     patience, so the LNS runs longer.
   - **Refinements only** keeps 7 more records. 16 of the changed records are worse on
     some count, each of them a trade.
+  - **Capped**, with re-routes refused when they add an s-jog: the s-jogs stay level,
+    but the gains shrink and no extra record is kept. 49 changed records are worse on
+    some count.
 
   Neither clears the bar the merged refinements met: no record worse on any count, for a
   modest CPU cost.
