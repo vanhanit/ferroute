@@ -17,6 +17,7 @@
 //!
 //! Floating point is used only for *reporting* (e.g. [`Hull::distance`]) and for
 //! cost heuristics, never for legality decisions.
+#![cfg_attr(test, allow(clippy::disallowed_methods))] // tests compare against std (INV-DET-3)
 
 pub mod arc;
 pub mod boolean;
@@ -116,8 +117,7 @@ impl Point {
             Some(2) => Self::new(-self.x, -self.y),
             Some(3) => Self::new(-self.y, self.x),
             _ => {
-                let r = angle.degrees().to_radians();
-                let (s, c) = r.sin_cos();
+                let (s, c) = detmath::sin_cos_deg(angle.degrees());
                 #[allow(clippy::cast_precision_loss)]
                 let (x, y) = (self.x as f64, self.y as f64);
                 #[allow(clippy::cast_possible_truncation)]

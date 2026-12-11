@@ -129,8 +129,8 @@ pub(crate) fn arc_from_three(start: Point, mid: Point, end: Point) -> Option<Arc
     let ux = (cy * b2 - by * c2) / d;
     let uy = (bx * c2 - cx * b2) / d;
     let r = ferroute_geom::detmath::hypot(ux, uy);
-    let a0 = (-uy).atan2(-ux);
-    let a_end = (cy - uy).atan2(cx - ux);
+    let a0 = ferroute_geom::detmath::atan2(-uy, -ux);
+    let a_end = ferroute_geom::detmath::atan2(cy - uy, cx - ux);
     // Orientation of start -> mid -> end.
     let cross = bx * (cy - by) - by * (cx - bx);
     let tau = std::f64::consts::TAU;
@@ -157,7 +157,7 @@ impl ArcGeom {
     /// Number of chords so that the sagitta stays at most `max_sag` nm.
     pub(crate) fn segments(&self, max_sag: f64) -> usize {
         let ratio = (1.0 - max_sag / self.r).clamp(-1.0, 1.0);
-        let step = 2.0 * ratio.acos();
+        let step = 2.0 * ferroute_geom::detmath::acos(ratio);
         if step <= 1e-6 {
             return 4096;
         }
@@ -170,7 +170,7 @@ impl ArcGeom {
     pub(crate) fn sagitta(&self, n: usize) -> f64 {
         #[allow(clippy::cast_precision_loss)]
         let half = self.sweep.abs() / (2.0 * n as f64);
-        self.r * (1.0 - half.cos())
+        self.r * (1.0 - ferroute_geom::detmath::cos(half))
     }
 
     /// Point on the circle at parameter `k / n` of the sweep, with the radius increased by
@@ -179,11 +179,9 @@ impl ArcGeom {
         #[allow(clippy::cast_precision_loss)]
         let a = self.a0 + self.sweep * (k as f64) / (n as f64);
         let r = self.r + outset;
+        let (s, c) = ferroute_geom::detmath::sin_cos(a);
         #[allow(clippy::cast_possible_truncation)]
-        Point::new(
-            (self.cx + r * a.cos()).round() as Coord,
-            (self.cy + r * a.sin()).round() as Coord,
-        )
+        Point::new((self.cx + r * c).round() as Coord, (self.cy + r * s).round() as Coord)
     }
 }
 
@@ -192,13 +190,14 @@ impl ArcGeom {
 pub(crate) fn circumscribed_polygon(cx: f64, cy: f64, r: f64, n: usize) -> Vec<Point> {
     #[allow(clippy::cast_precision_loss)]
     let nf = n as f64;
-    let rr = r / (std::f64::consts::PI / nf).cos() + 1.0;
+    let rr = r / ferroute_geom::detmath::cos(std::f64::consts::PI / nf) + 1.0;
     (0..n)
         .map(|k| {
             #[allow(clippy::cast_precision_loss)]
             let a = std::f64::consts::TAU * (k as f64) / nf;
+            let (s, c) = ferroute_geom::detmath::sin_cos(a);
             #[allow(clippy::cast_possible_truncation)]
-            Point::new((cx + rr * a.cos()).round() as Coord, (cy + rr * a.sin()).round() as Coord)
+            Point::new((cx + rr * c).round() as Coord, (cy + rr * s).round() as Coord)
         })
         .collect()
 }

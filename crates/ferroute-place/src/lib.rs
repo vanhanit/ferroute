@@ -526,9 +526,12 @@ pub struct Prefilter {
 /// Slack for the integer rounding of rotated points.
 const EXTENT_MARGIN: Coord = 16;
 
+/// `⌈|p|⌉`, exact (integer square root).
 fn norm_ceil(p: Point) -> Coord {
-    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
-    let n = (p.x as f64).hypot(p.y as f64).ceil() as Coord;
+    let n2 = p.norm2();
+    let s = n2.isqrt();
+    #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+    let n = (s + u128::from(s * s < n2)) as Coord;
     n
 }
 

@@ -12,6 +12,7 @@
 //!   ([`negotiate`]),
 //! * and a final gate through the independent DRC oracle (`ferroute-drc`): copper that
 //!   would introduce a violation is never emitted.
+#![cfg_attr(test, allow(clippy::disallowed_methods))] // tests compare against std (INV-DET-3)
 
 pub mod access;
 pub mod batch;

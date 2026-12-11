@@ -9,6 +9,7 @@
 //! Identity: every collection is a dense `Vec` indexed by a typed id
 //! ([`NetId`], [`FootprintId`], [`PadId`], ...). Ids are stable for the lifetime of a
 //! `Board` value; edits never renumber.
+#![cfg_attr(test, allow(clippy::disallowed_methods))] // tests compare against std (INV-DET-3)
 
 use ferroute_geom::{Angle, Coord, Hull, Point, Polygon, Rect};
 use serde::{Deserialize, Serialize};

@@ -357,3 +357,11 @@ fn nudging_with_keep_lines_never_breaks_a_pad_alignment_by_less_than_a_track_pit
         assert_eq!(broken_lines(&after), 0);
     }
 }
+
+#[test]
+fn norm_ceil_is_exact() {
+    // √(10¹⁶ + 1) = 10⁸ + 5·10⁻⁹ rounds to 10⁸ in f64, whose ceiling is one short.
+    assert_eq!(norm_ceil(Point::new(100_000_000, 1)), 100_000_001);
+    assert_eq!(norm_ceil(Point::new(3, -4)), 5);
+    assert_eq!(norm_ceil(Point::new(0, 0)), 0);
+}

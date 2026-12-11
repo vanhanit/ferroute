@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+#![allow(clippy::disallowed_methods)] // tests compare against std (INV-DET-3)
 mod common;
 
 use common::mm;
