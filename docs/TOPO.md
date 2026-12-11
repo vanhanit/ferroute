@@ -866,6 +866,19 @@ and makes it cheaper.
     11 % more runtime.
   - **On the final result only.** Not sound: the result's pours are already refilled
     around its copper.
+- **Where the s-jogs are.** Survey: every fixture and ci board was routed with fixed
+  placement, 37 s-jogs in all.
+  - **Position.** 36 of them lie within 3 mm of a pad, 23 within 1.5 mm, and only one
+    lies within 3 mm of a via.
+  - **Cause.** In the samples checked, two in-line pads are offset by 0.15–0.5 mm, less
+    than a track pitch. Each pad is entered along its axis (INV-ROUTE-2), and a 0/45/90°
+    path can bridge that offset only with a 45° step shorter than the s-jog limit, so the
+    jog is forced.
+  - **Lattice origin.** It already puts the most pad centres on rows
+    (`choose_lattice`).
+
+  So the remaining s-jogs come from the placement (`PlaceConfig::keep_lines` in nudging
+  mode), not from the router.
 - **Other theories tried and not merged** (ci seeds 1–9, against 130 records, 38643.4 mm,
   1606 vias in the returned copper):
   - constrained via minimisation (Hadlock/Pinter-style layer reassignment: a via is
