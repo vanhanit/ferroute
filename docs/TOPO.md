@@ -813,6 +813,25 @@ and makes it cheaper.
   Tried and not merged: the via price doubled instead (one record more than without a
   third pipeline), and both as third and fourth pipelines (one record more than half
   price alone, for another pipeline's time).
+- **Tried and not merged: topological LNS re-routes.** LNS neighbourhoods are re-routed
+  only by the lattice, or grafted. As in the windows, a neighbourhood that no lattice
+  order improves got one topological re-route (`lns::replan_topo`, same acceptance),
+  wherever the guard turns on topological windows. Measured over ci seeds 1–9, against
+  164 records kept, 38623.9 mm and 1562 vias in the returned copper:
+
+  | variant | records kept | copper | vias | slivers | via jogs | near-pad bends | s-jogs | CPU |
+  |---|---|---|---|---|---|---|---|---|
+  | every LNS call | 167 | −87.8 mm | −19 | −9 | −18 | −15 | **+27** | 2.8× |
+  | refinements only (`Accept::Toward`) | 171 | −22.5 mm | −1 | −5 | **+6** | −7 | −4 | 1.66× |
+
+  - **Every LNS call** makes the copper shorter and removes vias, but its s-jogs grow:
+    the LNS acceptance does not count them. Every accepted re-route also resets the
+    patience, so the LNS runs longer.
+  - **Refinements only** keeps 7 more records. 16 of the changed records are worse on
+    some count, each of them a trade.
+
+  Neither clears the bar the merged refinements met: no record worse on any count, for a
+  modest CPU cost.
 - **Other theories tried and not merged** (ci seeds 1–9, against 130 records, 38643.4 mm,
   1606 vias in the returned copper):
   - constrained via minimisation (Hadlock/Pinter-style layer reassignment: a via is
