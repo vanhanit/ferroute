@@ -445,7 +445,8 @@ wire is octilinear, and legality stays the oracle's exact predicates.
   keeps the topological result only if it is clean and either completes more connections
   with no more rule issues and at most 10 % more copper, or is no worse on any count of the flip
   rule, and strictly better on at least one. The counts are open connections, per-net rule issues, wirelength, vias, and each
-  of slivers, right angles, via jogs, near-pad bends, s-jogs and self-overlaps. A clean
+  of slivers, right angles, via jogs, near-pad bends, s-jogs and self-overlaps (a
+  sub-width step counts once, as an s-jog, not also as the overlap of its legs). A clean
   topological result that loses is first steered toward the lattice's counts by LNS
   re-routes and, on the same placement, by grafting the lattice's copper onto
   neighbourhoods its re-routes cannot improve; the result goes through the same guard

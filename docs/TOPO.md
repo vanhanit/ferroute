@@ -419,13 +419,13 @@ lattice).
   (24 against 17) and s-jogs (453 against 419). On the nudged ci boards it trades the
   other way from the lattice: 4–7 fewer vias for 2–8 % more copper, which the guard,
   needing no worse on every count, never accepts (sketch detours, next steps).
-- **`qfn_dense_2l` cannot be won on every count as the rules stand.** The nudger moves
-  the 32 resistors onto the 0.1 mm placement grid (INV-PLACE-3), which leaves them
-  0.05 mm off the QFN pad axes, which sit at .25 and .75 mm. INV-ROUTE-2 puts both pad-edge
-  crossings on the pad axes, so each of these connections needs a jog between its pads.
-  The pads are 0.565 mm apart and the neighbouring nets 0.5 mm away. In that room, every
-  octilinear shape that absorbs an offset narrower than the trace costs at least two
-  defect counts:
+- **`qfn_dense_2l`: two maintainer decisions settled what the rules left open.** The
+  nudger used to move the 32 resistors onto the 0.1 mm placement grid on both axes, which
+  left them 0.05 mm off the QFN pad axes, which sit at .25 and .75 mm. INV-ROUTE-2 puts
+  both pad-edge crossings on the pad axes, so each of these connections needed a jog
+  between its pads. The pads are 0.565 mm apart and the neighbouring nets 0.5 mm away. In
+  that room, every octilinear shape that absorbs an offset narrower than the trace cost
+  at least two defect counts:
 
   | shape | used by | defect counts |
   |---|---|---|
@@ -433,14 +433,32 @@ lattice).
   | V | lattice, at nearly all of its 18 right angles | two s-jogs and a right angle |
   | trapezoid | neither | two s-jogs and about 0.1 mm of copper |
 
-  Topo's step is shorter and has no right angle, and the lattice's mix has fewer
-  overlaps, so neither result is no worse on every count. Topo could win this board
-  outright only under one of these changes, each for the maintainers to decide:
-  - a self-overlap metric that does not count a sub-width step the s-jog count already
-    counts;
-  - a placement rule that keeps facing pads aligned;
-  - a flip rule that weighs the counts together (the engine's quality cost already does,
-    and there topo is 14.5 % lower).
+  Neither result was no worse on every count. The maintainers decided:
+  - **Count once** (`router::topology::audit`): a sub-width step already counted as an
+    s-jog is no longer also a self-overlap (the oracle's `quality` report already counted
+    it once). Alone, this lets topo's own copper win the guard: 532.0 against 546.8 mm,
+    34 vias each, counts `[4, 0, 17, 5, 37, 6]` against `[4, 0, 23, 6, 38, 7]` (slivers,
+    right angles, via jogs, near-pad bends, s-jogs, self-overlaps). Over ci seeds 1–9 the
+    guard keeps 164 → 167 records; returned copper −1.1 mm, −2 vias, −2 right angles,
+    −2 via jogs, −2 s-jogs (5 records better, 2 trades: `bus_match` at seed 1 +3.9 mm for
+    one s-jog fewer and one via jog more).
+  - **Per-axis grid** (INV-PLACE-3): a move along one axis snaps only that axis; the
+    other keeps its original, possibly off-grid, value (`ferroute_place::lands_on_grid`).
+    With both decisions the lattice pipeline's kept-lines placement (below) wins its
+    pipeline and beats topo's own copper there (541.0 mm, more via jogs and near-pad
+    bends): returned copper 546.8 → 532.2 mm at 34 vias, counts `[6, 1, 23, 5, 24, 6]`
+    (s-jogs 38 → 24, 2 more slivers, one right angle). The nudger still breaks some lines
+    by moving parts across their run, so the kept-lines candidate stays. Over ci seeds
+    1–9 only the three synthetic boards change (the fixtures' parts are on the grid):
+    +0.12 % copper, −27 vias, −13 via jogs, −4 near-pad bends, +4 s-jogs, +1 right angle;
+    the guard keeps 167 → 164. The grid rule leaves boards whose parts all sit on the
+    grid (`bga_256_4l`, `bga_484_6l`) unchanged.
+
+  History: before the decisions, topo's step was shorter and had no right angle, and the
+  lattice's mix had fewer overlaps. The three ways to let topo win were a self-overlap
+  metric that does not count a step the s-jog count already counts (now merged), a
+  placement rule that keeps facing pads aligned (the per-axis grid and the kept-lines
+  candidate), and a flip rule that weighs the counts together (not taken).
 
   **Merged: a placement that keeps such lines competes.** A two-pad net whose pads are
   in line in the input breaks its line if a move leaves them offset across their run by
@@ -452,7 +470,7 @@ lattice).
     near-pad bends 33 → 6, self-overlaps 26 → 8, quality cost −10.7 %; via jogs 19 → 23,
     s-jogs 35 → 38. Runtime 12 → 20 s.
   - Topo's own pipeline keeps its earlier placement (the kept-lines placement leaves a
-    connection open there), so topo's 532.0 mm still loses the guard.
+    connection open there); its 532.0 mm lost the guard until the count-once decision.
   - ci seeds 1–9 and `mixed_8l` are unchanged: no line breaks there. On `bga_256_4l` the
     candidate is tried and refused (31 nets open before the windows), and the result is
     unchanged.
@@ -478,7 +496,7 @@ lattice).
   alone (moving those parts back) gives back the un-nudged placement on `qfn_dense_2l`,
   where every nudged resistor broke its line. A grid rule per axis would keep the line
   without a cost term: a part moved along its run keeps its off-grid coordinate across
-  the run. That changes INV-PLACE-3, which is for the maintainers to decide.
+  the run. The maintainers took that rule (above).
 - **Typical outcome of a round.** On the ci boards, about 55–70 % of the sketched
   connections are realised in the first round, and further rounds recover part of the
   rest. Nets still open after three rounds are routed whole by the lattice. On
