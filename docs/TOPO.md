@@ -223,6 +223,23 @@ count changes). `mixed_8l` returns 2.0 mm less copper with 19 fewer vias, and
 `qfn_dense_2l` 532.2 mm (546.8 mm with the kept-lines placement alone, 557.1 mm before
 it); all four still return the lattice pipeline's result.
 
+**Merged: placements of a large board are ranked by lattice routes.** A stage profile of
+`bga_256_4l` (both pipelines run side by side, 783 s wall) showed the topological
+pipeline at 772 s, 523 s of them in nine topological router calls that only rank nudge
+candidates (nudge rounds, kept lines, un-nudged); the lattice pipeline took 377 s, 289 s
+of them window re-routes. On a board with more than 200 connections
+(`PROXY_RANK_CONNECTIONS`: every ci record has at most 92, `qfn_dense_2l` 138) the
+topological pipeline now ranks those candidates by lattice routes and routes only the
+winner topologically, before its window re-routes:
+
+| board | wall time (s) | returned copper | topo's own pipeline (open / mm / vias) |
+|---|---|---|---|
+| bga_256_4l | 782 → 436 (−44 %) | same | 2 / 1729.0 / 449 → 3 / 1580.0 / 437 |
+| bga_484_6l | 4826 → 3023 (−37 %) | same | 2 / 1484.2 / 639 → 2 / 1506.3 / 619 |
+| mixed_8l | 153 → 151 | same | 0 / 4209.5 / 249 → 0 / 4222.4 / 252 |
+
+(Each pair beside the same stress test.)
+
 - On `bga_256_4l` the lattice pipeline now completes one connection more than topo's
   own (1 open against 2, 370 of 371), with 9.3 % less copper and 27 fewer vias, so the
   completion rule does not apply and the guard keeps it. Topo routes the un-nudged
