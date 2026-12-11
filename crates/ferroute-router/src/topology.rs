@@ -426,7 +426,11 @@ fn audit_with(board: &Board, spot: &mut dyn FnMut(Point, NetId)) -> Audit {
             inc.entry(p.u).or_default().push(k);
             inc.entry(p.v).or_default().push(k);
         }
-        // Self-overlaps: pieces sharing no node whose copper overlaps.
+        let jogs = s_jogs(board, net, &plan, &inc);
+        // Self-overlaps: pieces sharing no node whose copper overlaps. The two neighbours
+        // of a counted s-jog overlap when the step is narrower than the track; that step
+        // counts once, as the s-jog.
+        let steps: BTreeSet<(usize, usize)> = jogs.iter().map(|j| j.sides).collect();
         let hulls: Vec<Hull> = plan.pieces.iter().map(|p| p.track.hull()).collect();
         for (i, a) in plan.pieces.iter().enumerate() {
             for (j, b) in plan.pieces.iter().enumerate().skip(i + 1) {
@@ -435,6 +439,7 @@ fn audit_with(board: &Board, spot: &mut dyn FnMut(Point, NetId)) -> Audit {
                     || a.u == b.v
                     || a.v == b.u
                     || a.v == b.v
+                    || steps.contains(&(i, j))
                 {
                     continue;
                 }
@@ -444,41 +449,50 @@ fn audit_with(board: &Board, spot: &mut dyn FnMut(Point, NetId)) -> Audit {
                 }
             }
         }
-        // S-jogs: a short piece between two degree-2 nodes with opposite turns.
-        let rule = board.rules.class_of(board, net);
-        let short = 2 * (rule.track_width + rule.clearance);
-        for p in &plan.pieces {
-            let (bu, bv) = (&inc[&p.u], &inc[&p.v]);
-            if bu.len() != 2
-                || bv.len() != 2
-                || plan.anchor[p.u as usize]
-                || plan.anchor[p.v as usize]
-            {
-                continue;
-            }
-            #[allow(clippy::cast_possible_truncation)]
-            if p.track.start.dist(p.track.end) >= short as f64 {
-                continue;
-            }
-            let other = |n: u32, own: &Piece| {
-                let k = inc[&n]
-                    .iter()
-                    .copied()
-                    .find(|&k| plan.pieces[k].u != own.u || plan.pieces[k].v != own.v);
-                k.map(|k| &plan.pieces[k].track)
-            };
-            let (Some(a), Some(b)) = (other(p.u, p), other(p.v, p)) else { continue };
-            let dir = |t: &Track, from: Point| {
-                if t.start == from { t.end - t.start } else { t.start - t.end }
-            };
-            let (da, db) = (dir(a, p.track.start), dir(b, p.track.end));
-            let mid = p.track.end - p.track.start;
-            // Turn at B: from -da (incoming) to mid; turn at C: from mid to db.
-            let (t1, t2) = ((-da).cross(mid).signum(), mid.cross(db).signum());
-            if t1 != 0 && t2 != 0 && t1 != t2 {
-                out.s_jogs += 1;
-                spot(p.track.start, net);
-            }
+        for jog in jogs {
+            out.s_jogs += 1;
+            spot(plan.pieces[jog.piece].track.start, net);
+        }
+    }
+    out
+}
+
+/// An s-jog: a short piece between two degree-2 nodes with opposite turns.
+struct Jog {
+    piece: usize,
+    /// The pieces on either side, as an ordered pair of piece indices.
+    sides: (usize, usize),
+}
+
+/// The s-jogs of one net's planned copper, in piece order.
+fn s_jogs(board: &Board, net: NetId, plan: &NetPlan, inc: &BTreeMap<u32, Vec<usize>>) -> Vec<Jog> {
+    let rule = board.rules.class_of(board, net);
+    let short = 2 * (rule.track_width + rule.clearance);
+    let mut out = Vec::new();
+    for (k, p) in plan.pieces.iter().enumerate() {
+        let (bu, bv) = (&inc[&p.u], &inc[&p.v]);
+        if bu.len() != 2 || bv.len() != 2 || plan.anchor[p.u as usize] || plan.anchor[p.v as usize]
+        {
+            continue;
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        if p.track.start.dist(p.track.end) >= short as f64 {
+            continue;
+        }
+        let other = |n: u32| {
+            inc[&n].iter().copied().find(|&o| plan.pieces[o].u != p.u || plan.pieces[o].v != p.v)
+        };
+        let (Some(ka), Some(kb)) = (other(p.u), other(p.v)) else { continue };
+        let (a, b) = (&plan.pieces[ka].track, &plan.pieces[kb].track);
+        let dir = |t: &Track, from: Point| {
+            if t.start == from { t.end - t.start } else { t.start - t.end }
+        };
+        let (da, db) = (dir(a, p.track.start), dir(b, p.track.end));
+        let mid = p.track.end - p.track.start;
+        // Turn at B: from -da (incoming) to mid; turn at C: from mid to db.
+        let (t1, t2) = ((-da).cross(mid).signum(), mid.cross(db).signum());
+        if t1 != 0 && t2 != 0 && t1 != t2 {
+            out.push(Jog { piece: k, sides: (ka.min(kb), ka.max(kb)) });
         }
     }
     out
@@ -609,6 +623,19 @@ mod tests {
         assert_eq!(spots.len(), au.self_overlaps + au.s_jogs);
         assert!(spots.iter().all(|&(_, net)| net == n));
         assert!(spots.iter().any(|&(at, _)| at.dist(p(8.1, 5.23)) < 1e3), "{spots:?}");
+    }
+
+    #[test]
+    fn a_sub_width_step_counts_once_as_an_s_jog() {
+        let (base, n, a, b) = two_pads();
+        // Two 0.05 mm 45° steps between in-line pads: each step's neighbours overlap.
+        let pts = [a, p(10.0, 5.13), p(10.05, 5.18), p(15.0, 5.18), p(15.05, 5.13), b];
+        let edit = BoardEdit { new_tracks: trk(n, 0, &pts), ..BoardEdit::default() };
+        let mut after = base;
+        after.apply(&edit);
+        let au = audit(&after);
+        assert_eq!((au.s_jogs, au.self_overlaps), (2, 0), "{au:?}");
+        assert_eq!(defect_spots(&after).len(), 2);
     }
 
     #[test]
