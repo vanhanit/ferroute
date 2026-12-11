@@ -858,7 +858,27 @@ and makes it cheaper.
     kept topo on 76 records instead of 80, and the returned copper got 0.1 % longer.
     Ranking the diagonal sites after the axis ones instead gave 33 more near-pad bends and
     78 records. Joining a net's islands in Prim order (nearest terminal pair instead of
-    nearest bounding box) was also worse: +0.3 % length and 33 more vias on seeds 2–9;
+    nearest bounding box) was also worse: +0.3 % length and 33 more vias on seeds 2–9.
+    Dog-bone sites ignore the hole clearance: they sit the via's radius plus the clearance
+    from the pad, and are legalised with no net, so where the hole clearance exceeds the
+    clearance plus the annular ring (`qfn_dense_2l`, the BGA boards; never on ci) the via
+    hole is too close to the pad and every dog-bone is dropped. Topo's plane drops then
+    reach triangle-centre sites with a bend beside the via (R1–R4 on `qfn_dense_2l`,
+    where the lattice drops straight out along the pad axis). Tried and not merged:
+    dog-bones that keep the hole clearance. On `qfn_dense_2l` topo's own copper gets
+    shorter with far fewer via jogs (541.0 mm, via jogs 33, s-jogs 19, self-overlaps 14;
+    with every dog-bone moved out: 529.5 mm, 16, 18, 7; with only the axis ones: 514.1 mm
+    and 32 vias instead of 34, 6, 15, 2, against the lattice's 532.2 mm, 23, 24, 6), but
+    it still loses the guard on right angles or near-pad bends, so the returned copper is
+    unchanged. On `bga_256_4l` (fixed placement) topo's first round realises 345 of 372
+    sketched connections instead of 170 of 319, but signal vias at the new sites beside
+    the outer balls wall off the inner planes: pour splits start the repair loop, the run
+    takes 7–10 min instead of 4, and both pipelines lose connections (topo's own 2–4 open
+    instead of 1; the lattice's, whose windows use the topological fallback, 1–2 instead
+    of 1, with 0.5–1.3 % more copper). Ranking the moved dog-bones after the triangle
+    centres, or using them only for plane drops (no layer change), still lost on
+    `bga_256_4l` (2 or 3 open, 9–11 min). The fix needs pour-aware via sites first (the
+    via-pitch neck term of task #31);
   - right angles and near-pad bends at tight break-outs (a sub-width step at a
     break-out now slides clear of the pad: on `qfn_dense_2l` topo's near-pad bends fell
     from 36 to 5). Tried and not merged: a higher 90° bend price in the visibility
