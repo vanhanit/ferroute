@@ -1058,7 +1058,10 @@ and makes it cheaper.
   synthetic boards, but on `bga_256_4l` the total stayed level (413.7 M against 407.8 M
   pops), and the returned copper was the same. Dense pops go to congestion, not to a
   weak bound. Topo's own pipeline took another trajectory there (3 open at 1537.5 mm
-  and 420 vias, against 2 open at 1729.0 mm and 449).
+  and 420 vias, against 2 open at 1729.0 mm and 449). Nor did allocation-free crossing
+  checks in the sketch search's slot scan (a hard search only asks whether a chord
+  crosses, without collecting the blockers): byte-identical, 777 against 782 s on
+  `bga_256_4l`.
 
   Profile of one router call on `bga_256_4l` (`--threads 1`, six topological rounds):
 
