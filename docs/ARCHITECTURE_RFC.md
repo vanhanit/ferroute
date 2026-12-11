@@ -177,7 +177,14 @@ seeds replay across dependency upgrades and platforms.
   gets a state: `BLOCKED`, `FREE`, or `only(net)` — computed with **exact** predicates
   against fixed obstacles: pads, pre-existing copper, drilled holes (hole clearance and
   hole-to-hole), board edge (edge clearance, containment), keep-outs (containment and
-  boundary contact). Policy: no via-in-pad.
+  boundary contact). Policy: no via-in-pad, except as opted in (#18) and in an exposed
+  pad (`Board::is_exposed_pad`: an SMD pad of a net at least four times the area of every
+  other pad of its footprint, with that footprint's pads on all four sides). Its axes run
+  into the pin rows, so a via inside it is its only break-out. That via is a repair: only
+  the window re-route of an open connection at the pad offers it
+  (`RouterConfig::exposed_via_pad`), accepted only if more connections complete. On by
+  default; `--no-via-in-exposed-pads` or `[routing] via_in_exposed_pads = false` turns it
+  off.
 * Optional accelerator field (§6) prunes sites provably far from all obstacles.
 * **Lattice choice** (`choose_lattice`): the origin is aligned *per axis* so the most pad
   centres share a lattice row/column, which gives straight on-axis approaches. The pitch
@@ -458,10 +465,14 @@ wire is octilinear, and legality stays the oracle's exact predicates.
   rule. In both pipelines, a window re-route of an open connection that no lattice order
   completes gets one topological re-route (`TopoConfig::windows`, twice the window budget):
   gridless channels close connections no lattice row reaches (`bga_256_4l` 16 → 1 open).
+  Only boards of at most 200 connections run topo's own pipeline. On the larger dense boards
+  it never won the guard, so they run the lattice pipeline alone, with its topological
+  windows (`guards`, a maintainers' decision). Their results are the same, and the dense
+  suite takes 30.4 min instead of 89.6 min.
 
   At equal completion `--core topo` thus never ends worse than `--core lattice` on any
   count; with more completion it may use up to 10 % more copper. Its cost is runtime: up
-  to 7× the lattice's on the ci records at seed 1 and 1.7–7.3× on the dense suite.
+  to 7× the lattice's on the ci records at seed 1.
 
 **Invariants.**
 * INV-TOPO-1: every topological segment and via is exactly legal against everything placed

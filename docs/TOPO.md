@@ -324,6 +324,35 @@ iterations for windows only trades wins for time.
   (47 against 5): the rubber band hugs each pad's inflated octagon and steps back to its
   line, where the lattice runs past at a pitch's distance.
 
+#### Large boards and exposed pads (maintainers' decisions)
+
+Two decisions closed the last dense gaps.
+
+- **Large boards run the lattice pipeline alone.** On boards of more than 200
+  connections, topo's own pipeline never won the guard. They now run the lattice
+  pipeline alone, with its topological windows (engine `guards`).
+- **Exposed pads take a via, as a repair.** An exposed pad is an SMD pad of a net at least
+  four times the area of every other pad of its footprint, with pads of that footprint on
+  all four sides (`Board::is_exposed_pad`). Such a pad gets a via inside it, but only as
+  the window re-route of its open connection (`RouterConfig::exposed_via_pad`). Even a
+  window holding only the pad's own net is re-routed. The re-route is accepted only if
+  more connections complete.
+
+  Offering that via in every pass was tried first. It kept one connection open on both
+  BGA boards (a signal net instead of GND) with 7.3 % and 2.5 % more copper.
+
+`ferroute bench --suite dense` (seed 1, nudging), 11 December, nothing running beside it:
+
+| board | open | wirelength (mm) | vias | runtime (s) |
+|---|---|---|---|---|
+| bga_256_4l | 1 → 0 | 1581.6 → 1584.8 | 422 → 423 | 436 → 288 |
+| bga_484_6l | 1 → 0 | 1478.2 → 1480.5 | 619 → 619 | 3023 → 1433 |
+| mixed_8l | 0 → 0 | 4131.4 (same) | 276 (same) | 153 → 72 |
+| qfn_dense_2l | 0 → 0 | 532.2 (same) | 34 (same) | 30 → 28 |
+
+The suite takes 30.4 min instead of 89.6 min, and every board is complete and DRC-clean.
+The 21 ci records are byte-identical (bench gate PASS): none has an exposed pad left open.
+
 #### Window re-routes with the topological core
 
 The window re-routes of open connections (`router::window`: rip the nets crossing a
@@ -409,7 +438,8 @@ the router's own default stay lattice-only (ci records byte-identical).
     the window. In the other 31 the window's open net, or another, stays open, so the
     acceptance would still refuse. That is too little for the finishing path a mixed
     candidate needs (its own polish, stats and gate).
-- **The last open connection of `bga_256_4l` cannot be routed under the default rules.**
+- **The last open connection of `bga_256_4l` could not be routed under the rules of the
+  time** (since closed by the exposed-pad via repair, [above](#large-boards-and-exposed-pads-maintainers-decisions)).
   Both pipelines leave GND to U4's exposed pad (a QFN beside the BGA) open. The pad may only
   be left along an axis through its centre (INV-ROUTE-2), which runs into the pin rows
   on every side, and via-in-pad is opt-in (`--allow-via-in-pad`). A 45° exit through

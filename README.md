@@ -42,7 +42,9 @@ when moving one resistor half a millimetre would open a channel. ferroute combin
   routed copper (`--no-refill-zones` to keep them as obstacles); dog-bone **plane fan-out**
   vias inside the net's own fill.
 * **BGA escape planning** and optional **blind / buried / micro vias** (`--via-types`);
-  **via-in-pad** (`--allow-via-in-pad`, filled and capped) and `--micro-in-pad` are opt-in.
+  **via-in-pad** (`--allow-via-in-pad`, filled and capped) and `--micro-in-pad` are opt-in,
+  except in exposed pads (a QFN's centre pad boxed in by its pin rows), whose only
+  break-out is a via inside them (`--no-via-in-exposed-pads` turns that off).
 * **Teardrops** (`--teardrops`, KiCad-native) and **DFM checks** (annular ring, aspect
   ratio, minimum drill, NPTH clearance).
 * **Deterministic:** `--seed` replays a run bit-for-bit across thread counts and
@@ -209,9 +211,11 @@ Useful `route` flags: `--allow-move`, `--movable 'R*,C*,J5'`, `--exclude 'C1*'`,
 `--rules rules.toml`, `--strict-rules`, `--via-types through,blind,micro`,
 `--core topo|lattice` (routing core: topological rubber-band routing, the default, or the
 negotiated-congestion lattice alone; topo completes the nets it leaves open with the
-lattice and never ends worse than a lattice run, which it also makes; also
+lattice and never ends worse than a lattice run, which it also makes; boards of more than
+200 connections run that lattice pipeline alone, with topological window re-routes; also
 `[routing] core = "lattice"` in `--rules`, the flag wins),
-`--allow-via-in-pad`, `--teardrops`, `--no-refill-zones`.
+`--allow-via-in-pad`, `--no-via-in-exposed-pads` (also `[routing] via_in_exposed_pads = false`),
+`--teardrops`, `--no-refill-zones`.
 
 ## Benchmarks
 
