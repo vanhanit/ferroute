@@ -238,7 +238,18 @@ winner topologically, before its window re-routes:
 | bga_484_6l | 4826 → 3023 (−37 %) | same | 2 / 1484.2 / 639 → 2 / 1506.3 / 619 |
 | mixed_8l | 153 → 151 | same | 0 / 4209.5 / 249 → 0 / 4222.4 / 252 |
 
-(Each pair beside the same stress test.)
+(Each pair beside the same stress test.) On a quiet machine afterwards: `bga_256_4l` 345 s,
+`bga_484_6l` 2235 s. A stage profile of `bga_256_4l` now shows both pipelines at about
+300 s, three quarters of the lattice pipeline's in window re-routes (219 s; topo's 151 s,
+plus 96 s for its one topological route).
+
+Tried and not merged: speculative window re-routes. Until a window is accepted the
+state does not change, so the windows the sequential search would try next are known;
+they were tried in parallel batches, the first accepted one in sequence winning (byte-
+identical across thread counts, attempts counted the same). With batches of the thread
+count `bga_256_4l` took 395 s instead of 345 s (the rest of a batch after an accepted
+window is wasted, and both pipelines already share the cores); with batches growing
+1, 2, 4 while windows are refused, 335 s, but `bga_484_6l` 2557 s instead of 2235 s.
 
 - On `bga_256_4l` the lattice pipeline now completes one connection more than topo's
   own (1 open against 2, 370 of 371), with 9.3 % less copper and 27 fewer vias, so the
