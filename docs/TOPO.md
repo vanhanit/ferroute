@@ -251,6 +251,22 @@ count `bga_256_4l` took 395 s instead of 345 s (the rest of a batch after an acc
 window is wasted, and both pipelines already share the cores); with batches growing
 1, 2, 4 while windows are refused, 335 s, but `bga_484_6l` 2557 s instead of 2235 s.
 
+Tried and not merged: skipping repeated windows. After every accepted window the search
+forgets which windows it tried, and on `bga_256_4l` those repeats are most of the window
+time: the lattice pipeline's 155 windows take 229 s, 95 of them repeats (162 s) that win
+24 of its 64 accepted windows. The topological fallback takes two thirds of the time
+(153 s), and wins 16 windows, 15 of them at the smallest growth step, so restricting it
+to the larger windows would lose them. Topo's pipeline: 116 windows, 60 repeats (83 s),
+15 of 51 wins. An exact skip (a refused window's re-routes depend on every net's copper
+but the nets it rips, and acceptance only gets stricter, so a repeat is skipped while
+only copper it rips has changed, still charged to the budget) is byte-identical and
+saves nothing: an accepted window's nets are never a subset of an earlier one's. Rules
+that change the result keep too many repeats or lose wins. Repeating only after an
+accepted window shared a net keeps 70 of the lattice pipeline's 95 repeats and 21 of its
+24 wins, saving 50 s. In topo's pipeline it saves 15 s, and the two pipelines run
+concurrently. Repeating only after an accepted window's copper box met the window's
+saves 7 s: the copper of a BGA's nets spans the array.
+
 - On `bga_256_4l` the lattice pipeline now completes one connection more than topo's
   own (1 open against 2, 370 of 371), with 9.3 % less copper and 27 fewer vias, so the
   completion rule does not apply and the guard keeps it. Topo routes the un-nudged
