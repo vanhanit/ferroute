@@ -836,6 +836,36 @@ and makes it cheaper.
 
   Neither clears the bar the merged refinements met: no record worse on any count, for a
   modest CPU cost.
+- **Tried and not merged: pulling routed copper taut.** The idea comes from rubber-band
+  routing (Dai, SURF): keep a route's topology and pull its geometry taut.
+
+  **How it worked.**
+  - **Runs.** Each single-layer run of routed copper between anchors was the unit. Anchors
+    are pads, vias, junctions and tracks with a T on them.
+  - **Search.** Each run was searched again gridless (`topo::vis` over the
+    clearance-grown octagon corners of the obstacles near it), against everything else
+    (`topo::space`, exact).
+  - **Fixed ends.** The end directions stay: pad stubs and the direction into a via or
+    junction are kept.
+  - **Acceptance.** A run was replaced only if the new path is shorter with no more bends,
+    and adds none of these locally:
+    - a self-overlap;
+    - an avoidable pad bend (own pads grown by the near-pad zone);
+    - an s-jog;
+    - a bend at a via.
+
+    The whole pass was kept only if no count got worse.
+
+  **Results.**
+  - **Slack.** On `demo_2layer` and the ci medium boards the routed runs are 13–16 %
+    longer than straight octilinear lines between their ends.
+  - **Per call.** The pass recovers only 0.05–0.5 % per router call. The rest is forced
+    by obstacles, and `straighten`'s shortcuts already take the free slack.
+  - **In every polish**, on ci seed 1: the returned copper is 2.8 mm shorter (−0.07 %),
+    but with 3 more vias, a right angle and 3 via jogs more (other trajectories), and
+    11 % more runtime.
+  - **On the final result only.** Not sound: the result's pours are already refilled
+    around its copper.
 - **Other theories tried and not merged** (ci seeds 1–9, against 130 records, 38643.4 mm,
   1606 vias in the returned copper):
   - constrained via minimisation (Hadlock/Pinter-style layer reassignment: a via is
