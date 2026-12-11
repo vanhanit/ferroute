@@ -888,6 +888,10 @@ pub enum BoardError {
     Dangling(String),
 }
 
+/// An exposed pad is at least this many times the area of every other pad of its footprint
+/// ([`Board::is_exposed_pad`]).
+pub const EXPOSED_PAD_AREA_RATIO: i128 = 4;
+
 impl Board {
     #[must_use]
     pub fn layer_count(&self) -> u8 {
@@ -968,6 +972,37 @@ impl Board {
                 && self.pad_position(id) == via.pos
                 && self.pad_hull(id).contains_disk(via.pos, via.diameter / 2)
         })
+    }
+
+    /// Is `id` an exposed (thermal) pad? That is an SMD pad of a net, at least
+    /// [`EXPOSED_PAD_AREA_RATIO`] times the area of every other pad of its footprint, with
+    /// pads of that footprint on all four sides (the pin rows around a QFN's centre pad).
+    /// Its axes run into those rows (INV-ROUTE-2), so a via inside it is its break-out.
+    #[must_use]
+    pub fn is_exposed_pad(&self, id: PadId) -> bool {
+        let p = self.pad(id);
+        if p.drill.is_some() || p.layers.is_empty() || p.net == NetId::NONE {
+            return false;
+        }
+        let area = |r: Rect| i128::from(r.width()) * i128::from(r.height());
+        let b = self.pad_hull(id).bbox();
+        let others: Vec<PadId> =
+            self.footprint(p.footprint).pads.iter().copied().filter(|&q| q != id).collect();
+        if others.is_empty()
+            || others
+                .iter()
+                .any(|&q| area(self.pad_hull(q).bbox()) * EXPOSED_PAD_AREA_RATIO > area(b))
+        {
+            return false;
+        }
+        let cs: Vec<Point> = others.iter().map(|&q| self.pad_position(q)).collect();
+        let within = |v: Coord, lo: Coord, hi: Coord| lo <= v && v <= hi;
+        let across_x = |c: &&Point| within(c.y, b.min.y, b.max.y);
+        let across_y = |c: &&Point| within(c.x, b.min.x, b.max.x);
+        cs.iter().filter(across_x).any(|c| c.x > b.max.x)
+            && cs.iter().filter(across_x).any(|c| c.x < b.min.x)
+            && cs.iter().filter(across_y).any(|c| c.y > b.max.y)
+            && cs.iter().filter(across_y).any(|c| c.y < b.min.y)
     }
 
     pub fn pad_ids(&self) -> impl Iterator<Item = PadId> {

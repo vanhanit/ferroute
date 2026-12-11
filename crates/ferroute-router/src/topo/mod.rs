@@ -646,7 +646,6 @@ fn round(
             continue;
         }
         let g = net_geom(work, net);
-        let vip = cfg.via_in_pad && cfg.via_in_pad_nets.as_ref().is_none_or(|v| v.contains(&net));
         let mut islands: Vec<Vec<u32>> = Vec::new();
         for (gi, group) in groups.iter().enumerate() {
             let mut ts: Vec<u32> = Vec::new();
@@ -712,7 +711,7 @@ fn round(
                         core,
                     });
                 }
-                if vip && work.pad(pad).drill.is_none() {
+                if crate::via_in_pad_allowed(cfg, net, pad) && work.pad(pad).drill.is_none() {
                     let other = LayerSet(routable.0 & !work.pad(pad).layers.0);
                     if !other.is_empty() {
                         ts.push(id(&terms));

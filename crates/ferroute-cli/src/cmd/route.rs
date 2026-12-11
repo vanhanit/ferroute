@@ -125,6 +125,11 @@ pub struct RouteArgs {
     /// must be filled and capped (IPC-4761 type VII): an extra fabrication cost.
     #[arg(long)]
     pub allow_via_in_pad: bool,
+    /// Never place a via inside an exposed pad (a QFN's centre pad, whose axes run into the
+    /// pin rows). By default such a pad gets one as its only break-out (also
+    /// `[routing] via_in_exposed_pads = false` in --rules).
+    #[arg(long)]
+    pub no_via_in_exposed_pads: bool,
     /// Via kinds the router may create, comma separated: through, blind, buried, micro
     /// (default through; also `[routing] via_types` in --rules). Blind, buried and micro
     /// vias need HDI fabrication: an extra cost.
@@ -310,6 +315,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
     let mut board = kb.board;
     let mut via_in_pad = a.allow_via_in_pad;
     let mut via_in_pad_budget: Option<u32> = None;
+    let mut via_in_exposed_pads = !a.no_via_in_exposed_pads;
     let mut teardrops = a.teardrops;
     let mut rules_ripup = RipupScope::None;
     let mut rules_pour_nets = false;
@@ -326,6 +332,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
         let rules = parse_rules(&text).with_context(|| format!("in {}", path.display()))?;
         via_in_pad |= rules.via_in_pad();
         via_in_pad_budget = rules.via_in_pad_budget();
+        via_in_exposed_pads &= rules.via_in_exposed_pads();
         if a.via_types.is_empty()
             && let Some(p) = rules.via_policy()
         {
@@ -419,6 +426,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
             accel: a.accel.into(),
             via_in_pad,
             via_in_pad_budget,
+            via_in_exposed_pads,
             via_policy,
             core,
             batch: a.batch.map(|size| ferroute_router::batch::BatchConfig {

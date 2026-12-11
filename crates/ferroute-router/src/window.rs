@@ -32,7 +32,7 @@ use crate::lns::{
 use crate::plan::default_pitch;
 use crate::{RouteError, RouteOutcome, RouterConfig};
 use ferroute_board::policy::criticality;
-use ferroute_board::{Board, NetId};
+use ferroute_board::{Board, NetId, PadId};
 use ferroute_drc::connectivity::Unconnected;
 use ferroute_geom::{Coord, Rect};
 use std::collections::BTreeSet;
@@ -111,6 +111,19 @@ fn queue(board: &Board, g: &Gate) -> Vec<Unconnected> {
     v
 }
 
+/// The exposed pad ([`Board::is_exposed_pad`]) of `conn`'s net at one of its ends, if
+/// [`RouterConfig::via_in_exposed_pads`]: its window re-route may put a via into it.
+fn exposed_end(board: &Board, cfg: &RouterConfig, conn: &Unconnected) -> Option<PadId> {
+    if !cfg.via_in_exposed_pads {
+        return None;
+    }
+    board.pad_ids().find(|&id| {
+        board.pad(id).net == conn.net
+            && board.is_exposed_pad(id)
+            && [conn.a, conn.b].iter().any(|&p| board.pad_hull(id).contains_disk(p, 0))
+    })
+}
+
 /// Improves `out` (a routing of `board`) by window re-routes of its missing connections;
 /// see the module docs. Never returns anything worse than `out`.
 ///
@@ -141,10 +154,14 @@ pub fn improve_windows(
                 break 'search;
             }
             let mut won = false;
+            // A window of the failed net alone re-routes nothing new, unless its exposed pad
+            // may now take a via.
+            let exposed = exposed_end(board, cfg, &conn);
+            let wcfg = &RouterConfig { exposed_via_pad: exposed, ..cfg.clone() };
             for &k in &GROWTH {
                 let hood =
                     hood_of(board, &out, &conn, window_of(&conn, k, pitch), lc.window_max_nets);
-                if hood.len() < 2 {
+                if hood.len() < 2 - usize::from(exposed.is_some()) {
                     continue;
                 }
                 let mut key = hood.clone();
@@ -161,9 +178,10 @@ pub fn improve_windows(
                 let tries = orders(board, conn.net, &coupled_free(board, &out, &hood));
                 let (m, g) = (&cur_m, &cur_gate);
                 let mut acc =
-                    replan_with(board, cfg, &out, m, g, &hood, &tries, Accept::Completion)?;
+                    replan_with(board, wcfg, &out, m, g, &hood, &tries, Accept::Completion)?;
                 if acc.is_none() && cfg.topo.windows {
-                    acc = replan_topo(board, cfg, &out, m, g, &hood, conn.net, Accept::Completion)?;
+                    acc =
+                        replan_topo(board, wcfg, &out, m, g, &hood, conn.net, Accept::Completion)?;
                 }
                 if let Some(acc) = acc {
                     tracing::info!(

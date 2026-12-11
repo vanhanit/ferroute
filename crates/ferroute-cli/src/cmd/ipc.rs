@@ -169,6 +169,7 @@ pub fn run(c: &IpcCommand) -> Result<ExitCode> {
                 rules: rules.clone(),
                 strict_rules: false,
                 allow_via_in_pad: *allow_via_in_pad,
+                no_via_in_exposed_pads: false,
                 via_types: Vec::new(),
                 core: None,
                 micro_in_pad: false,

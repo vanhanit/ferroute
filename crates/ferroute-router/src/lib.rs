@@ -155,6 +155,16 @@ pub struct RouterConfig {
     /// Internal: restrict via-in-pad to these nets (set by the last-resort stage).
     #[serde(default)]
     pub via_in_pad_nets: Option<Vec<NetId>>,
+    /// Allow a via inside an exposed pad ([`Board::is_exposed_pad`]: a QFN's centre pad,
+    /// whose axes run into the pin rows), its only break-out. On by default; filled and
+    /// capped like any via-in-pad. It is a repair: only the window re-route of an open
+    /// connection at such a pad offers it ([`window::improve_windows`]), accepted only if
+    /// more connections complete.
+    #[serde(default = "default_true")]
+    pub via_in_exposed_pads: bool,
+    /// Internal: the exposed pad the current window re-route may put a via into.
+    #[serde(skip)]
+    pub exposed_via_pad: Option<PadId>,
     /// Via kinds the router may create (default: through vias only). Blind, buried and
     /// micro vias occupy only the layers they span, which frees routing space on the
     /// others, but need HDI fabrication (extra cost).
@@ -207,6 +217,18 @@ const fn default_escape() -> bool {
     true
 }
 
+const fn default_true() -> bool {
+    true
+}
+
+/// May `pad` of `net` hold a via? Any SMD pad with [`RouterConfig::via_in_pad`] (only for
+/// the nets of [`RouterConfig::via_in_pad_nets`] when that is set), and the exposed pad a
+/// window re-route repairs ([`RouterConfig::exposed_via_pad`]).
+pub(crate) fn via_in_pad_allowed(cfg: &RouterConfig, net: NetId, pad: PadId) -> bool {
+    (cfg.via_in_pad && cfg.via_in_pad_nets.as_ref().is_none_or(|v| v.contains(&net)))
+        || cfg.exposed_via_pad == Some(pad)
+}
+
 const fn default_order_rounds() -> u32 {
     3
 }
@@ -245,6 +267,8 @@ impl Default for RouterConfig {
             via_in_pad: false,
             via_in_pad_budget: None,
             via_in_pad_nets: None,
+            via_in_exposed_pads: true,
+            exposed_via_pad: None,
             via_policy: ferroute_board::ViaPolicy::default(),
             micro_via_factor: vspan::MICRO_FACTOR,
             span_via_factor: vspan::SPAN_FACTOR,
@@ -1014,7 +1038,7 @@ pub(crate) fn route_prepared_if(
                         (sid as usize) < first || !taken.contains(&(pad, stubs[sid as usize].dir))
                     })
                 });
-                if cfg.via_in_pad && cfg.via_in_pad_nets.as_ref().is_none_or(|v| v.contains(&net)) {
+                if via_in_pad_allowed(cfg, net, pad) {
                     ts.extend(access::via_terminals(
                         board,
                         grid,

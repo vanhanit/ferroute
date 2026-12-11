@@ -963,3 +963,60 @@ fn a_refused_candidate_is_skipped_and_an_accepted_one_is_unchanged() {
     assert_eq!(*seen.lock().expect("lock"), vec![plain.failed]);
     assert!(route_prepared_if(&prep, &cfg, &|_, _| false).expect("route").is_none());
 }
+
+/// A QFN-24-like part whose 2.2 mm GND centre pad is boxed in by signal pins, and a GND
+/// resistor pad beside it on a 2-layer board.
+fn exposed_pad_board() -> Board {
+    use ferroute_board::builder::PadSpec;
+    use ferroute_board::{PadShape, Side};
+    let mut b = BoardBuilder::new(mm(30), mm(30), 2);
+    let gnd = b.net("GND");
+    let rect = |w, h| PadShape::Rect { w, h };
+    let mut pads = vec![PadSpec {
+        number: "25".into(),
+        local_pos: Point::ORIGIN,
+        shape: rect(2_200_000, 2_200_000),
+        drill: None,
+        net: gnd,
+    }];
+    for k in 0..6 {
+        let t = -1_250_000 + 500_000 * k;
+        for (at, shape) in [
+            (Point::new(-1_900_000, t), rect(800_000, 250_000)),
+            (Point::new(1_900_000, t), rect(800_000, 250_000)),
+            (Point::new(t, -1_900_000), rect(250_000, 800_000)),
+            (Point::new(t, 1_900_000), rect(250_000, 800_000)),
+        ] {
+            let net = b.net(&format!("P{}", pads.len()));
+            pads.push(PadSpec {
+                number: pads.len().to_string(),
+                local_pos: at,
+                shape,
+                drill: None,
+                net,
+            });
+        }
+    }
+    b.footprint("U1", Point::new(mm(12), mm(15)), 0.0, Side::Front, &pads);
+    b.smd2("R1", Point::new(mm(20), mm(15)), 0.0, gnd, NetId::NONE);
+    b.build()
+}
+
+#[test]
+fn an_exposed_pad_gets_a_via_inside_it_by_default_in_both_cores() {
+    let board = exposed_pad_board();
+    let ep = board.pad_ids().next().unwrap_or(PadId(0));
+    assert!(board.is_exposed_pad(ep));
+    for core in [Core::Lattice, Core::Topo] {
+        let on = RouterConfig { core, accel: Accel::Cpu, ..RouterConfig::default() };
+        let off = RouterConfig { via_in_exposed_pads: false, ..on.clone() };
+        let out = route(&board, &on).expect("route");
+        assert!(out.failed.is_empty(), "{core:?}: {:?}", out.failed);
+        let mut after = board.clone();
+        after.apply(&out.edit);
+        assert_eq!(out.edit.new_vias.iter().filter(|v| after.via_in_pad(v) == Some(ep)).count(), 1);
+        let rep = check(&after, &DrcConfig::default());
+        assert_eq!(rep.introduced().count(), 0, "{core:?}");
+        assert!(!route(&board, &off).expect("route").failed.is_empty(), "{core:?}");
+    }
+}
