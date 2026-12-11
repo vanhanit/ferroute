@@ -1036,7 +1036,13 @@ and makes it cheaper.
   then negotiated more (the first call's total was unchanged), that call left 32 more
   connections open, and the pipeline ended at 96.7 % instead of 99.7 %. The time has to
   come from cheaper iterations (sketch search effort, incremental overflow), not from
-  fewer.
+  fewer. Also tried and not merged: a tighter A\* bound for sketch searches, the distance
+  to the nearest goal point or crossed tree edge instead of to the goals' bounding box
+  (which is zero anywhere inside a tree's box). It cut sketch pops 15–22 % on the ci
+  synthetic boards, but on `bga_256_4l` the total stayed level (413.7 M against 407.8 M
+  pops), and the returned copper was the same. Dense pops go to congestion, not to a
+  weak bound. Topo's own pipeline took another trajectory there (3 open at 1537.5 mm
+  and 420 vias, against 2 open at 1729.0 mm and 449).
 
   Profile of one router call on `bga_256_4l` (`--threads 1`, six topological rounds):
 
