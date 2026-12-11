@@ -207,6 +207,22 @@ line):
 | mixed_8l | 0 / 0 | 4133.4 / 4227.2 | 295 / 253 | 17 / 2 | 17 / 30 | 181 / 131 | 9 / 15 | 85 / 136 | 20 / 41 |
 | qfn_dense_2l | 0 / 0 | 557.1 / 532.0 | 34 / 34 | 4 / 4 | 18 / 0 | 19 / 17 | 33 / 5 | 35 / 37 | 26 / 37 |
 
+After the count-once and per-axis grid decisions
+([below](#where-the-topological-core-stands)), measured on 11 December in a container that
+runs unchanged records 1.4–1.7× slower, beside a stress test:
+
+| board | open connections | wirelength (mm) | vias | slivers | right angles | via jogs | near-pad bends | s-jogs | self-overlaps | runtime (s) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| bga_256_4l | 1 / 2 | 1581.6 / 1729.0 | 422 / 449 | 34 / 33 | 4 / 2 | 222 / 197 | 13 / 6 | 45 / 22 | 5 / 5 | 819.6 |
+| bga_484_6l | 1 / 2 | 1478.2 / 1484.2 | 619 / 639 | 33 / 29 | 1 / 4 | 214 / 223 | 29 / 33 | 19 / 28 | 0 / 3 | 4826.3 |
+| mixed_8l | 0 / 0 | 4131.4 / 4209.5 | 276 / 249 | 20 / 2 | 10 / 11 | 176 / 126 | 14 / 16 | 81 / 156 | 7 / 23 | 152.8 |
+| qfn_dense_2l | 0 / 0 | 532.2 / 541.0 | 34 / 34 | 6 / 0 | 1 / 0 | 23 / 33 | 5 / 13 | 24 / 19 | 6 / 14 | 29.5 |
+
+The BGA boards return the same copper (their parts sit on the grid; only the overlap
+count changes). `mixed_8l` returns 2.0 mm less copper with 19 fewer vias, and
+`qfn_dense_2l` 532.2 mm (546.8 mm with the kept-lines placement alone, 557.1 mm before
+it); all four still return the lattice pipeline's result.
+
 - On `bga_256_4l` the lattice pipeline now completes one connection more than topo's
   own (1 open against 2, 370 of 371), with 9.3 % less copper and 27 fewer vias, so the
   completion rule does not apply and the guard keeps it. Topo routes the un-nudged
