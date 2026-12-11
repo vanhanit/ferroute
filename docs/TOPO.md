@@ -412,7 +412,10 @@ the router's own default stay lattice-only (ci records byte-identical).
 - **The last open connection of `bga_256_4l` cannot be routed under the default rules.**
   Both pipelines leave GND to U4's exposed pad (a QFN beside the BGA) open. The pad may only
   be left along an axis through its centre (INV-ROUTE-2), which runs into the pin rows
-  on every side, and via-in-pad is opt-in (`--allow-via-in-pad`). So 99.7 % is the
+  on every side, and via-in-pad is opt-in (`--allow-via-in-pad`). A 45° exit through
+  the pad's corner (a hand-routing habit, but outside INV-ROUTE-2) does not fit either:
+  the 2.2 mm pad's diagonal passes 0.088 mm from the corner pins, where a track needs
+  half its width plus 0.2 mm. So 99.7 % is the
   ceiling for both cores here, and topo can win the record only on equal completion,
   under strict dominance.
 
