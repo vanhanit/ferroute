@@ -267,6 +267,17 @@ accepted window shared a net keeps 70 of the lattice pipeline's 95 repeats and 2
 concurrently. Repeating only after an accepted window's copper box met the window's
 saves 7 s: the copper of a BGA's nets spans the array.
 
+Tried and not merged: running a window's topological fallback beside its lattice orders
+(its result counts only where they are all refused). Byte-identical, but 357 s against
+351–360 s: both pipelines' windows run at the same time and already fill the 4 cores,
+so only less work shortens the run. Where that work goes (`bga_256_4l`, 181 topological
+window re-routes, 240 s, 34 accepted): the sketch negotiation takes 97 s, realisation
+45 s, the channel graph 26 s, and setup, polish and the lattice fallback the rest. Every
+one of these calls hands some nets to the lattice fallback, and 27 of the 34 accepted
+come from a partial sketch completed by that fallback, so neither part can be dropped.
+Acceptance is 15–20 % at every negotiation length (2 to 22 iterations), so capping the
+iterations for windows only trades wins for time.
+
 - On `bga_256_4l` the lattice pipeline now completes one connection more than topo's
   own (1 open against 2, 370 of 371), with 9.3 % less copper and 27 fewer vias, so the
   completion rule does not apply and the guard keeps it. Topo routes the un-nudged
