@@ -118,7 +118,7 @@ Update the benchmark baseline only on purpose:
 - [ ] **INV-CONN-1** connectivity never decreases.
 - [ ] **INV-COST-1** PathFinder costs non-negative; present factor and history monotone.
 - [ ] **INV-ACCEL-1** accelerators never change results (legality tables equal with/without).
-- [ ] **INV-DET-1/2/3** parallel == sequential; PRNG stream frozen; no host-libm transcendental in decisions (use `ferroute_geom::detmath`).
+- [ ] **INV-DET-1/2/3** parallel == sequential; PRNG stream frozen; no host-libm transcendental in decisions (use `ferroute_geom::detmath`; clippy `disallowed-methods` enforces it).
 - [ ] **INV-IO-1** KiCad writer touches only edited nodes; same input ⇒ byte-identical output.
 - [ ] **INV-TOPO-1/2** (`--core topo`, the default) topological copper is exactly legal against everything placed before it; the sketch stays planar (`topo_never_introduces_violations`, `sketch_stays_planar_*` green).
 
@@ -233,7 +233,7 @@ Completion and DRC come first; within that, every result must look hand-tuned:
 | 30 | ✅ Blind / buried / micro vias (opt-in `--via-types`, `[routing] via_types`; span-specific legality/reservation, KiCad 10 via kinds, microvia sizes, per-span DRC/DFM, HDI cost note; bga_256_4l 75.5 % → 97.8 %, KiCad DRC clean). Next: `micro_in_pad` (parsed, not yet used by the router); span search ~2.9× slower than through-only; let #29 escapes choose via kinds | Lead + worker | done |
 | 31 | Pour continuity: ✅ `drc::refill::pour_splits` (split detection + cutter set), `router::pour` (soft pour-layer / avoid-region costs), engine repair loop (≤ 3 extra passes, best split-free wins, else obstacle mode), refill opening with bevel joins (matches KiCad's refill). bga_484_6l fixed 57.5 → 98.1 %. Field board with `--ripup-pour-nets` (GND/+3.3V re-routed from scratch, ~300 plane vias): first pass 94.5 % with split pours, repairs take ~12 min and end on a starved relief the gate refuses — re-routing plane nets from scratch is the weak spot (default `--ripup-all` keeps pour-net copper, so the input's GND/3V3 traces survive as is). Next: via-pitch neck term (bga_256_4l dog-bones at 1.0 mm pitch wall off pours, still falls back at 90.6 %); nudging mode gains nothing yet; repair costs ~28 % runtime on bga_484_6l | Lead + worker | P1 |
 | 13 | Coverage ≥ 85 % per crate: ✅ ipc 96 %, render 93 %, kicad 90 %, dsn 87 %, cli 91 % (IPC mock server tests). Next: re-measure router/engine/drc/board/place/geom | Worker | `make coverage` |
-| 32 | INV-DET-3 audit: host-libm calls remain outside `router::topo` (guarded by `topological_core_calls_no_host_libm`): `geom::Point::rotated` (`sin_cos` for non-quadrant angles), `kicad::util` arc flattening (`atan2`, `acos`, `sin`, `cos`), `kicad::copper` and `place::norm_ceil` (`hypot`). Add IEEE-only `sin`/`cos` to `geom::detmath`, replace them, then enforce workspace-wide with clippy `disallowed-methods` (test code allowed) | Lead + worker | P2 |
+| 32 | ✅ INV-DET-3 audit: `detmath` gained `sin_cos`, `sin_cos_deg` (reduced exactly in degrees), `sin`, `cos` and `acos` (IEEE `+ − × ÷ √` only); `geom::Point::rotated`, `kicad::util` arc flattening and `kicad::copper` use them, `place::norm_ceil` is exact (integer square root; `hypot(..).ceil()` was one short near 10⁸ nm); clippy `disallowed-methods` (`clippy.toml`) rejects the host-libm `f64`/`f32` transcendentals workspace-wide (tests may compare against std) | Lead | done |
 
 ## Environment notes for cloud sessions
 

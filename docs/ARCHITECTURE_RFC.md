@@ -508,7 +508,7 @@ option.
 | **INV-ACCEL-1** | Accelerators never change results | Legality tables equal with/without accelerator (test); routed edit equal for CPU-field vs exact |
 | **INV-DET-1** | Parallel result == sequential result | Thread-pool tests (router, nudger) |
 | **INV-DET-2** | PRNG stream frozen per seed | Golden-value test |
-| **INV-DET-3** | No host-`libm` transcendental in solver decisions | `detmath` (IEEE-only), lint by review |
+| **INV-DET-3** | No host-`libm` transcendental in solver decisions | `detmath` (IEEE-only: `exp`, `ln`, `pow`, `hypot`, `atan`, `atan2`, `acos`, `sin_cos`, `sin_cos_deg`), clippy `disallowed-methods` (`clippy.toml`; tests may compare against std) |
 | **INV-IO-1** | The writer alters only what the edit specifies; untouched subtrees are byte-identical; same inputs ⇒ byte-identical output | `ferroute-kicad` edit tests |
 | **INV-TOPO-1** | Topological copper is exactly legal against everything placed before it | `topo::space` (oracle rules) + `topo_never_introduces_violations` proptest |
 | **INV-TOPO-2** | The topological sketch is planar: same-layer wires of different nets never cross | Combinatorial chord test; `sketch_stays_planar_under_commits_and_rip_ups` |
