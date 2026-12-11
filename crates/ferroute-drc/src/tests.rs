@@ -26,6 +26,26 @@ fn unrouted_board_is_clean_but_incomplete() {
     assert!(r.connectivity.completion().abs() < 1e-12);
 }
 
+/// KiCad joins copper only where it overlaps (`dist² < (r₁ + r₂)²`): copper that merely
+/// touches is two islands, so the oracle must not count it as connected.
+#[test]
+fn copper_that_only_touches_is_not_connected() {
+    let (board, a, bn) = two_resistors();
+    let gap_end = |overlap: i64| {
+        let mut b = board.clone();
+        b.tracks.push(track(pt10(92, 50), pt10(92, 100), a));
+        b.tracks.push(track(
+            Point::new(9_200_000, 10_000_000 + 250_000 - overlap),
+            pt10(92, 150),
+            a,
+        ));
+        b.tracks.push(track(pt10(108, 50), pt10(108, 150), bn));
+        check(&b, &DrcConfig::default()).connectivity.connections_missing
+    };
+    assert_eq!(gap_end(0), 1, "tangent capsules are not joined");
+    assert_eq!(gap_end(1), 0, "a 1 nm overlap joins them");
+}
+
 #[test]
 fn straight_tracks_complete_the_board() {
     let (board, a, bn) = two_resistors();

@@ -465,7 +465,7 @@ fn island_detail(board: &Board, stitch: &[NetId]) -> IslandDetail {
         if a.net == b.net
             && a.net != NetId::NONE
             && a.layers.intersects(b.layers)
-            && a.hull.clearance_violated(&b.hull, 1)
+            && a.hull.clearance_violated(&b.hull, ferroute_drc::connectivity::CONTACT_TOLERANCE)
         {
             uf.union(i, j);
         }
