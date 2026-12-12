@@ -361,7 +361,8 @@ connected. A dog-bone via between two GND balls touched the second ball without 
 it. KiCad joins copper only where it overlaps, but the oracle also counted exact contact.
 The oracle now requires overlap (`connectivity::CONTACT_TOLERANCE = 0`), so the router
 routes those balls. KiCad then reports 0 unconnected, at a cost of 6.0 mm more copper. The
-ci records are unchanged.
+ci records and the four dense records in the table above are unchanged (dense suite re-run
+after the fix).
 
 #### Window re-routes with the topological core
 
