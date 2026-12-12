@@ -868,6 +868,173 @@ pub fn graft_toward(
     Ok(out)
 }
 
+/// Most parts [`cross_toward`] enumerates the mixes of (2ⁿ subsets).
+const CROSS_MAX_PARTS: usize = 16;
+
+/// Partition crossover (Whitley's GPX) of `out` with `donor`, another routing of the same
+/// placed board, toward `rival`'s figures. The nets whose copper differs fall into parts:
+/// two nets share a part when one's copper in either routing comes within clearance of the
+/// other's in the other routing ([`conflicts`]), so each part can take either routing's
+/// copper. Every count but connectivity belongs to one net, so a mix's figures are `out`'s
+/// plus the change of each part taken from `donor`, measured once per part. Of the mixes
+/// that beat `rival` under the strict rule (no figure higher, one lower) the one of the
+/// lowest weighted cost is measured whole and kept if it still beats `rival` and passes
+/// the oracle gate with no more missing connections or acute angles. Otherwise `out` is
+/// returned as it is. Parts holding a coupled pair net keep `out`'s copper.
+#[must_use]
+pub fn cross_toward(
+    board: &Board,
+    mut out: RouteOutcome,
+    rival: &Figures,
+    donor: &RouteOutcome,
+) -> RouteOutcome {
+    let Some(cur_gate) = gate(board, &out.edit) else { return out };
+    let cur_m = measure(board, &out.edit, &out.failed);
+    let base = Figures::of(board, &out.edit, &cur_m);
+    let mut nets: Vec<NetId> = copper_nets(&out.edit).chain(copper_nets(&donor.edit)).collect();
+    nets.extend(out.failed.iter().chain(&donor.failed));
+    nets.sort_unstable();
+    nets.dedup();
+    let diff: Vec<NetId> = nets
+        .into_iter()
+        .filter(|&n| {
+            !same_copper(&out.edit, &donor.edit, n)
+                || out.failed.contains(&n) != donor.failed.contains(&n)
+        })
+        .collect();
+    let at = |n: NetId| diff.binary_search(&n).ok();
+    let mut uf = ferroute_drc::connectivity::UnionFind::new(diff.len());
+    let mut blocked = vec![false; diff.len()];
+    for (i, &n) in diff.iter().enumerate() {
+        let near = conflicts(board, &out, &[n], donor).into_iter().chain(conflicts(
+            board,
+            donor,
+            &[n],
+            &out,
+        ));
+        for m in near {
+            #[allow(clippy::cast_possible_truncation)]
+            match at(m) {
+                Some(j) => {
+                    uf.union(i as u32, j as u32);
+                }
+                None => blocked[i] = true,
+            }
+        }
+    }
+    let free = coupled_free(board, &out, &coupled_free(board, donor, &diff));
+    #[allow(clippy::cast_possible_truncation)]
+    let roots: Vec<u32> = (0..diff.len()).map(|i| uf.find(i as u32)).collect();
+    let bad: BTreeSet<u32> = (0..diff.len())
+        .filter(|&i| blocked[i] || !free.contains(&diff[i]))
+        .map(|i| roots[i])
+        .collect();
+    let mut parts: Vec<(u32, Vec<NetId>)> = Vec::new();
+    for (&r, &n) in roots.iter().zip(&diff).filter(|(r, _)| !bad.contains(r)) {
+        match parts.iter_mut().find(|(q, _)| *q == r) {
+            Some((_, v)) => v.push(n),
+            None => parts.push((r, vec![n])),
+        }
+    }
+    let parts: Vec<Vec<NetId>> = parts.into_iter().map(|(_, v)| v).collect();
+    if parts.is_empty() || parts.len() > CROSS_MAX_PARTS {
+        return out;
+    }
+    let take = |hood: &[NetId]| {
+        let in_hood = |n: NetId| hood.contains(&n);
+        let part = BoardEdit {
+            moves: Vec::new(),
+            new_tracks: donor.edit.new_tracks.iter().filter(|t| in_hood(t.net)).cloned().collect(),
+            new_arcs: donor.edit.new_arcs.iter().filter(|t| in_hood(t.net)).cloned().collect(),
+            new_vias: donor.edit.new_vias.iter().filter(|t| in_hood(t.net)).cloned().collect(),
+            zone_fills: Vec::new(),
+        };
+        let failed: Vec<NetId> = donor.failed.iter().copied().filter(|&n| in_hood(n)).collect();
+        splice(&out, hood, &part, &failed)
+    };
+    let deltas: Vec<[i64; 9]> = parts
+        .par_iter()
+        .map(|p| {
+            let (edit, failed) = take(p);
+            let f = Figures::of(board, &edit, &measure(board, &edit, &failed));
+            #[allow(clippy::cast_possible_wrap)]
+            std::array::from_fn(|k| f.0[k] as i64 - base.0[k] as i64)
+        })
+        .collect();
+    #[allow(clippy::cast_possible_wrap)]
+    let cost = |f: &[i64; 9]| {
+        f[0] * 1_000_000_000 + f[1] * 4000 + f[2..8].iter().sum::<i64>() * 2000 + f[8]
+    };
+    let mut best: Option<(i64, u32)> = None;
+    for mask in 1..(1u32 << parts.len()) {
+        #[allow(clippy::cast_possible_wrap)]
+        let mut f: [i64; 9] = std::array::from_fn(|k| base.0[k] as i64);
+        for (k, d) in deltas.iter().enumerate() {
+            if mask >> k & 1 == 1 {
+                for (a, b) in f.iter_mut().zip(d) {
+                    *a += b;
+                }
+            }
+        }
+        #[allow(clippy::cast_possible_wrap)]
+        let r: [i64; 9] = std::array::from_fn(|k| rival.0[k] as i64);
+        let wins = f.iter().zip(&r).all(|(a, b)| a <= b) && f != r;
+        if wins && best.is_none_or(|(c, _)| cost(&f) < c) {
+            best = Some((cost(&f), mask));
+        }
+    }
+    let Some((_, mask)) = best else { return out };
+    let hood: Vec<NetId> = parts
+        .iter()
+        .enumerate()
+        .filter(|(k, _)| mask >> k & 1 == 1)
+        .flat_map(|(_, p)| p.clone())
+        .collect();
+    let (edit, failed) = take(&hood);
+    let m = measure(board, &edit, &failed);
+    let f = Figures::of(board, &edit, &m);
+    if !f.within(rival) || f == *rival {
+        return out;
+    }
+    let Some(g) = gate(board, &edit) else { return out };
+    if g.missing > cur_gate.missing || g.acute > cur_gate.acute {
+        return out;
+    }
+    let lost = |fl: &[NetId]| fl.iter().filter(|&&n| hood.contains(&n)).count();
+    out.stats.nets_routed =
+        (out.stats.nets_routed + lost(&out.failed)).saturating_sub(lost(&failed));
+    out.edit = edit;
+    out.failed = failed;
+    out.stats.nets_failed = out.failed.len();
+    out.stats.lns_accepted += 1;
+    refresh_stats(board, &mut out, &m);
+    out
+}
+
+/// The nets of `edit`'s new copper (with repeats).
+fn copper_nets(edit: &BoardEdit) -> impl Iterator<Item = NetId> + '_ {
+    edit.new_tracks
+        .iter()
+        .map(|t| t.net)
+        .chain(edit.new_arcs.iter().map(|a| a.net))
+        .chain(edit.new_vias.iter().map(|v| v.net))
+}
+
+/// Whether `a` and `b` hold the same new copper for `net` (as multisets).
+fn same_copper(a: &BoardEdit, b: &BoardEdit, net: NetId) -> bool {
+    fn same<T: PartialEq>(x: &[T], y: &[T], of: impl Fn(&T) -> bool) -> bool {
+        let (xs, ys): (Vec<&T>, Vec<&T>) =
+            (x.iter().filter(|t| of(t)).collect(), y.iter().filter(|t| of(t)).collect());
+        xs.len() == ys.len()
+            && xs.iter().all(|t| {
+                xs.iter().filter(|u| u == &t).count() == ys.iter().filter(|u| *u == t).count()
+            })
+    }
+    same(&a.new_tracks, &b.new_tracks, |t| t.net == net)
+        && same(&a.new_arcs, &b.new_arcs, |t| t.net == net)
+        && same(&a.new_vias, &b.new_vias, |t| t.net == net)
+}
+
 /// The acceptance rule toward `rival` for `out` (measured as `m`): [closer to the
 /// rival](Figures::closer_to), or, once `out` is within the rival on every figure, a strict
 /// improvement of its own figures (closer to all zeros).
@@ -989,6 +1156,63 @@ pub(crate) fn refresh_stats(board: &Board, out: &mut RouteOutcome, m: &Metrics) 
 #[cfg(test)]
 mod tests {
     use super::Figures;
+
+    /// Two two-pad nets 20 mm apart, each routed straight in one routing and with a
+    /// U-detour in the other: the crossover takes each net's straight copper, which beats
+    /// both routings.
+    #[test]
+    fn crossover_takes_each_independent_part_from_the_better_routing() {
+        use crate::RouteOutcome;
+        use ferroute_board::builder::{BoardBuilder, mm, pt10};
+        use ferroute_board::{BoardEdit, LayerId, NetId, Origin, Track};
+        use ferroute_geom::Point;
+        let mut b = BoardBuilder::new(mm(30), mm(40), 2);
+        let (na, nb) = (b.net("A"), b.net("B"));
+        b.smd2("R1", pt10(100, 100), 0.0, na, na);
+        b.smd2("R2", pt10(100, 300), 0.0, nb, nb);
+        let board = b.build();
+        let t = |a: Point, z: Point, net: NetId| Track {
+            start: a,
+            end: z,
+            width: 250_000,
+            layer: LayerId(0),
+            net,
+            locked: false,
+            origin: Origin::Routed,
+        };
+        let straight = |y: i64, net| vec![t(pt10(92, y), pt10(108, y), net)];
+        let detour = |y: i64, net| {
+            vec![
+                t(pt10(92, y), pt10(92, y + 20), net),
+                t(pt10(92, y + 20), pt10(108, y + 20), net),
+                t(pt10(108, y + 20), pt10(108, y), net),
+            ]
+        };
+        let outcome = |tracks: Vec<Track>| RouteOutcome {
+            edit: BoardEdit { new_tracks: tracks, ..BoardEdit::default() },
+            ..RouteOutcome::default()
+        };
+        let out = outcome([straight(100, na), detour(300, nb)].concat());
+        let donor = outcome([detour(100, na), straight(300, nb)].concat());
+        let figures = |o: &RouteOutcome| {
+            Figures::of(&board, &o.edit, &super::measure(&board, &o.edit, &o.failed))
+        };
+        let rival = figures(&donor);
+        let mixed = super::cross_toward(&board, out.clone(), &rival, &donor);
+        let f = figures(&mixed);
+        assert!(f.within(&rival) && f != rival, "{f:?} vs {rival:?}");
+        assert_eq!(mixed.stats.lns_accepted, 1);
+        let mut want = [straight(100, na), straight(300, nb)].concat();
+        let mut got = mixed.edit.new_tracks;
+        let key = |t: &Track| (t.net, t.start.x, t.start.y, t.end.x, t.end.y);
+        want.sort_by_key(key);
+        got.sort_by_key(key);
+        assert_eq!(got, want);
+        // No mix can reach all-zero figures: `out` comes back as it was.
+        let none = super::cross_toward(&board, out.clone(), &Figures([0; 9]), &donor);
+        assert_eq!(none.edit, out.edit);
+        assert_eq!(none.stats.lns_accepted, 0);
+    }
 
     /// Figures in the guard's order: failed, vias, slivers, right angles, via jogs,
     /// near-pad bends, s-jogs, self-overlaps, wirelength (µm).

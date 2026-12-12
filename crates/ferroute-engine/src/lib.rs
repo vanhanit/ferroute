@@ -260,6 +260,15 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
         {
             (topo, keep, closed) = (r, true, true);
         }
+        // Then the best mix of the two candidates' independent parts (partition crossover).
+        let mut crossed = false;
+        if !keep
+            && small_board(cfg, &lat)
+            && let Some(r) = refine_toward(&topo, &lat, Refinement::Cross)?
+            && topo_wins(&r, &lat)
+        {
+            (topo, keep, crossed) = (r, true, true);
+        }
         tracing::debug!(
             topo_missing = topo.metrics.connections_missing,
             topo_cost = topo.route.quality_cost_um(),
@@ -275,6 +284,7 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
             reseeded,
             repriced,
             closed,
+            crossed,
             keep,
             "core guard"
         );
@@ -435,6 +445,9 @@ enum Refinement {
     /// Only the lattice candidate's copper, each graft widened by the nets it collides
     /// with ([`ferroute_router::lns::graft_toward`]).
     Closure,
+    /// The best mix of independent parts of both candidates
+    /// ([`ferroute_router::lns::cross_toward`]).
+    Cross,
 }
 
 /// Steers the topological pipeline's candidate toward the lattice pipeline's counts (see
@@ -464,6 +477,7 @@ fn refine_toward(
         (Refinement::Closure, Some(d)) => {
             ferroute_router::lns::graft_toward(placed, &router, out, &rival, d)?
         }
+        (Refinement::Cross, Some(d)) => ferroute_router::lns::cross_toward(placed, out, &rival, d),
         _ => ferroute_router::lns::improve_toward(placed, &router, out, &rival, donor)?,
     };
     if s.best.out.stats.lns_accepted == accepted {
