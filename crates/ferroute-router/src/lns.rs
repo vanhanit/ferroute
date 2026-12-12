@@ -868,19 +868,25 @@ pub fn graft_toward(
     Ok(out)
 }
 
-/// Most parts [`cross_toward`] enumerates the mixes of (2ⁿ subsets).
-const CROSS_MAX_PARTS: usize = 16;
+/// Largest part whose subsets [`cross_toward`] enumerates; a larger part is taken whole or
+/// not at all.
+const CROSS_MAX_PART_NETS: usize = 12;
+/// Most mixes [`cross_toward`] enumerates; past that each part is taken whole or not at all.
+const CROSS_MAX_MIXES: usize = 1 << 20;
 
-/// Partition crossover (Whitley's GPX) of `out` with `donor`, another routing of the same
-/// placed board, toward `rival`'s figures. The nets whose copper differs fall into parts:
-/// two nets share a part when one's copper in either routing comes within clearance of the
-/// other's in the other routing ([`conflicts`]), so each part can take either routing's
-/// copper. Every count but connectivity belongs to one net, so a mix's figures are `out`'s
-/// plus the change of each part taken from `donor`, measured once per part. Of the mixes
-/// that beat `rival` under the strict rule (no figure higher, one lower) the one of the
-/// lowest weighted cost is measured whole and kept if it still beats `rival` and passes
-/// the oracle gate with no more missing connections or acute angles. Otherwise `out` is
-/// returned as it is. Parts holding a coupled pair net keep `out`'s copper.
+/// Partition crossover (after Whitley's GPX) of `out` with `donor`, another routing of the
+/// same placed board, toward `rival`'s figures. A net whose copper differs may take
+/// `donor`'s copper if every net its `donor` copper comes within clearance of in `out`
+/// (or whose `donor` copper comes within clearance of its copper in `out`) does too
+/// ([`conflicts`]): the nets so linked form parts, and within a part of at most
+/// [`CROSS_MAX_PART_NETS`] nets every set closed under that rule is a legal choice (a
+/// larger part is taken whole or not at all). Every count but connectivity belongs to one
+/// net, so a mix's figures are `out`'s plus the change of each net it takes, measured once
+/// per net. Of the mixes that beat `rival` under the strict rule (no figure higher, one
+/// lower) the one of the lowest weighted cost is measured whole and kept if it still beats
+/// `rival` and passes the oracle gate with no more missing connections or acute angles.
+/// Otherwise `out` is returned as it is. Parts holding a coupled pair net keep `out`'s
+/// copper.
 #[must_use]
 pub fn cross_toward(
     board: &Board,
@@ -905,21 +911,21 @@ pub fn cross_toward(
     let at = |n: NetId| diff.binary_search(&n).ok();
     let mut uf = ferroute_drc::connectivity::UnionFind::new(diff.len());
     let mut blocked = vec![false; diff.len()];
+    // needs[i]: the nets that must come from `donor` too if net i does (net i's copper in
+    // `donor` comes within clearance of theirs in `out`, or theirs in `donor` of net i's
+    // in `out`).
+    let mut needs: Vec<Vec<usize>> = vec![Vec::new(); diff.len()];
     for (i, &n) in diff.iter().enumerate() {
-        let near = conflicts(board, &out, &[n], donor).into_iter().chain(conflicts(
-            board,
-            donor,
-            &[n],
-            &out,
-        ));
-        for m in near {
+        let theirs = conflicts(board, &out, &[n], donor).into_iter().map(|m| (m, true));
+        let ours = conflicts(board, donor, &[n], &out).into_iter().map(|m| (m, false));
+        for (m, forward) in theirs.chain(ours) {
+            let Some(j) = at(m) else {
+                blocked[i] = true;
+                continue;
+            };
             #[allow(clippy::cast_possible_truncation)]
-            match at(m) {
-                Some(j) => {
-                    uf.union(i as u32, j as u32);
-                }
-                None => blocked[i] = true,
-            }
+            uf.union(i as u32, j as u32);
+            if forward { needs[i].push(j) } else { needs[j].push(i) }
         }
     }
     let free = coupled_free(board, &out, &coupled_free(board, donor, &diff));
@@ -929,15 +935,15 @@ pub fn cross_toward(
         .filter(|&i| blocked[i] || !free.contains(&diff[i]))
         .map(|i| roots[i])
         .collect();
-    let mut parts: Vec<(u32, Vec<NetId>)> = Vec::new();
-    for (&r, &n) in roots.iter().zip(&diff).filter(|(r, _)| !bad.contains(r)) {
+    let mut parts: Vec<(u32, Vec<usize>)> = Vec::new();
+    for (i, &r) in roots.iter().enumerate().filter(|(_, r)| !bad.contains(r)) {
         match parts.iter_mut().find(|(q, _)| *q == r) {
-            Some((_, v)) => v.push(n),
-            None => parts.push((r, vec![n])),
+            Some((_, v)) => v.push(i),
+            None => parts.push((r, vec![i])),
         }
     }
-    let parts: Vec<Vec<NetId>> = parts.into_iter().map(|(_, v)| v).collect();
-    if parts.is_empty() || parts.len() > CROSS_MAX_PARTS {
+    let parts: Vec<Vec<usize>> = parts.into_iter().map(|(_, v)| v).collect();
+    if parts.is_empty() {
         return out;
     }
     let take = |hood: &[NetId]| {
@@ -952,44 +958,95 @@ pub fn cross_toward(
         let failed: Vec<NetId> = donor.failed.iter().copied().filter(|&n| in_hood(n)).collect();
         splice(&out, hood, &part, &failed)
     };
-    let deltas: Vec<[i64; 9]> = parts
+    // Every count but connectivity belongs to one net: each net's change is measured once.
+    let used: Vec<usize> = parts.iter().flatten().copied().collect();
+    let measured: Vec<[i64; 9]> = used
         .par_iter()
-        .map(|p| {
-            let (edit, failed) = take(p);
+        .map(|&i| {
+            let (edit, failed) = take(&[diff[i]]);
             let f = Figures::of(board, &edit, &measure(board, &edit, &failed));
             #[allow(clippy::cast_possible_wrap)]
             std::array::from_fn(|k| f.0[k] as i64 - base.0[k] as i64)
         })
         .collect();
+    let mut delta = vec![[0i64; 9]; diff.len()];
+    for (&i, d) in used.iter().zip(measured) {
+        delta[i] = d;
+    }
+    let sum = |nets: &[usize]| -> [i64; 9] {
+        let mut f = [0i64; 9];
+        for &i in nets {
+            for (a, b) in f.iter_mut().zip(&delta[i]) {
+                *a += b;
+            }
+        }
+        f
+    };
+    // Each part's options: the sets of its nets that may come from `donor` (closed under
+    // `needs`), the whole part when it is too large to enumerate; dominated ones dropped.
+    let options_of = |p: &[usize], whole: bool| -> Vec<(Vec<usize>, [i64; 9])> {
+        let mut opts: Vec<(Vec<usize>, [i64; 9])> = vec![(Vec::new(), [0; 9])];
+        if whole || p.len() > CROSS_MAX_PART_NETS {
+            opts.push((p.to_vec(), sum(p)));
+        } else {
+            for mask in 1u32..(1 << p.len()) {
+                let set: Vec<usize> =
+                    (0..p.len()).filter(|&k| mask >> k & 1 == 1).map(|k| p[k]).collect();
+                if set.iter().all(|&i| needs[i].iter().all(|j| set.contains(j))) {
+                    let d = sum(&set);
+                    opts.push((set, d));
+                }
+            }
+        }
+        let dominated = |a: &[i64; 9], b: &[i64; 9]| a.iter().zip(b).all(|(x, y)| x >= y);
+        let mut keep: Vec<(Vec<usize>, [i64; 9])> = Vec::new();
+        for (set, d) in opts {
+            if !keep.iter().any(|(_, e)| dominated(&d, e)) {
+                keep.retain(|(_, e)| !dominated(e, &d));
+                keep.push((set, d));
+            }
+        }
+        keep
+    };
+    let mut options: Vec<Vec<(Vec<usize>, [i64; 9])>> =
+        parts.iter().map(|p| options_of(p, false)).collect();
+    let combos = |o: &[Vec<(Vec<usize>, [i64; 9])>]| {
+        o.iter().try_fold(1usize, |n, v| n.checked_mul(v.len()).filter(|&n| n <= CROSS_MAX_MIXES))
+    };
+    if combos(&options).is_none() {
+        options = parts.iter().map(|p| options_of(p, true)).collect();
+    }
+    if combos(&options).is_none() {
+        return out;
+    }
     #[allow(clippy::cast_possible_wrap)]
     let cost = |f: &[i64; 9]| {
         f[0] * 1_000_000_000 + f[1] * 4000 + f[2..8].iter().sum::<i64>() * 2000 + f[8]
     };
-    let mut best: Option<(i64, u32)> = None;
-    for mask in 1..(1u32 << parts.len()) {
+    #[allow(clippy::cast_possible_wrap)]
+    let r: [i64; 9] = std::array::from_fn(|k| rival.0[k] as i64);
+    let mut pick = vec![0usize; options.len()];
+    let mut best: Option<(i64, Vec<usize>)> = None;
+    loop {
         #[allow(clippy::cast_possible_wrap)]
         let mut f: [i64; 9] = std::array::from_fn(|k| base.0[k] as i64);
-        for (k, d) in deltas.iter().enumerate() {
-            if mask >> k & 1 == 1 {
-                for (a, b) in f.iter_mut().zip(d) {
-                    *a += b;
-                }
+        for (o, &k) in options.iter().zip(&pick) {
+            for (a, b) in f.iter_mut().zip(&o[k].1) {
+                *a += b;
             }
         }
-        #[allow(clippy::cast_possible_wrap)]
-        let r: [i64; 9] = std::array::from_fn(|k| rival.0[k] as i64);
         let wins = f.iter().zip(&r).all(|(a, b)| a <= b) && f != r;
-        if wins && best.is_none_or(|(c, _)| cost(&f) < c) {
-            best = Some((cost(&f), mask));
+        if wins && best.as_ref().is_none_or(|(c, _)| cost(&f) < *c) {
+            best = Some((cost(&f), pick.clone()));
         }
+        // Next mix (mixed-radix counter).
+        let Some(k) = (0..pick.len()).find(|&k| pick[k] + 1 < options[k].len()) else { break };
+        pick[k] += 1;
+        pick[..k].iter_mut().for_each(|p| *p = 0);
     }
-    let Some((_, mask)) = best else { return out };
-    let hood: Vec<NetId> = parts
-        .iter()
-        .enumerate()
-        .filter(|(k, _)| mask >> k & 1 == 1)
-        .flat_map(|(_, p)| p.clone())
-        .collect();
+    let Some((_, pick)) = best else { return out };
+    let hood: Vec<NetId> =
+        options.iter().zip(&pick).flat_map(|(o, &k)| o[k].0.iter().map(|&i| diff[i])).collect();
     let (edit, failed) = take(&hood);
     let m = measure(board, &edit, &failed);
     let f = Figures::of(board, &edit, &m);
