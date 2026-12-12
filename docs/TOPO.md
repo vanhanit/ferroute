@@ -353,6 +353,16 @@ Two decisions closed the last dense gaps.
 The suite takes 30.4 min instead of 89.6 min, and every board is complete and DRC-clean.
 The 21 ci records are byte-identical (bench gate PASS): none has an exposed pad left open.
 
+KiCad 10 DRC (`kicad-cli pcb drc`) on both BGA boards routed by `ferroute route` with fixed
+placement finds no violations. Each board holds one capped via in its exposed pad.
+
+On bga_484_6l, KiCad first reported two GND balls unconnected that the oracle counted as
+connected. A dog-bone via between two GND balls touched the second ball without overlapping
+it. KiCad joins copper only where it overlaps, but the oracle also counted exact contact.
+The oracle now requires overlap (`connectivity::CONTACT_TOLERANCE = 0`), so the router
+routes those balls. KiCad then reports 0 unconnected, at a cost of 6.0 mm more copper. The
+ci records are unchanged.
+
 #### Window re-routes with the topological core
 
 The window re-routes of open connections (`router::window`: rip the nets crossing a
