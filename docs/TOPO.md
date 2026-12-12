@@ -508,6 +508,11 @@ lattice).
   - 20 lose on two or more counts at once, and are trades under strict dominance;
   - 4 lose on length alone;
   - 1 loses on via jogs alone.
+
+  24 of the 25 are better than the lattice on some other count (length, vias or a defect
+  count). Only one is worse wherever the two differ: 2.1 mm longer with 2 more via jogs.
+  10 of the 25 have the lower weighted quality cost. Winning them under strict dominance
+  means improving the worse count without giving up the better one.
 - **Completion against copper (decided).** On `bga_256_4l` topo's own pipeline
   completed more connections with much more copper (eight more and 21.1 % more copper at
   the single window budget; four more and 23.9 % more when the cap was decided). The
