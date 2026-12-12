@@ -492,26 +492,26 @@ lattice).
 
   | count | topo | lattice |
   |---|---|---|
-  | copper | 38704.7 mm | 39393.7 mm (−1.75 %) |
-  | vias | 1554 | 1590 |
+  | copper | 38690.5 mm | 39393.7 mm (−1.79 %) |
+  | vias | 1560 | 1590 |
   | slivers | 33 | 45 |
-  | right angles | 12 | 20 |
-  | via jogs | 334 | 372 |
-  | near-pad bends | 64 | 85 |
-  | s-jogs | 392 | 428 |
-  | self-overlaps | 4509 | 4535 |
+  | right angles | 11 | 20 |
+  | via jogs | 338 | 372 |
+  | near-pad bends | 62 | 85 |
+  | s-jogs | 384 | 428 |
+  | self-overlaps | 4510 | 4535 |
 
-  Each candidate is counted after its refinement where it won the guard, and refined
-  candidates hold some of the lattice's grafted copper.
+  Each candidate is counted after its refinement or crossover where it won the guard.
+  Refined and crossed candidates hold some of the lattice's copper.
 
-  The guard keeps 164 of the 189 records. Of the 25 it loses:
-  - 20 lose on two or more counts at once, and are trades under strict dominance;
+  The guard keeps 169 of the 189 records. Of the 20 it loses:
+  - 15 lose on two or more counts at once, and are trades under strict dominance;
   - 4 lose on length alone;
   - 1 loses on via jogs alone.
 
-  24 of the 25 are better than the lattice on some other count (length, vias or a defect
+  19 of the 20 are better than the lattice on some other count (length, vias or a defect
   count). Only one is worse wherever the two differ: 2.1 mm longer with 2 more via jogs.
-  10 of the 25 have the lower weighted quality cost. Winning them under strict dominance
+  7 of the 20 have the lower weighted quality cost. Winning them under strict dominance
   means improving the worse count without giving up the better one.
 - **Completion against copper (decided).** On `bga_256_4l` topo's own pipeline
   completed more connections with much more copper (eight more and 21.1 % more copper at
@@ -883,6 +883,32 @@ and makes it cheaper.
   Tried and not merged: the via price doubled instead (one record more than without a
   third pipeline), and both as third and fourth pipelines (one record more than half
   price alone, for another pipeline's time).
+- **Partition crossover, last.** Where every refinement loses and both candidates share
+  a placement, the first topological candidate is crossed with the lattice's (engine
+  `Refinement::Cross`, `lns::cross_toward`). This is the partition crossover of genetic
+  algorithms (Whitley's GPX for the travelling salesman).
+
+  How it works:
+  - The nets whose copper differs fall into parts. Two nets share a part when one's copper
+    in either candidate comes within clearance of the other's in the other candidate.
+  - Each part can take either candidate's copper. Every count but connectivity belongs to
+    one net, so a mix's figures are the sum of each part's change, measured once per part.
+  - Up to 16 parts, every mix is enumerated. The cheapest mix that beats the lattice under
+    the strict rule is measured whole, gated by the oracle and finished again.
+
+  Results over ci seeds 1–9, all from 16 crossovers on fixed or shared placements:
+  - The guard keeps 164 → 169 records; the crossovers found a winning mix in 5 of the 16.
+  - The returned copper is 6.5 mm shorter, with a right angle, a near-pad bend and 2
+    self-overlaps fewer. No record is worse on any count, and the via count is unchanged.
+  - The step runs only where the record was lost. It costs a few measurements and one
+    finishing pass, within the run-to-run noise of the ci bench.
+
+  Most crossovers have one to three parts: the copper that differs sits in one congested
+  region. On `demo_2layer-fixed` at seed 2, all eight differing nets are one part, so
+  there is nothing to mix.
+
+  Tried and not merged: also crossing the widened-graft result and the second and third
+  pipelines' candidates. That gave the same 169 records.
 - **Tried and not merged: topological LNS re-routes.** LNS neighbourhoods are re-routed
   only by the lattice, or grafted. As in the windows, a neighbourhood that no lattice
   order improves got one topological re-route (`lns::replan_topo`, same acceptance),

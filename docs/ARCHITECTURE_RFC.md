@@ -459,10 +459,12 @@ wire is octilinear, and legality stays the oracle's exact predicates.
   neighbourhoods its re-routes cannot improve; the result goes through the same guard
   ([`docs/TOPO.md`](TOPO.md#best-of)). Where that loses on a small board, a second
   topological pipeline from a derived seed gets the same guard and refinements, then a
-  third from that seed with vias at half the price, and last
-  the first candidate takes the lattice's copper in grafts widened by the nets it
-  collides with. The refinements go on past a tie with the lattice under the strict
-  rule. In both pipelines, a window re-route of an open connection that no lattice order
+  third from that seed with vias at half the price. Next the first candidate takes the
+  lattice's copper in grafts widened by the nets it collides with. Last, on a shared
+  placement, comes a partition crossover: the differing nets are split into parts that
+  are independent under clearance in both candidates, and the cheapest mix of parts that
+  beats the lattice is kept (`lns::cross_toward`). The refinements go on past a tie with
+  the lattice under the strict rule. In both pipelines, a window re-route of an open connection that no lattice order
   completes gets one topological re-route (`TopoConfig::windows`, twice the window budget):
   gridless channels close connections no lattice row reaches (`bga_256_4l` 16 → 1 open).
   Only boards of at most 200 connections run topo's own pipeline. On the larger dense boards
