@@ -853,6 +853,15 @@ pub fn build_from(
             gr.pc[xa * 8 + d.opposite().index()] = INF32;
         }
     }
+    // A path starts at a source node and never passes one (the A* closes a source at its
+    // source cost before anything can reach it): a path through tree copper could leave it
+    // in a direction its forbidden departures exclude (acid trap).
+    for s in sources {
+        if let Some(x) = inside(s.node) {
+            gr.pc[x * 8..x * 8 + 8].fill(INF32);
+            gr.vc[x] = INF32;
+        }
+    }
     // Virtual sources: their first steps seed the field.
     let mut seeds: Vec<(u32, u64, NodeIdx)> = Vec::new();
     let mut forbid_at: Vec<(usize, u8)> = Vec::new();
