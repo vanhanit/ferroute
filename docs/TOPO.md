@@ -492,26 +492,26 @@ lattice).
 
   | count | topo | lattice |
   |---|---|---|
-  | copper | 38690.5 mm | 39393.7 mm (−1.79 %) |
-  | vias | 1560 | 1590 |
-  | slivers | 33 | 45 |
-  | right angles | 11 | 20 |
-  | via jogs | 338 | 372 |
-  | near-pad bends | 62 | 85 |
-  | s-jogs | 384 | 428 |
-  | self-overlaps | 4510 | 4535 |
+  | copper | 38682.8 mm | 39393.7 mm (−1.80 %) |
+  | vias | 1562 | 1590 |
+  | slivers | 34 | 45 |
+  | right angles | 10 | 20 |
+  | via jogs | 336 | 372 |
+  | near-pad bends | 61 | 85 |
+  | s-jogs | 379 | 428 |
+  | self-overlaps | 4509 | 4535 |
 
   Each candidate is counted after its refinement or crossover where it won the guard.
   Refined and crossed candidates hold some of the lattice's copper.
 
-  The guard keeps 169 of the 189 records. Of the 20 it loses:
-  - 15 lose on two or more counts at once, and are trades under strict dominance;
+  The guard keeps 170 of the 189 records. Of the 19 it loses:
+  - 14 lose on two or more counts at once, and are trades under strict dominance;
   - 4 lose on length alone;
   - 1 loses on via jogs alone.
 
-  19 of the 20 are better than the lattice on some other count (length, vias or a defect
+  18 of the 19 are better than the lattice on some other count (length, vias or a defect
   count). Only one is worse wherever the two differ: 2.1 mm longer with 2 more via jogs.
-  7 of the 20 have the lower weighted quality cost. Winning them under strict dominance
+  6 of the 19 have the lower weighted quality cost. Winning them under strict dominance
   means improving the worse count without giving up the better one.
 - **Completion against copper (decided).** On `bga_256_4l` topo's own pipeline
   completed more connections with much more copper (eight more and 21.1 % more copper at
@@ -889,17 +889,24 @@ and makes it cheaper.
   algorithms (Whitley's GPX for the travelling salesman).
 
   How it works:
-  - The nets whose copper differs fall into parts. Two nets share a part when one's copper
-    in either candidate comes within clearance of the other's in the other candidate.
-  - Each part can take either candidate's copper. Every count but connectivity belongs to
-    one net, so a mix's figures are the sum of each part's change, measured once per part.
-  - Up to 16 parts, every mix is enumerated. The cheapest mix that beats the lattice under
-    the strict rule is measured whole, gated by the oracle and finished again.
+  - A net whose copper differs may take the lattice's copper if every net that copper
+    comes within clearance of does too, and every net whose lattice copper comes within
+    clearance of the net's topological copper. Nets linked this way form parts.
+  - Within a part of at most 12 nets, every set closed under that rule is a legal choice.
+    A larger part is taken whole or not at all.
+  - Every count but connectivity belongs to one net, so a mix's figures are the sum of
+    each net's change, measured once per net. Dominated choices are dropped, and up to
+    2²⁰ mixes are enumerated.
+  - The cheapest mix that beats the lattice under the strict rule is measured whole,
+    gated by the oracle and finished again.
 
   Results over ci seeds 1–9, all from 16 crossovers on fixed or shared placements:
-  - The guard keeps 164 → 169 records; the crossovers found a winning mix in 5 of the 16.
-  - The returned copper is 6.5 mm shorter, with a right angle, a near-pad bend and 2
-    self-overlaps fewer. No record is worse on any count, and the via count is unchanged.
+  - The guard keeps 164 → 170 records.
+  - The returned copper is 3.1 mm shorter, with 2 vias fewer, and a right angle, a via
+    jog, a near-pad bend, an s-jog and 2 self-overlaps fewer. No record is worse on any
+    count.
+  - Taking only whole parts kept 169 records, 6.5 mm shorter with the same vias. On
+    `ci-s4-medium` at seed 5 it took 5.1 mm, where the finer mix takes 2 vias.
   - The step runs only where the record was lost. It costs a few measurements and one
     finishing pass, within the run-to-run noise of the ci bench.
 
