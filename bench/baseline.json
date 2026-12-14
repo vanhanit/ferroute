@@ -1,5 +1,5 @@
 {
-  "ferroute_version": "0.17.1",
+  "ferroute_version": "0.19.0",
   "records": [
     {
       "board": "ci-s2-small",
@@ -11,12 +11,12 @@
         "completion": 1.0,
         "connections_total": 20,
         "connections_missing": 0,
-        "wirelength_mm": 166.3365062112302,
-        "vias": 5,
+        "wirelength_mm": 163.27603726482118,
+        "vias": 3,
         "moved_footprints": 10,
-        "displacement_mm": 14.981353406688742,
+        "displacement_mm": 15.18351334937976,
         "constraint_issues": 0,
-        "runtime_ms": 1200.0
+        "runtime_ms": 3500.0
       }
     },
     {
@@ -29,12 +29,12 @@
         "completion": 1.0,
         "connections_total": 43,
         "connections_missing": 0,
-        "wirelength_mm": 347.22396121105413,
-        "vias": 15,
+        "wirelength_mm": 335.38476282902235,
+        "vias": 12,
         "moved_footprints": 22,
-        "displacement_mm": 41.56393090327653,
+        "displacement_mm": 41.85327288843691,
         "constraint_issues": 0,
-        "runtime_ms": 1700.0
+        "runtime_ms": 11600.0
       }
     },
     {
@@ -47,12 +47,12 @@
         "completion": 1.0,
         "connections_total": 50,
         "connections_missing": 0,
-        "wirelength_mm": 414.24640594321374,
-        "vias": 11,
+        "wirelength_mm": 411.37449489145155,
+        "vias": 9,
         "moved_footprints": 30,
-        "displacement_mm": 51.73015604586928,
+        "displacement_mm": 51.430073746953,
         "constraint_issues": 0,
-        "runtime_ms": 2600.0
+        "runtime_ms": 6600.0
       }
     },
     {
@@ -65,12 +65,12 @@
         "completion": 1.0,
         "connections_total": 92,
         "connections_missing": 0,
-        "wirelength_mm": 398.75039461353856,
+        "wirelength_mm": 386.42213468508544,
         "vias": 50,
         "moved_footprints": 0,
         "displacement_mm": 0.0,
         "constraint_issues": 0,
-        "runtime_ms": 2500.0
+        "runtime_ms": 2300.0
       }
     },
     {
@@ -83,12 +83,12 @@
         "completion": 1.0,
         "connections_total": 92,
         "connections_missing": 0,
-        "wirelength_mm": 398.75039461353856,
+        "wirelength_mm": 386.42213468508544,
         "vias": 50,
         "moved_footprints": 0,
         "displacement_mm": 0.0,
         "constraint_issues": 0,
-        "runtime_ms": 4200.0
+        "runtime_ms": 3400.0
       }
     },
     {
@@ -101,12 +101,12 @@
         "completion": 1.0,
         "connections_total": 10,
         "connections_missing": 0,
-        "wirelength_mm": 195.08519471906087,
+        "wirelength_mm": 194.61656556895935,
         "vias": 2,
         "moved_footprints": 0,
         "displacement_mm": 0.0,
         "constraint_issues": 0,
-        "runtime_ms": 400.0
+        "runtime_ms": 700.0
       }
     },
     {
@@ -119,12 +119,12 @@
         "completion": 1.0,
         "connections_total": 10,
         "connections_missing": 0,
-        "wirelength_mm": 181.66976182580575,
+        "wirelength_mm": 184.97989601378669,
         "vias": 3,
         "moved_footprints": 5,
         "displacement_mm": 9.884245466376244,
         "constraint_issues": 0,
-        "runtime_ms": 600.0
+        "runtime_ms": 900.0
       }
     },
     {
@@ -137,12 +137,12 @@
         "completion": 1.0,
         "connections_total": 18,
         "connections_missing": 0,
-        "wirelength_mm": 349.3987410776419,
+        "wirelength_mm": 340.0044057847289,
         "vias": 7,
         "moved_footprints": 0,
         "displacement_mm": 0.0,
         "constraint_issues": 0,
-        "runtime_ms": 1000.0
+        "runtime_ms": 7300.0
       }
     },
     {
@@ -155,12 +155,12 @@
         "completion": 1.0,
         "connections_total": 18,
         "connections_missing": 0,
-        "wirelength_mm": 317.4839074232601,
+        "wirelength_mm": 316.13319674514133,
         "vias": 6,
         "moved_footprints": 6,
         "displacement_mm": 11.849670547681553,
         "constraint_issues": 0,
-        "runtime_ms": 1800.0
+        "runtime_ms": 12800.0
       }
     },
     {
@@ -173,12 +173,12 @@
         "completion": 1.0,
         "connections_total": 18,
         "connections_missing": 0,
-        "wirelength_mm": 339.4109506661936,
+        "wirelength_mm": 333.5658589432028,
         "vias": 8,
         "moved_footprints": 0,
         "displacement_mm": 0.0,
         "constraint_issues": 0,
-        "runtime_ms": 800.0
+        "runtime_ms": 2000.0
       }
     },
     {
@@ -191,12 +191,12 @@
         "completion": 1.0,
         "connections_total": 18,
         "connections_missing": 0,
-        "wirelength_mm": 321.7128248184304,
+        "wirelength_mm": 311.15227473156904,
         "vias": 6,
         "moved_footprints": 6,
         "displacement_mm": 11.849670547681553,
         "constraint_issues": 0,
-        "runtime_ms": 1400.0
+        "runtime_ms": 14100.0
       }
     },
     {
@@ -209,12 +209,12 @@
         "completion": 1.0,
         "connections_total": 18,
         "connections_missing": 0,
-        "wirelength_mm": 354.65684167568514,
+        "wirelength_mm": 337.9097955655358,
         "vias": 7,
         "moved_footprints": 0,
         "displacement_mm": 0.0,
         "constraint_issues": 0,
-        "runtime_ms": 1000.0
+        "runtime_ms": 12300.0
       }
     },
     {
@@ -227,12 +227,12 @@
         "completion": 1.0,
         "connections_total": 18,
         "connections_missing": 0,
-        "wirelength_mm": 314.7746451492356,
+        "wirelength_mm": 311.1776511075726,
         "vias": 6,
         "moved_footprints": 6,
         "displacement_mm": 11.849670547681553,
         "constraint_issues": 0,
-        "runtime_ms": 1600.0
+        "runtime_ms": 14900.0
       }
     },
     {
@@ -281,7 +281,7 @@
         "completion": 1.0,
         "connections_total": 1,
         "connections_missing": 0,
-        "wirelength_mm": 18.24122112556947,
+        "wirelength_mm": 11.119901367796265,
         "vias": 0,
         "moved_footprints": 0,
         "displacement_mm": 0.0,
@@ -299,7 +299,7 @@
         "completion": 1.0,
         "connections_total": 1,
         "connections_missing": 0,
-        "wirelength_mm": 18.24122112556947,
+        "wirelength_mm": 11.119901367796265,
         "vias": 0,
         "moved_footprints": 0,
         "displacement_mm": 0.0,
@@ -317,7 +317,7 @@
         "completion": 1.0,
         "connections_total": 1,
         "connections_missing": 0,
-        "wirelength_mm": 18.24122112556947,
+        "wirelength_mm": 11.119901367796265,
         "vias": 0,
         "moved_footprints": 0,
         "displacement_mm": 0.0,
@@ -335,7 +335,7 @@
         "completion": 1.0,
         "connections_total": 1,
         "connections_missing": 0,
-        "wirelength_mm": 18.24122112556947,
+        "wirelength_mm": 11.119901367796265,
         "vias": 0,
         "moved_footprints": 0,
         "displacement_mm": 0.0,
@@ -353,7 +353,7 @@
         "completion": 1.0,
         "connections_total": 1,
         "connections_missing": 0,
-        "wirelength_mm": 18.24122112556947,
+        "wirelength_mm": 11.119901367796265,
         "vias": 0,
         "moved_footprints": 0,
         "displacement_mm": 0.0,
@@ -371,7 +371,7 @@
         "completion": 1.0,
         "connections_total": 1,
         "connections_missing": 0,
-        "wirelength_mm": 18.24122112556947,
+        "wirelength_mm": 11.119901367796265,
         "vias": 0,
         "moved_footprints": 0,
         "displacement_mm": 0.0,

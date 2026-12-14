@@ -87,6 +87,9 @@ pub struct BenchArgs {
     /// Also write each routed board as `<name>.kicad_pcb` into `--out` (byte-identity checks).
     #[arg(long)]
     pub write_boards: bool,
+    /// Routing core: topo or lattice (default topo, as for `route`).
+    #[arg(long, value_parser = ["lattice", "topo"], default_value = "topo")]
+    pub core: String,
 }
 
 /// Executes `ferroute bench`.
@@ -132,6 +135,7 @@ pub fn run(a: &BenchArgs) -> Result<ExitCode> {
         )),
         ..PipelineConfig::default()
     };
+    cfg.router.core = ferroute_router::Core::parse(&a.core).unwrap_or_default();
     if let Some(n) = a.iterations {
         cfg.router.max_iterations = n;
     }

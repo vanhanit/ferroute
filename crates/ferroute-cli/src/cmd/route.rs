@@ -12,7 +12,7 @@ use ferroute_geom::Coord;
 use ferroute_kicad::Removal;
 use ferroute_place::{MovePolicy, PlaceConfig};
 use ferroute_router::deadline::Deadline;
-use ferroute_router::{Accel, RouterConfig};
+use ferroute_router::{Accel, Core, RouterConfig};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -70,7 +70,8 @@ pub struct RouteArgs {
     /// Maximum displacement of a movable footprint.
     #[arg(long, default_value = "2mm", value_parser = parse_length)]
     pub max_move: Coord,
-    /// Placement grid for nudged footprints: moved anchors land on multiples of this step.
+    /// Placement grid for nudged footprints: each moved anchor coordinate lands on a
+    /// multiple of this step (an unmoved coordinate keeps its value).
     #[arg(long, default_value = "0.1mm", value_parser = parse_length)]
     pub move_grid: Coord,
     /// Forbid 90° rotations of movable footprints.
@@ -135,11 +136,22 @@ pub struct RouteArgs {
     /// must be filled and capped (IPC-4761 type VII): an extra fabrication cost.
     #[arg(long)]
     pub allow_via_in_pad: bool,
+    /// Never place a via inside an exposed pad (a QFN's centre pad, whose axes run into the
+    /// pin rows). By default such a pad gets one as its only break-out (also
+    /// `[routing] via_in_exposed_pads = false` in --rules).
+    #[arg(long)]
+    pub no_via_in_exposed_pads: bool,
     /// Via kinds the router may create, comma separated: through, blind, buried, micro
     /// (default through; also `[routing] via_types` in --rules). Blind, buried and micro
     /// vias need HDI fabrication: an extra cost.
     #[arg(long, value_delimiter = ',')]
     pub via_types: Vec<String>,
+    /// Routing core: topo (topological rubber-band routing; never ends at a higher weighted
+    /// quality cost than the lattice, which it also runs) or lattice (negotiated congestion
+    /// on the octilinear lattice alone, faster); default topo (also `[routing] core` in
+    /// --rules).
+    #[arg(long, value_parser = ["lattice", "topo"])]
+    pub core: Option<String>,
     /// Allow micro vias inside same-net SMD pads (also `[routing] micro_in_pad = true`).
     #[arg(long)]
     pub micro_in_pad: bool,
@@ -317,6 +329,16 @@ pub fn parse_rules(text: &str) -> Result<RuleSet> {
     Ok(rs)
 }
 
+/// CLI `--core` wins over `[routing] core`; default [`Core::Topo`] (the library's
+/// [`Core::default`] stays the lattice the topological core builds on).
+fn resolve_core(cli: Option<&str>, rules: Option<&str>) -> Result<Core> {
+    match cli.or(rules) {
+        None => Ok(Core::Topo),
+        Some(s) => Core::parse(s)
+            .ok_or_else(|| anyhow::anyhow!("--core: expected lattice or topo, got {s:?}")),
+    }
+}
+
 /// Exit status of `route` when connections remain unrouted (and `--allow-incomplete` is off).
 pub const EXIT_INCOMPLETE: u8 = 3;
 /// Exit status when a critical net (tier 0/1: pairs, clocks, high-speed, via-limited) is
@@ -350,10 +372,12 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
     let mut board = kb.board;
     let mut via_in_pad = a.allow_via_in_pad;
     let mut via_in_pad_budget: Option<u32> = None;
+    let mut via_in_exposed_pads = !a.no_via_in_exposed_pads;
     let mut teardrops = a.teardrops;
     let mut rules_ripup = RipupScope::None;
     let mut rules_pour_nets: Option<bool> = None;
     let mut via_policy = ViaPolicy::default();
+    let mut rules_core: Option<String> = None;
     if !a.via_types.is_empty() {
         via_policy = ViaPolicy::from_names(a.via_types.iter().map(String::as_str))
             .map_err(|n| anyhow::anyhow!("--via-types: unknown via kind {n:?}"))?;
@@ -365,11 +389,13 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
         let rules = parse_rules(&text).with_context(|| format!("in {}", path.display()))?;
         via_in_pad |= rules.via_in_pad();
         via_in_pad_budget = rules.via_in_pad_budget();
+        via_in_exposed_pads &= rules.via_in_exposed_pads();
         if a.via_types.is_empty()
             && let Some(p) = rules.via_policy()
         {
             via_policy = ViaPolicy { micro_in_pad: via_policy.micro_in_pad || p.micro_in_pad, ..p };
         }
+        rules_core = rules.core().map(str::to_owned);
         teardrops |= rules.teardrops();
         rules_ripup = rules.ripup_scope();
         rules_pour_nets = rules.ripup_pour_nets();
@@ -442,6 +468,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
             out(&format!("warning: {w}"));
         }
     }
+    let core = resolve_core(a.core.as_deref(), rules_core.as_deref())?;
     let cfg = PipelineConfig {
         seed: a.seed,
         router: RouterConfig {
@@ -456,7 +483,9 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
             accel: a.accel.into(),
             via_in_pad,
             via_in_pad_budget,
+            via_in_exposed_pads,
             via_policy,
+            core,
             batch: a.batch.map(|size| ferroute_router::batch::BatchConfig {
                 size,
                 ..ferroute_router::batch::BatchConfig::default()
@@ -661,7 +690,21 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_rules;
+    use super::{parse_rules, resolve_core};
+    use ferroute_router::Core;
+
+    #[test]
+    fn routing_table_selects_core() {
+        let rs = parse_rules("[routing]\ncore = \"Topo\"").expect("rules");
+        assert_eq!(rs.core(), Some("topo"));
+        assert_eq!(parse_rules("").expect("empty").core(), None);
+        assert_eq!(resolve_core(None, rs.core()).expect("core"), Core::Topo);
+        assert_eq!(resolve_core(Some("lattice"), rs.core()).expect("cli wins"), Core::Lattice);
+        assert_eq!(resolve_core(None, None).expect("default"), Core::Topo);
+        assert!(resolve_core(Some("bogus"), None).is_err());
+        let err = parse_rules("[routing]\ncore = \"fast\"").expect_err("bad core");
+        assert!(format!("{err:#}").contains("fast"), "{err:#}");
+    }
 
     #[test]
     fn durations_parse_with_units() {

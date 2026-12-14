@@ -167,3 +167,77 @@ fn synthetic_ci_suite_pad_wraps_are_bounded() {
         check_wraps(&spec.name, &res.board_after, 0);
     }
 }
+
+#[test]
+fn topo_core_meets_the_fixture_rules() {
+    // `--core topo` keeps every fixture's electrical rules (strict) and stays free of acid
+    // traps, in fixed placement and with nudging, wherever the lattice core does.
+    for name in ["demo_2layer", "bus_match", "diff_pair"] {
+        let rules = format!("testdata/rules/{name}.toml");
+        let base = ["--core", "topo", "--rules", rules.as_str(), "--strict-rules"];
+        for extra in [&[][..], &["--allow-move"][..]] {
+            if name == "bus_match" && !extra.is_empty() {
+                continue; // nudging changes the reachable match lengths (as for the lattice)
+            }
+            let args: Vec<&str> = base.iter().chain(extra).copied().collect();
+            let b = route(name, &args);
+            assert!(ferroute_drc::quality::acute_angles(&b).is_empty(), "{name} {extra:?}");
+        }
+    }
+}
+
+/// `--core topo` keeps its own copper on the demo board in fixed placement: shorter than the
+/// lattice with no more vias. Its last retry may leave a pad by another break-out but must
+/// stay near the sketch (an unbounded retry ran a 66 mm detour for a 23 mm sketch, and the
+/// guard returned the lattice's copper).
+#[test]
+fn topo_core_keeps_its_own_copper_on_the_demo_board() {
+    let len = |b: &Board| b.tracks.iter().map(|t| t.start.dist(t.end)).sum::<f64>();
+    let topo = route("demo_2layer", &["--core", "topo"]);
+    let lat = route("demo_2layer", &["--core", "lattice"]);
+    assert!(len(&topo) < len(&lat), "{} vs {} nm", len(&topo), len(&lat));
+    assert!(topo.vias.len() <= lat.vias.len(), "{} vs {} vias", topo.vias.len(), lat.vias.len());
+}
+
+/// At seed 2 the topological pipeline on `bus_match` (placement fixed) ends 6.5 mm longer
+/// than the lattice's at equal counts, and its refinements do not win. A second
+/// topological pipeline from another seed ends 0.5 mm shorter than the lattice's at equal
+/// counts, and the guard keeps it.
+#[test]
+fn a_second_topological_pipeline_may_win_where_the_first_loses() {
+    let b = route("bus_match", &["--seed", "2"]);
+    let mm = b.tracks.iter().map(|t| t.start.dist(t.end)).sum::<f64>() / 1e6;
+    assert!(mm < 195.0, "{mm:.1} mm: the guard returned the lattice's copper");
+}
+
+/// At seed 1 (placement fixed) neither topological pipeline beats the lattice's
+/// `bus_match` (195.1 mm; topo's D1 pair changes layer and walls off GND). The third,
+/// with vias at half the price, routes 194.6 mm at equal counts, and the guard keeps it.
+#[test]
+fn a_third_pipeline_with_cheaper_vias_may_win_where_both_others_lose() {
+    let mm = track_mm(&route("bus_match", &["--seed", "1"]));
+    assert!(mm < 195.0, "{mm:.1} mm: the guard returned the lattice's copper");
+}
+
+/// Total track length of `b` in mm.
+fn track_mm(b: &Board) -> f64 {
+    b.tracks.iter().map(|t| t.start.dist(t.end)).sum::<f64>() / 1e6
+}
+
+/// With nudging at seed 1 the refinement of topo's `bus_match` result reaches the
+/// lattice's counts (185.3 mm) and goes on under the strict rule: 181.1 mm, a via jog
+/// fewer, and the guard keeps it.
+#[test]
+fn a_refinement_goes_on_past_a_tie_with_the_lattice() {
+    let mm = track_mm(&route("bus_match", &["--seed", "1", "--allow-move"]));
+    assert!(mm < 185.0, "{mm:.1} mm: the guard returned the lattice's copper");
+}
+
+/// At seed 3 (placement fixed) topo's `demo_2layer` copper is 0.6 mm longer than the
+/// lattice's; no refinement and no second pipeline wins. The last graft, widened by the
+/// nets the lattice's copper collides with, ends 0.3 mm shorter at equal counts.
+#[test]
+fn a_last_graft_widened_by_its_conflicts_may_win() {
+    let mm = track_mm(&route("demo_2layer", &["--seed", "3"]));
+    assert!(mm < 332.9, "{mm:.1} mm: the guard returned the lattice's copper");
+}
