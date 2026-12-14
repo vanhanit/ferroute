@@ -41,7 +41,8 @@ jobs:
   test:
     name: test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    # The router's property tests (both cores, debug build) take ~35 min on ubuntu.
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
