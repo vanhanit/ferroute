@@ -177,7 +177,14 @@ seeds replay across dependency upgrades and platforms.
   gets a state: `BLOCKED`, `FREE`, or `only(net)` — computed with **exact** predicates
   against fixed obstacles: pads, pre-existing copper, drilled holes (hole clearance and
   hole-to-hole), board edge (edge clearance, containment), keep-outs (containment and
-  boundary contact). Policy: no via-in-pad.
+  boundary contact). Policy: no via-in-pad, except as opted in (#18) and in an exposed
+  pad (`Board::is_exposed_pad`: an SMD pad of a net at least four times the area of every
+  other pad of its footprint, with that footprint's pads on all four sides). Its axes run
+  into the pin rows, so a via inside it is its only break-out. That via is a repair: only
+  the window re-route of an open connection at the pad offers it
+  (`RouterConfig::exposed_via_pad`), accepted only if more connections complete. On by
+  default; `--no-via-in-exposed-pads` or `[routing] via_in_exposed_pads = false` turns it
+  off.
 * Optional accelerator field (§6) prunes sites provably far from all obstacles.
 * **Lattice choice** (`choose_lattice`): the origin is aligned *per axis* so the most pad
   centres share a lattice row/column, which gives straight on-axis approaches. The pitch
@@ -256,8 +263,10 @@ members cannot read or write each other's cells, the result equals sequential ro
 * **Hard constraints (exact):** displacement/rotation bounds; courtyard inside the board,
   not intersecting other courtyards on the same side or footprint keep-outs; moved pads
   clear of all other copper and the edge.
-* **Placement grid (INV-PLACE-3):** a translated footprint's anchor always lands on an
-  absolute multiple of the placement grid (`--move-grid`, default 0.1 mm).
+* **Placement grid (INV-PLACE-3):** each anchor coordinate a translation moves lands on
+  an absolute multiple of the placement grid (`--move-grid`, default 0.1 mm); a
+  coordinate it does not move keeps its original, possibly off-grid, value, so a part
+  nudged along a row of pins stays in line with them.
 * **Search:** seeded multi-start annealing (parallel chains, deterministic winner), window
   shrinking with temperature; then routing; then LNS rounds that up-weight failed nets.
 
@@ -313,6 +322,190 @@ edge.
   tuned stays reported.
 * Next (M2): differential pairs (coupled routing, constant gap, symmetric tuning).
 
+### 4.8 Topological core (`--core topo`, task #25)
+
+The default routing core of the CLI, bench and IPC route (`--core topo`, `[routing] core
+= "topo"`; the library's `RouterConfig::default()` stays the lattice it builds on). It
+decides **topology first and geometry second** (`ferroute_router::topo`).
+It is inspired by the rubber-band sketches of SURF (Dai, Dayan, Staepelaere 1991). Every
+wire is octilinear, and legality stays the oracle's exact predicates.
+
+* **Exact octagons** (`ferroute_geom::oct::Oct`). Each 8-DOP has integer constants. The
+  diagonal supports are grown by `⌈r·√2⌉` (exact isqrt), so the open interior contains
+  everything closer than the clearance. The corners are integer points on the boundary or
+  ≤ 1 nm outside it, which makes them legal bend points.
+* **Channel graph** (`topo::tri`). Each copper layer gets a Delaunay triangulation
+  (crate `spade`, exact `robust` predicates on integer-valued f64, deterministic
+  `bulk_load_stable` of sorted vertices). Its vertices are:
+  * obstacle octagon corners;
+  * pad break-outs (where each entry axis leaves the pad's octagon);
+  * escape ends, half a track width past the escape track's octagon;
+  * attach terminals on the fixed copper of a net's island, half a track width clear of
+    that copper: the straight continuation of every free track end, and T-feet square to
+    octilinear tracks;
+  * candidate via sites: dog-bone points next to pads, plus circumcentres and incentres of
+    roomy triangles, kept where an exact via check passes on a layer.
+
+  An edge between different obstacles is a *channel*. Its gap is the distance between the
+  two cores. Edges that cross a third core, leave the board or run into a keep-out or a
+  foreign fill are closed (or open to the fill's net only). An unused via site is only a
+  point and limits nothing. A used one holds a via.
+* **Planar sketch** (`topo::sketch`). A wire is an ordered list of channel crossings, and
+  every channel keeps its wires in order. Inside a triangle every wire is a chord of the
+  boundary cycle, and two chords cross exactly when their endpoints interleave, which is
+  purely combinatorial. The search is A\* over `(layer, edge, slot)` states plus vertex
+  and via states. Costs:
+  * Euclidean length through *taut* slot points: the point of the wire's free slot
+    nearest the line to the goal;
+  * channel and via-site overflow with present cost and history (PathFinder, INV-COST-1);
+  * room taken beside wire ends and vias;
+  * vias by kind (`ViaModel` factors).
+
+  **Negotiated planarity:** a search may cross wires of other nets at a price that grows
+  with how often their net was ripped up. Those nets are then ripped up and re-queued, and
+  the route is searched again without crossings. Committed sketches are therefore always
+  planar (INV-TOPO-2).
+
+  A via site holds one net, and plane drops pay for occupied sites like vias do. When
+  negotiation stops with a site still shared, a legalisation pass keeps each site for its
+  first net (the smallest id) and re-sketches the other nets with those sites closed.
+
+  Negotiation stops at `max_iterations`, after six iterations without progress, or when
+  overflow after five iterations is still above 90 % of the first iteration's. Dense ball
+  grids keep thousands of wires of overflow while the present cost grows a hundredfold.
+  There the stop hands what the sketch has to legalisation, realisation, the later rounds
+  and the lattice. All three stop rules are iteration counts, so the result stays
+  deterministic.
+* **Rubber-band realisation** (`topo::realize`, `topo::vis`).
+  * Vias are placed first, exactly checked. Connections of one net that share a site
+    share its via.
+  * Every used break-out reserves its stub (one pitch beyond the pad edge) for its net.
+  * Wires are realised outermost first. Each is the cheapest octilinear path over the
+    clearance-grown octagon corners of its sleeve's obstacles and of realised copper. The
+    search is a lazy visibility A\*:
+    * legs are 1- or 2-segment octilinear;
+    * tangent pruning;
+    * no turn sharper than 90°;
+    * no self-overlap or sub-width jog;
+    * no avoidable bend next to a pad;
+    * perpendicular T-attaches into the net's earlier tree only.
+  * The path stays inside its topology. It may not cross a sleeve side between two real
+    obstacles, and it crosses each channel inside its own *spoke slot*, which keeps the
+    room of the wires ordered on either side.
+  * A headed end (a pad break-out) adds vertices on its break-out ray: where its no-turn
+    zone ends, and where the ray meets an octilinear line through the other end. A wire can
+    then turn towards a via just beside its pad without an obstacle corner to turn at.
+  * A drop to a via that other connections of its net already reach may T-attach to their
+    wires instead of running alongside them. If such a wire is given up, every connection
+    attached to it is given up too, so no copper is left dangling.
+  * Same-net copper the wire does not join keeps the net's own clearance where it runs
+    alongside, so no sliver forms. Overlap is allowed only at an anchor: pad and via
+    anchors admit the segments next to the wire's ends, and an anchor on a track admits
+    only its stub.
+  * A wire that fails inside its sleeve plus one ring of faces is retried once in the
+    sleeve plus three rings without spoke slots. A further 5 mm window try was dropped:
+    on `bga_256_4l` it took 16.7 of the 31 s of round-1 realisation and saved 4 of 440
+    wires, and on the ci boards and fixtures it changed no copper.
+  * Consecutive wires with disjoint regions run as parallel batches, committed in order
+    (INV-DET-1).
+  * Gauss–Seidel relaxation re-realises every unpinned wire against all others and keeps
+    the cheaper result.
+* **Rounds.** A wire that cannot be realised leaves its connection open. The next round
+  rebuilds the space and the channel graph with all realised copper fixed, so channel gaps
+  are exact, and re-sketches only the open nets (three rounds by default). Partial copper
+  is kept, and later wires join it at free pad break-outs or at its attach terminals.
+* **Everything else is reused.**
+  * Differential pairs are routed first as fixed copper. The diff-pair machinery (fans,
+    offsets, via pairs, skew meanders, verification) is unchanged. Only the centre-line
+    search is replaced by the gridless visibility search
+    (`diffpair::CentreSearch::Gridless`, lattice search as a fallback).
+  * Direct links and area-array escapes come from the shared pre-stage. An escaped ball
+    starts at its escape end.
+  * Plane nets drop into their own fill through dog-bone via sites (islands link to one
+    another only when they cannot reach the plane).
+  * Blind, buried and micro vias follow `ViaModel`, and via-in-pad terminals sit at the
+    pad centre.
+  * The guarded gridless post-passes (`polish`) clean the result.
+* **Fallback and best-of.** A net the core leaves incomplete loses its topological copper
+  and is routed whole by the lattice on top of the rest. Pad axes already used are passed
+  as `taken_dirs`, and a lattice route never joins topological copper of its own net.
+  A pure lattice pass then runs as well (`TopoConfig::best_of`, on by default for direct
+  router calls; the engine's guard below turns it off). The better result wins by, in
+  order:
+  * missing connections;
+  * hard rule violations (a length beyond `length_max`, a via count beyond `max_vias`);
+  * the quality cost `RouteStats::quality_cost_um`, the measure the engine ranks its
+    candidates by: wire length plus 4 mm per via and 2 mm per sliver, right angle, via
+    jog and near-pad bend.
+
+  One router call is therefore never less complete than the lattice on the same input,
+  never worse on those rules and, equal on both, never costlier. The topological rounds
+  and the lattice pass are independent and run concurrently (`rayon::join`).
+* **Pipeline guard.** The engine's later passes (nudge/LNS rounds, window re-routes, the
+  escape best-of, pour repair) start from different results with each core and can still
+  end worse than a lattice-only pipeline. On `bga_484_6l` the topological pipeline alone
+  ended 17 % longer at equal completion. With `--core topo`, `ferroute_engine::run`
+  therefore runs topo's own pipeline and the lattice pipeline concurrently. Topo's own
+  pipeline has the per-call best-of off: kept lattice copper would steer it down the
+  lattice's own trajectory (on `mixed_8l` both pipelines then ended identical, while
+  topo's own copper completes the board 18 % shorter with a third fewer vias). The guard
+  keeps the topological result only if it is clean and either completes more connections
+  with no more rule issues and at most 10 % more copper, or is no worse on any count of the flip
+  rule, and strictly better on at least one. The counts are open connections, per-net rule issues, wirelength, vias, and each
+  of slivers, right angles, via jogs, near-pad bends, s-jogs and self-overlaps (a
+  sub-width step counts once, as an s-jog, not also as the overlap of its legs). A clean
+  topological result that loses is first steered toward the lattice's counts by LNS
+  re-routes and, on the same placement, by grafting the lattice's copper onto
+  neighbourhoods its re-routes cannot improve; the result goes through the same guard
+  ([`docs/TOPO.md`](TOPO.md#best-of)). Where that loses on a small board, a second
+  topological pipeline from a derived seed gets the same guard and refinements, then a
+  third from that seed with vias at half the price. Next the first candidate takes the
+  lattice's copper in grafts widened by the nets it collides with. Last, on a shared
+  placement, comes a partition crossover. Any set of differing nets that is closed under
+  clearance conflicts between the two candidates may take the lattice's copper, and the
+  cheapest mix that beats the lattice is kept (`lns::cross_toward`). The refinements go on past a tie with
+  the lattice under the strict rule. In both pipelines, a window re-route of an open connection that no lattice order
+  completes gets one topological re-route (`TopoConfig::windows`, twice the window budget):
+  gridless channels close connections no lattice row reaches (`bga_256_4l` 16 → 1 open).
+  Only boards of at most 200 connections run topo's own pipeline. On the larger dense boards
+  it never won the guard, so they run the lattice pipeline alone, with its topological
+  windows (`guards`, a maintainers' decision). Their results are the same, and the dense
+  suite takes 30.4 min instead of 89.6 min.
+
+  Where all of that still loses, a trade goes to topo when its weighted quality cost
+  (length + 4 mm per via + 2 mm per sliver, right angle, via jog and near-pad bend) is
+  strictly lower, with no more open connections or rule issues (`cost_wins`, a
+  maintainers' decision; ci seeds 1–9: 170 → 179 of 189 records). At equal completion
+  `--core topo` thus never ends at a higher weighted cost than `--core lattice`; with more
+  completion it may use up to 10 % more copper. Its cost is runtime: up
+  to 7× the lattice's on the ci records at seed 1.
+
+**Invariants.**
+* INV-TOPO-1: every topological segment and via is exactly legal against everything placed
+  before it (the oracle's rules, custom rules included), so the gate never rips.
+* INV-TOPO-2: the sketch is planar. Checked by `Sketch::crossings` and the
+  `sketch_stays_planar_*` test.
+* The proptest `topo_never_introduces_violations` asserts:
+  * no introduced violation;
+  * no acid trap;
+  * octilinear segments;
+  * completion ≥ the lattice's;
+  * at equal completion, a quality cost ≤ the lattice's.
+
+**Status.** The default (`docs/TOPO.md` compares it with the lattice on the benchmark
+suites). It flipped once it beat the lattice on every record under the flip rule:
+* completion not lower;
+* DRC clean;
+* wirelength not longer;
+* vias within +5 %;
+* quality counts no worse.
+
+Runtime also stays within the bench gate. Topo is better on six records (the small
+fixtures' wirelength, −39.5 %) and returns the lattice result on the rest. On
+`bga_256_4l` topo's own pipeline completes more (97.0 % vs 95.7 %) but with 5.9 % more
+copper, which the rule does not accept. `--core lattice` stays available as the faster
+option.
+
 ---
 
 ## 5. Invariants (the "law book")
@@ -325,15 +518,17 @@ edge.
 | **INV-ROUTE-1** | *Lattice separation theorem* (below): no base node of one net in a ring of another ⇒ inter-net clearance holds | `debug_assert` + `routing_never_introduces_violations` proptest (400 dense boards in stress mode) |
 | **INV-EDIT-1** | Edits are additive (never delete/modify existing copper) and only move `Movable` footprints within bounds | `BoardEdit::check_invariants`, re-checked by the KiCad writer |
 | **INV-PLACE-1** | Locked/Fixed footprints never move; hard constraints always hold | Nudger proptest |
-| **INV-PLACE-3** | Translated footprints land on the absolute placement grid | `moves_land_on_the_placement_grid` |
+| **INV-PLACE-3** | Each moved coordinate lands on the absolute placement grid; an unmoved one keeps its value | `moved_coordinates_land_on_the_placement_grid` |
 | **INV-ROUTE-2** | Every connection terminates at the pad centre, enters along a pad axis (side midpoint) or 0/45/90° line for circular pads, and every segment is 0°/45°/90° | `tracks_terminate_at_pad_centres_and_stay_octilinear` |
 | **INV-CONN-1** | Connectivity is monotone: a run never disconnects pads that were connected | Additive edits + connectivity analysis |
 | **INV-COST-1** | PathFinder costs are non-negative; `pres_fac` and history are monotone non-decreasing | Construction (all factors ≥ 1, multipliers > 1) |
 | **INV-ACCEL-1** | Accelerators never change results | Legality tables equal with/without accelerator (test); routed edit equal for CPU-field vs exact |
 | **INV-DET-1** | Parallel result == sequential result | Thread-pool tests (router, nudger) |
 | **INV-DET-2** | PRNG stream frozen per seed | Golden-value test |
-| **INV-DET-3** | No host-`libm` transcendental in solver decisions | `detmath` (IEEE-only), lint by review |
+| **INV-DET-3** | No host-`libm` transcendental in solver decisions | `detmath` (IEEE-only: `exp`, `ln`, `pow`, `hypot`, `atan`, `atan2`, `acos`, `sin_cos`, `sin_cos_deg`), clippy `disallowed-methods` (`clippy.toml`; tests may compare against std) |
 | **INV-IO-1** | The writer alters only what the edit specifies; untouched subtrees are byte-identical; same inputs ⇒ byte-identical output | `ferroute-kicad` edit tests |
+| **INV-TOPO-1** | Topological copper is exactly legal against everything placed before it | `topo::space` (oracle rules) + `topo_never_introduces_violations` proptest |
+| **INV-TOPO-2** | The topological sketch is planar: same-layer wires of different nets never cross | Combinatorial chord test; `sketch_stays_planar_under_commits_and_rip_ups` |
 
 ### 5.3 Lattice separation theorem (INV-ROUTE-1)
 Every routed element `e` (track node, the two *side nodes* of a diagonal step, a via site on
@@ -469,7 +664,8 @@ work done so far (task numbers refer to the CLAUDE.md task board):
 4. *Next core* (M3): topological, rubber-band routing on an octilinear visibility/escape
    graph (#25). Topology (which side of each obstacle) is decided first and geometry
    second, which removes lattice artefacts at the source instead of repairing them
-   afterwards.
+   afterwards. Implemented as `--core topo` (§4.8), the default since it beat the lattice on every
+   benchmark record. The next steps are listed in `docs/TOPO.md`.
 
 ---
 

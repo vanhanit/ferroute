@@ -22,8 +22,8 @@ when moving one resistor half a millimetre would open a channel. ferroute combin
 * **Negotiated congestion (PathFinder)** on a multi-layer octilinear lattice: all nets
   compete for resources with present + history costs, followed by LNS rip-up rounds.
 * **Placement co-optimisation:** explicitly *unlocked* parts (default `R*`, `C*`, `L*`,
-  `FB*`; your globs) are nudged within a bound, onto an absolute placement grid
-  (`--move-grid`), with 90 deg / 180 deg rotations when that helps routing.
+  `FB*`; your globs) are nudged within a bound, each moved coordinate onto an absolute
+  placement grid (`--move-grid`; an unmoved coordinate keeps its value), with 90 deg / 180 deg rotations when that helps routing.
   **Locked footprints never move.**
 * **Clean geometry:** 0/45/90 deg tracks, straightened and de-kinked; every connection
   enters its pad along an axis through the centre and ends exactly at the centre; no acid
@@ -42,7 +42,9 @@ when moving one resistor half a millimetre would open a channel. ferroute combin
   routed copper (`--no-refill-zones` to keep them as obstacles); dog-bone **plane fan-out**
   vias inside the net's own fill.
 * **BGA escape planning** and optional **blind / buried / micro vias** (`--via-types`);
-  **via-in-pad** (`--allow-via-in-pad`, filled and capped) and `--micro-in-pad` are opt-in.
+  **via-in-pad** (`--allow-via-in-pad`, filled and capped) and `--micro-in-pad` are opt-in,
+  except in exposed pads (a QFN's centre pad boxed in by its pin rows), whose only
+  break-out is a via inside them (`--no-via-in-exposed-pads` turns that off).
 * **Teardrops** (`--teardrops`, KiCad-native) and **DFM checks** (annular ring, aspect
   ratio, minimum drill, NPTH clearance).
 * **Deterministic:** `--seed` replays a run bit-for-bit across thread counts and
@@ -114,6 +116,11 @@ are listed as "kept: owns a copper pour". `--ripup-pour-nets` (or
 `[routing] ripup_pour_nets = true`) rips them too, after which pour connectivity may depend
 on the router's plane fan-out. Also available as `[routing] ripup = "all"` /
 `ripup = ["USB_*"]` in `--rules` (the flags win) and on `ferroute ipc route`.
+
+The routing core is chosen with `--core topo|lattice` or `[routing] core = "lattice"` in
+`--rules` (the flag wins; default `topo`). `--core lattice` is faster (the topological core
+also runs the lattice and keeps whichever is better); `ferroute bench --core lattice`
+benchmarks it. See [`docs/TOPO.md`](docs/TOPO.md).
 
 Or with nothing but Docker and make:
 
@@ -202,7 +209,13 @@ Useful `route` flags: `--allow-move`, `--movable 'R*,C*,J5'`, `--exclude 'C1*'`,
 `--max-move 2mm`, `--move-grid 0.1mm`, `--no-rotate`, `--pitch 0.4mm`, `--layers F.Cu,B.Cu`,
 `--accel auto|cpu|gpu|none`, `--iterations 50`, `--lns-rounds 2`, `--seed N`,
 `--rules rules.toml`, `--strict-rules`, `--via-types through,blind,micro`,
-`--allow-via-in-pad`, `--teardrops`, `--no-refill-zones`.
+`--core topo|lattice` (routing core: topological rubber-band routing, the default, or the
+negotiated-congestion lattice alone; topo completes the nets it leaves open with the
+lattice and never ends at a higher weighted quality cost than a lattice run, which it also makes; boards of more than
+200 connections run that lattice pipeline alone, with topological window re-routes; also
+`[routing] core = "lattice"` in `--rules`, the flag wins),
+`--allow-via-in-pad`, `--no-via-in-exposed-pads` (also `[routing] via_in_exposed_pads = false`),
+`--teardrops`, `--no-refill-zones`.
 
 ## Benchmarks
 
