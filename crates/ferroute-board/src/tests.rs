@@ -143,3 +143,66 @@ fn arcs_are_applied_covered_and_measured() {
     };
     assert!(bad.check_invariants(&b).is_err());
 }
+
+/// A QFN-24-like footprint: 6 pins per side at 0.5 mm pitch around a 2.2 mm centre pad.
+/// `sides` limits the pin rows to the first `sides` of left, right, top, bottom.
+fn qfn(sides: usize) -> (Board, Vec<PadId>) {
+    use crate::builder::{BoardBuilder, PadSpec};
+    let mut b = BoardBuilder::new(20_000_000, 20_000_000, 2);
+    let gnd = b.net("GND");
+    let sig = b.net("S");
+    let rect = |w, h| PadShape::Rect { w, h };
+    let mut pads = vec![PadSpec {
+        number: "25".into(),
+        local_pos: Point::ORIGIN,
+        shape: rect(2_200_000, 2_200_000),
+        drill: None,
+        net: gnd,
+    }];
+    for k in 0..6 {
+        let t = -1_250_000 + 500_000 * k;
+        let rows = [
+            (Point::new(-1_900_000, t), rect(800_000, 250_000)),
+            (Point::new(1_900_000, t), rect(800_000, 250_000)),
+            (Point::new(t, -1_900_000), rect(250_000, 800_000)),
+            (Point::new(t, 1_900_000), rect(250_000, 800_000)),
+        ];
+        for (at, shape) in rows.into_iter().take(sides) {
+            let number = (pads.len()).to_string();
+            pads.push(PadSpec { number, local_pos: at, shape, drill: None, net: sig });
+        }
+    }
+    b.footprint("U1", Point::new(10_000_000, 10_000_000), 0.0, Side::Front, &pads);
+    let board = b.build();
+    let ids = board.pad_ids().collect();
+    (board, ids)
+}
+
+#[test]
+fn exposed_pads_are_large_centre_pads_enclosed_by_pin_rows() {
+    let (board, ids) = qfn(4);
+    assert!(board.is_exposed_pad(ids[0]));
+    assert!(ids[1..].iter().all(|&p| !board.is_exposed_pad(p)));
+    // Pins on two sides only (DFN-style): the pad can be left along the free axis.
+    let (board, ids) = qfn(2);
+    assert!(!board.is_exposed_pad(ids[0]));
+}
+
+#[test]
+fn bga_balls_are_never_exposed_pads() {
+    use crate::builder::{BoardBuilder, PadSpec};
+    let mut b = BoardBuilder::new(20_000_000, 20_000_000, 2);
+    let n = b.net("N");
+    let pads: Vec<PadSpec> = (0..9)
+        .map(|k| PadSpec {
+            number: k.to_string(),
+            local_pos: Point::new((k % 3 - 1) * 1_000_000, (k / 3 - 1) * 1_000_000),
+            shape: PadShape::Circle { diameter: 500_000 },
+            drill: None,
+            net: n,
+        })
+        .collect();
+    b.footprint("U1", Point::new(10_000_000, 10_000_000), 0.0, Side::Front, &pads);
+    let board = b.build();
+    assert!(board.pad_ids().all(|p| !board.is_exposed_pad(p)));
+}

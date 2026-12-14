@@ -39,9 +39,14 @@ pub struct RoutingSpec {
     /// With `via_in_pad`: most vias inside pads (default unlimited). Via-in-pad is a last
     /// resort used only by nets that fail without it.
     pub via_in_pad_budget: Option<u32>,
+    /// Allow a via inside an exposed pad (a QFN's centre pad, see
+    /// [`crate::Board::is_exposed_pad`]): its only break-out. Default `true`.
+    pub via_in_exposed_pads: Option<bool>,
     /// Via kinds the router may create: any of `"through"`, `"blind"`, `"buried"`,
     /// `"micro"` (default: `["through"]`). The non-through kinds need HDI fabrication.
     pub via_types: Option<Vec<String>>,
+    /// Routing core: `"topo"` (the CLI default) or `"lattice"`.
+    pub core: Option<String>,
     /// Allow micro vias inside same-net SMD pads (filled and capped; extra cost).
     pub micro_in_pad: Option<bool>,
     /// Switch on KiCad's native teardrops for every pad and via that gets new copper
@@ -293,6 +298,8 @@ pub enum RuleError {
     ViaType(String),
     #[error("[routing] via_types must list at least one kind")]
     ViaTypesEmpty,
+    #[error("[routing] core: expected \"lattice\" or \"topo\", got {0:?}")]
+    Core(String),
     #[error("[routing] ripup: expected \"all\", \"none\" or a list of net globs, got {0:?}")]
     RipupKeyword(String),
 }
@@ -381,10 +388,25 @@ impl RuleSet {
         self.routing.as_ref().and_then(|r| r.via_in_pad).unwrap_or(false)
     }
 
+    /// `[routing] via_in_exposed_pads` (`true` when absent).
+    #[must_use]
+    pub fn via_in_exposed_pads(&self) -> bool {
+        self.routing.as_ref().and_then(|r| r.via_in_exposed_pads).unwrap_or(true)
+    }
+
     /// `[routing] via_in_pad_budget` (`None` = unlimited).
     #[must_use]
     pub fn via_in_pad_budget(&self) -> Option<u32> {
         self.routing.as_ref().and_then(|r| r.via_in_pad_budget)
+    }
+
+    /// `[routing] core` (`"lattice"` or `"topo"`, lowercase); `None` when unset.
+    #[must_use]
+    pub fn core(&self) -> Option<&str> {
+        self.routing.as_ref().and_then(|r| r.core.as_deref()).map(|c| match c {
+            c if c.eq_ignore_ascii_case("topo") => "topo",
+            _ => "lattice",
+        })
     }
 
     /// `[routing] via_types` / `micro_in_pad` as a [`crate::ViaPolicy`]; `None` when neither
@@ -456,6 +478,12 @@ impl RuleSet {
             }
             crate::ViaPolicy::from_names(types.iter().map(String::as_str))
                 .map_err(RuleError::ViaType)?;
+        }
+        if let Some(c) = self.routing.as_ref().and_then(|r| r.core.as_ref())
+            && !c.eq_ignore_ascii_case("lattice")
+            && !c.eq_ignore_ascii_case("topo")
+        {
+            return Err(RuleError::Core(c.clone()));
         }
         for (index, m) in self.matches.iter().enumerate() {
             m.skew(index)?;
@@ -730,6 +758,19 @@ mod tests {
 
     fn c<'a>(b: &'a Board, n: &str) -> &'a NetConstraints {
         &b.nets[b.net_by_name(n).expect("net").idx()].constraints
+    }
+
+    #[test]
+    fn via_in_exposed_pads_defaults_on_and_can_be_turned_off() {
+        assert!(RuleSet::default().via_in_exposed_pads());
+        let off = RuleSet {
+            routing: Some(RoutingSpec {
+                via_in_exposed_pads: Some(false),
+                ..RoutingSpec::default()
+            }),
+            ..RuleSet::default()
+        };
+        assert!(!off.via_in_exposed_pads());
     }
 
     #[test]

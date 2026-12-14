@@ -131,8 +131,9 @@ pub struct PlaceConfig {
     pub starts: u32,
     /// Proposals per movable footprint per chain.
     pub moves_per_fp: u32,
-    /// Placement grid (nm). A translated footprint's anchor always lands on an absolute
-    /// multiple of this step (INV-PLACE-3), like KiCad's placement grid.
+    /// Placement grid (nm). Each coordinate a translation moves lands on an absolute
+    /// multiple of this step, like KiCad's placement grid; a coordinate it does not move
+    /// keeps its original value (INV-PLACE-3, [`lands_on_grid`]).
     pub grid: Coord,
     pub w_wire: f64,
     pub w_cong: f64,
@@ -141,6 +142,9 @@ pub struct PlaceConfig {
     pub bin: Coord,
     /// Per-net HPWL weight multipliers (e.g. boost nets the router failed on).
     pub net_weights: Vec<(NetId, f64)>,
+    /// Charge [`MISALIGNED_NM`] for breaking the line of a two-pad net (see there).
+    #[serde(default)]
+    pub keep_lines: bool,
 }
 
 impl Default for PlaceConfig {
@@ -155,6 +159,7 @@ impl Default for PlaceConfig {
             w_disp: 0.25,
             bin: 1_000_000,
             net_weights: Vec::new(),
+            keep_lines: false,
         }
     }
 }
@@ -162,6 +167,7 @@ impl Default for PlaceConfig {
 /// Cost breakdown (mm-based units so weights are intuitive).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Cost {
+    /// Weighted half-perimeter wirelength plus the misalignment charges.
     pub wire_mm: f64,
     pub congestion: f64,
     pub displacement_mm: f64,
@@ -192,6 +198,59 @@ struct Model<'a> {
     pads_by_net: Vec<Vec<ferroute_board::PadId>>,
     bins: (Point, i64, i64),
     capacity: f64,
+    /// With [`PlaceConfig::keep_lines`], the track pitch (width + clearance) of each
+    /// two-pad net whose pads are in line in the original placement, else 0: a smaller
+    /// offset across the run between its pads costs [`MISALIGNED_NM`].
+    step: Vec<Coord>,
+}
+
+/// Charge (nm of wire) for breaking the line of a two-pad net whose pads are in line in
+/// the original placement, by more than nothing and less than one track pitch. No clean
+/// shape links them then: a straight track needs a sub-width step and a dog-leg has no
+/// room, and the router counts either as defects (`qfn_dense_2l`: passives in line with
+/// the QFN pins, nudged 0.05 mm off them by the 0.1 mm placement grid). Twice the
+/// engine's charge per defect. Offsets the input already has are not charged. Opt-in
+/// ([`PlaceConfig::keep_lines`]): on the dense BGA and mixed boards the charged
+/// placements route worse (`bga_256_4l` one more connection open), so the engine routes
+/// such a placement only as one more candidate.
+const MISALIGNED_NM: f64 = 4_000_000.0;
+
+/// Track pitch (width + clearance) of net `n`'s class if its `pads` are two, in line (same
+/// x or same y) in the original placement; 0 otherwise.
+fn line_pitch(board: &Board, pads: &[ferroute_board::PadId], n: usize) -> Coord {
+    let original = |p: ferroute_board::PadId| {
+        let pad = board.pad(p);
+        pad.position(board.footprint(pad.footprint).original)
+    };
+    let in_line = |a: Point, b: Point| a.x == b.x || a.y == b.y;
+    if n == 0 || pads.len() != 2 || !in_line(original(pads[0]), original(pads[1])) {
+        return 0;
+    }
+    let classes = &board.rules.classes;
+    let c = &classes[usize::from(board.nets[n].class).min(classes.len() - 1)];
+    c.track_width + c.clearance
+}
+
+/// Whether pads spanning `span` are offset across their run by more than nothing and less
+/// than `pitch`.
+fn breaks_line(span: Rect, pitch: Coord) -> bool {
+    let across = span.width().min(span.height());
+    across > 0 && across < pitch
+}
+
+/// Two-pad nets whose line the placement of `board` breaks (see [`MISALIGNED_NM`]).
+#[must_use]
+pub fn broken_lines(board: &Board) -> usize {
+    board
+        .pads_by_net()
+        .iter()
+        .enumerate()
+        .filter(|(n, pads)| {
+            let pitch = line_pitch(board, pads, *n);
+            let pts: Vec<Point> = pads.iter().map(|&p| board.pad_position(p)).collect();
+            pitch > 0 && Rect::from_points(&pts).is_some_and(|r| breaks_line(r, pitch))
+        })
+        .count()
 }
 
 impl<'a> Model<'a> {
@@ -210,7 +269,16 @@ impl<'a> Model<'a> {
         let pitch = board.rules.classes[0].track_width + board.rules.classes[0].clearance;
         #[allow(clippy::cast_precision_loss)]
         let capacity = f64::from(board.layer_count()) * bin as f64 / pitch.max(1) as f64;
-        Self { board, cfg, weights, pads_by_net: board.pads_by_net(), bins, capacity }
+        let pads_by_net = board.pads_by_net();
+        let step = (0..pads_by_net.len())
+            .map(|n| if cfg.keep_lines { line_pitch(board, &pads_by_net[n], n) } else { 0 })
+            .collect();
+        Self { board, cfg, weights, pads_by_net, bins, capacity, step }
+    }
+
+    /// [`MISALIGNED_NM`] if net `n`'s pads span `r` with a sub-pitch offset across the run.
+    fn misaligned(&self, n: usize, r: Rect) -> f64 {
+        if breaks_line(r, self.step[n]) { MISALIGNED_NM } else { 0.0 }
     }
 
     fn pad_pos(&self, pl: &[Placement], pad: ferroute_board::PadId) -> Point {
@@ -233,7 +301,7 @@ impl<'a> Model<'a> {
             let Some(r) = Rect::from_points(&pts) else { continue };
             #[allow(clippy::cast_precision_loss)]
             let (w, h) = (r.width() as f64, r.height() as f64);
-            wire += self.weights[n] * (w + h);
+            wire += self.weights[n] * (w + h + self.misaligned(n, r));
             // RUDY: wire length spread uniformly over the net's bounding box.
             let (w, h) = (w.max(bin), h.max(bin));
             // Wire length per bin area times bin² gives length in the bin; divide by the
@@ -312,7 +380,7 @@ impl Model<'_> {
         let bin = self.cfg.bin.max(1) as f64;
         #[allow(clippy::cast_precision_loss)]
         let (w, h) = (r.width() as f64, r.height() as f64);
-        let wire = self.weights[n] * (w + h);
+        let wire = self.weights[n] * (w + h + self.misaligned(n, r));
         let (w, h) = (w.max(bin), h.max(bin));
         let density = (w + h) / (w * h) * bin;
         let i0 = ((r.min.x - origin.x) / self.cfg.bin).clamp(0, bx - 1);
@@ -434,6 +502,22 @@ pub const fn snap(v: Coord, g: Coord) -> Coord {
     (v + g / 2).div_euclid(g) * g
 }
 
+/// Snaps one coordinate that moves to `v` (INV-PLACE-3): the grid point nearest `v`, or
+/// the original coordinate `orig` when that grid point is within half a step of it (so a
+/// part can return to an off-grid original).
+const fn snap_axis(v: Coord, orig: Coord, g: Coord) -> Coord {
+    let s = snap(v, g);
+    if (s - orig).abs() * 2 <= g { orig } else { s }
+}
+
+/// Whether a move from `from` to `to` keeps INV-PLACE-3: each coordinate either keeps its
+/// original value or lands on an absolute multiple of `grid` (a move along one axis snaps
+/// only that axis).
+#[must_use]
+pub const fn lands_on_grid(from: Point, to: Point, grid: Coord) -> bool {
+    (to.x == from.x || to.x.rem_euclid(grid) == 0) && (to.y == from.y || to.y.rem_euclid(grid) == 0)
+}
+
 /// Conservative extents that let [`legal_with`] skip far-away footprints without building
 /// their geometry. Every extent is an upper bound of the true distance from the
 /// footprint's anchor (plus a rounding margin), so skipping never changes the verdict.
@@ -448,9 +532,12 @@ pub struct Prefilter {
 /// Slack for the integer rounding of rotated points.
 const EXTENT_MARGIN: Coord = 16;
 
+/// `⌈|p|⌉`, exact (integer square root).
 fn norm_ceil(p: Point) -> Coord {
-    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
-    let n = (p.x as f64).hypot(p.y as f64).ceil() as Coord;
+    let n2 = p.norm2();
+    let s = n2.isqrt();
+    #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+    let n = (s + u128::from(s * s < n2)) as Coord;
     n
 }
 
@@ -620,9 +707,10 @@ const REPAIR_DIRS: [(i64, i64); 8] =
 
 /// Rotates `fid` by `delta` about the centre of its pad bounding box (so a part whose
 /// origin is far from its pads stays roughly where it was) and returns the new placement.
-/// A pure rotation that is illegal is repaired by shifting: candidate anchors are scanned
-/// in a fixed star pattern (eight compass directions, step by step) of absolute grid points around the
-/// rotated anchor, nearest first, and the first legal one wins. Displacement is always
+/// Only the axes the pad-box shift moves snap to the grid (INV-PLACE-3). A pure rotation
+/// that is illegal is repaired by shifting: candidate anchors are scanned in a fixed star
+/// pattern (eight compass directions, step by step) around the rotated anchor, nearest
+/// first, each shifted axis on an absolute grid point, and the first legal one wins. Displacement is always
 /// bounded against the ORIGINAL position by [`legal_with`]. Deterministic; `None` if no
 /// legal rotated placement exists nearby.
 #[must_use]
@@ -643,19 +731,22 @@ fn rotate_and_repair(
     let rot = old.rot.add(delta);
     // Keep the pad-box centre fixed: pos' = pos + R_old(c) - R_new(c).
     let shift = centre.rotated(old.rot) - centre.rotated(rot);
-    let mut base = Placement { pos: old.pos + shift, rot };
-    if shift != Point::ORIGIN {
-        let g = grid.max(1);
-        base.pos = Point::new(snap(base.pos.x, g), snap(base.pos.y, g));
-    }
+    let g = grid.max(1);
+    let orig = fp.original.pos;
+    // Only the axes the shift moves snap (INV-PLACE-3).
+    let axis = |v: Coord, by: Coord, o: Coord| if by == 0 { v } else { snap_axis(v + by, o, g) };
+    let base = Placement {
+        pos: Point::new(axis(old.pos.x, shift.x, orig.x), axis(old.pos.y, shift.y, orig.y)),
+        rot,
+    };
     if legal_with(board, pf, cur, fid, base) {
         return Some(base);
     }
-    let g = grid.max(1);
-    let anchor = Point::new(snap(base.pos.x, g), snap(base.pos.y, g));
+    let step = |v: Coord, u: i64, k: i64| if u == 0 { v } else { snap(v, g) + u * k * g };
     for k in 1..=REPAIR_STEPS {
         for (ux, uy) in REPAIR_DIRS {
-            let cand = Placement { pos: anchor + Point::new(ux * k * g, uy * k * g), rot };
+            let pos = Point::new(step(base.pos.x, ux, k), step(base.pos.y, uy, k));
+            let cand = Placement { pos, rot };
             if legal_with(board, pf, cur, fid, cand) {
                 return Some(cand);
             }
@@ -715,8 +806,11 @@ fn chain(
                 ((max_displacement as f64 * (1.0 - 0.9 * frac)) / g as f64).ceil().max(1.0) as i64;
             let dx = rng.range_i64(-r, r) * g;
             let dy = rng.range_i64(-r, r) * g;
-            let p = cand.pos + Point::new(dx, dy);
-            cand.pos = Point::new(snap(p.x, g), snap(p.y, g));
+            // Only the axes that move snap (INV-PLACE-3).
+            let orig = fp.original.pos;
+            let axis =
+                |v: Coord, by: Coord, o: Coord| if by == 0 { v } else { snap_axis(v + by, o, g) };
+            cand.pos = Point::new(axis(cand.pos.x, dx, orig.x), axis(cand.pos.y, dy, orig.y));
         }
         proposed += 1;
         if cand == cur[fid.idx()] || !legal_with(board, pf, &cur, fid, cand) {
