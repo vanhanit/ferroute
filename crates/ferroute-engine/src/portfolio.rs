@@ -8,12 +8,9 @@
 
 use crate::{PipelineConfig, PipelineResult, run};
 use ferroute_board::Board;
-use ferroute_router::RouteError;
+use ferroute_router::{RouteError, VIA_COST_UM};
 use rayon::prelude::*;
 use serde::Serialize;
-
-/// Weight of one via in the cost key, as equivalent trace length (µm).
-const VIA_COST_UM: u64 = 4_000;
 
 /// Outcome of one seed of a portfolio (the deterministic part of its metrics).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

@@ -156,30 +156,72 @@ pub struct PipelineResult {
     /// A deadline ([`PipelineConfig::run_deadline`], `router.deadline`) expired during the
     /// run: the result is the best state reached by then (still DRC-gated).
     pub timed_out: bool,
+    /// The pass's routed candidate before its finishing stage, for the core guard's
+    /// refinement ([`refine_toward`]).
+    staged: Option<Box<Staged>>,
 }
 
+#[derive(Clone, Debug)]
 struct Candidate {
     placed: Board,
     moves: Vec<FootprintMove>,
     out: RouteOutcome,
     place: Option<PlaceResult>,
+    /// The window re-routes of its open connections have run on `out`.
+    windowed: bool,
 }
 
-/// Weight of one via in the candidate cost, as equivalent trace length (µm).
-const VIA_COST_UM: u64 = 4_000;
-/// Weight of one routing-quality defect (sliver, right angle, via jog, pad-edge bend).
-const DEFECT_COST_UM: u64 = 2_000;
+/// Most open nets a candidate may have and still get the window re-routes before it is
+/// ranked against a rival with fewer (candidates on dense boards differ by tens of nets
+/// and are ranked as the router left them; the winner gets the re-routes anyway).
+const WINDOW_RANK_MAX: usize = 3;
+
+/// Gives `c` its window re-routes before it is ranked against `rival`, when it would lose
+/// only on open nets: it has more than `rival` (at most [`WINDOW_RANK_MAX`]) at a lower cost.
+/// The winner of a ranking gets the same re-routes afterwards, so a candidate is ranked by
+/// what they leave of its open connections (not by the router call alone).
+fn window_first(
+    c: &mut Candidate,
+    rival: &Candidate,
+    windows: Option<&RouterConfig>,
+) -> Result<(), RouteError> {
+    let Some(rc) = windows else { return Ok(()) };
+    let ((f, cost), (rf, rcost)) = (quality(c), quality(rival));
+    if c.windowed || f <= rf || f > WINDOW_RANK_MAX || cost >= rcost {
+        return Ok(());
+    }
+    c.out = ferroute_router::window::improve_windows(&c.placed, rc, c.out.clone())?;
+    c.windowed = true;
+    Ok(())
+}
+
+/// Is `cand` better than `best`, each ranked after the window re-routes it would need to
+/// win ([`window_first`])?
+fn ranks_better(
+    best: &mut Candidate,
+    cand: &mut Candidate,
+    windows: Option<&RouterConfig>,
+) -> Result<bool, RouteError> {
+    window_first(cand, best, windows)?;
+    window_first(best, cand, windows)?;
+    Ok(quality(cand) < quality(best))
+}
 
 fn quality(c: &Candidate) -> (usize, u64) {
-    // Fewer failed nets first; then one weighted cost an expert would use: wire length plus
-    // a few millimetres per via and per quality defect (vias and defects are not worth any
-    // amount of extra wire).
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let wl = (c.out.stats.wirelength_nm / 1e3) as u64;
-    let st = &c.out.stats;
-    let defects = (st.slivers + st.right_angle_bends + st.via_jogs + st.near_pad_bends) as u64;
-    let cost = wl + st.vias as u64 * VIA_COST_UM + defects * DEFECT_COST_UM;
-    (c.out.failed.len(), cost)
+    // Fewer failed nets first; then the router's weighted quality cost.
+    (c.out.failed.len(), c.out.stats.quality_cost_um())
+}
+
+fn log_candidate(what: &str, c: &Candidate, kept: bool) {
+    let (failed, cost_um) = quality(c);
+    tracing::debug!(
+        moves = c.moves.len(),
+        failed,
+        cost_um,
+        vias = c.out.stats.vias,
+        kept,
+        "{what}"
+    );
 }
 
 fn moves_between(policy_board: &Board, placed: &Board) -> Vec<FootprintMove> {
@@ -201,9 +243,10 @@ fn moves_between(policy_board: &Board, placed: &Board) -> Vec<FootprintMove> {
 ///
 /// On boards with an area array the planned escapes ([`ferroute_router::escape`]) are a
 /// heuristic that usually raises completion but can also steer the negotiation into a
-/// worse local optimum (or a via pattern that splits a pour). The pass therefore runs with
-/// them first and, unless that pass is complete, once more without them; the better
-/// result wins (ties go to the plain pass). Boards without an area array run once.
+/// worse local optimum, a costlier via pattern or one that splits a pour. The pass
+/// therefore runs with them and once more without them; the better result wins by
+/// missing connections, then the quality cost (ties go to the plain pass). Boards without
+/// an area array run once.
 ///
 /// # Errors
 /// Router errors (invalid board, impossible lattice).
@@ -217,7 +260,134 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
         router: RouterConfig { deadline: deadline.clone(), ..cfg.router.clone() },
         ..cfg.clone()
     };
-    let mut res = run_passes(board, &cfg)?;
+    let cfg = &cfg;
+    let mut res = if guards(cfg, board) {
+        // The nudge rounds, window re-routes and pour repairs downstream start from
+        // different results with each core and can end worse, so the comparison is between
+        // whole pipelines (both pure functions of their inputs), run side by side.
+        let (own, lattice) = guard_pipelines(cfg);
+        let (topo, lat) = rayon::join(|| run_passes(board, &own), || run_passes(board, &lattice));
+        let (mut topo, lat) = (topo?, lat?);
+        let mut keep = topo_wins(&topo, &lat);
+        // Candidates that lose under the strict rule but may still win by weighted cost
+        // ([`cost_wins`]), the last resort once every refinement has lost.
+        let mut cheapest = None;
+        if !keep {
+            keep_cheaper(&mut cheapest, &topo, &lat);
+        }
+        let (mut refined, mut reseeded) = (false, false);
+        if !keep && let Some(r) = refine(cfg, &topo, &lat, &mut cheapest)? {
+            (topo, keep, refined) = (r, true, true);
+        }
+        // Where that loses on a small board, a second topological pipeline from another
+        // seed (another nudged placement, net order and LNS stream) gets the same chance:
+        // the topological result swings with the seed. Where that loses too, a third from
+        // the same seed with cheaper vias: it trades vias for length the other way.
+        let mut repriced = false;
+        if !keep && small_board(cfg, &lat) {
+            for (k, alt_cfg) in [reseed(&own), reprice(&own)].iter().enumerate() {
+                let alt = run_passes(board, alt_cfg)?;
+                let won = if topo_wins(&alt, &lat) {
+                    Some(alt)
+                } else {
+                    keep_cheaper(&mut cheapest, &alt, &lat);
+                    refine(cfg, &alt, &lat, &mut cheapest)?
+                };
+                if let Some(r) = won {
+                    (topo, keep, reseeded, repriced) = (r, true, true, k == 1);
+                    break;
+                }
+            }
+        }
+        // Last, the first candidate takes the lattice's copper wherever that wins, each
+        // graft widened by the nets it collides with: often a tie with the lattice that
+        // the strict rule then improves.
+        let mut closed = false;
+        if !keep
+            && small_board(cfg, &lat)
+            && let Some(r) = refine_toward(&topo, &lat, Refinement::Closure)?
+        {
+            if topo_wins(&r, &lat) {
+                (topo, keep, closed) = (r, true, true);
+            } else {
+                keep_cheaper(&mut cheapest, &r, &lat);
+            }
+        }
+        // Then the best mix of the two candidates' independent parts (partition crossover).
+        let mut crossed = false;
+        if !keep
+            && small_board(cfg, &lat)
+            && let Some(r) = refine_toward(&topo, &lat, Refinement::Cross)?
+        {
+            if topo_wins(&r, &lat) {
+                (topo, keep, crossed) = (r, true, true);
+            } else {
+                keep_cheaper(&mut cheapest, &r, &lat);
+            }
+        }
+        // The weighted candidate, if any, is the topological result reported and returned.
+        let mut placed_on_lattice = false;
+        if !keep
+            && small_board(cfg, &lat)
+            && cfg.nudge.is_some()
+            && let Some(t) = on_lattice_placement(&own, &lat)?
+        {
+            // A strict win this late competes with the weighted candidates: the cheaper
+            // stays (the strict win on a tie).
+            let mut won = None;
+            if topo_wins(&t, &lat) {
+                won = Some(t);
+            } else {
+                keep_cheaper(&mut cheapest, &t, &lat);
+                for how in [Refinement::Graft, Refinement::Cross] {
+                    if let Some(r) = refine_toward(&t, &lat, how)? {
+                        if topo_wins(&r, &lat) {
+                            won = Some(r);
+                            break;
+                        }
+                        keep_cheaper(&mut cheapest, &r, &lat);
+                    }
+                }
+            }
+            if let Some(w) = won.filter(|w| {
+                cheapest
+                    .as_ref()
+                    .is_none_or(|c| w.route.quality_cost_um() <= c.route.quality_cost_um())
+            }) {
+                (topo, keep, placed_on_lattice) = (w, true, true);
+            }
+        }
+        let weighted = !keep && cheapest.is_some();
+        if let Some(c) = cheapest.filter(|_| weighted) {
+            topo = c;
+        }
+        tracing::debug!(
+            topo_missing = topo.metrics.connections_missing,
+            topo_cost = topo.route.quality_cost_um(),
+            lattice_missing = lat.metrics.connections_missing,
+            lattice_cost = lat.route.quality_cost_um(),
+            topo_mm = topo.metrics.wirelength_mm,
+            lattice_mm = lat.metrics.wirelength_mm,
+            topo_vias = topo.metrics.vias,
+            lattice_vias = lat.metrics.vias,
+            topo_defects = ?defect_counts(&topo),
+            lattice_defects = ?defect_counts(&lat),
+            refined,
+            reseeded,
+            repriced,
+            closed,
+            crossed,
+            placed_on_lattice,
+            weighted,
+            keep,
+            "core guard"
+        );
+        if keep || weighted { topo } else { lat }
+    } else if cfg.router.core == ferroute_router::Core::Topo && cfg.router.topo.best_of {
+        run_passes(board, &guard_pipelines(cfg).1)?
+    } else {
+        run_passes(board, cfg)?
+    };
     res.timed_out = deadline.expired();
     if res.timed_out {
         tracing::warn!("deadline reached: returning the best result so far");
@@ -238,7 +408,8 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
 
 /// Selection key of a finished pass, smaller is better: open connections of critical
 /// (tier 0/1) nets, all open connections, introduced violations, a pour the refill split,
-/// then wire length plus via weight. Every choice between passes uses it, so the emitted
+/// then the quality cost ([`RouteStats::quality_cost_um`]: wire length, via and defect
+/// weights). Every choice between passes uses it, so the emitted
 /// result is never worse than an intermediate one by this order.
 fn pass_key(r: &PipelineResult) -> (usize, usize, usize, bool, u64) {
     let critical = r
@@ -248,15 +419,257 @@ fn pass_key(r: &PipelineResult) -> (usize, usize, usize, bool, u64) {
         .iter()
         .filter(|u| ferroute_board::policy::criticality(&r.policy_board, u.net).tier <= 1)
         .count();
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let wl = (r.metrics.wirelength_mm.max(0.0) * 1e3) as u64;
     (
         critical,
         r.metrics.connections_missing,
         r.metrics.introduced_violations,
         r.refill_disconnects,
-        wl + r.metrics.vias as u64 * VIA_COST_UM,
+        r.route.quality_cost_um(),
     )
+}
+
+/// The two pipelines the core guard compares: the topological core with its own copper in
+/// every router call, and the lattice alone. The per-call best-of
+/// ([`ferroute_router::topo::TopoConfig::best_of`]) is off in the first: kept lattice copper
+/// would steer the topological pipeline down the lattice's own trajectory (on `mixed_8l`
+/// it then ended identical to the lattice), and the guard already keeps the lattice result
+/// wherever topo's is not better. In both, the window re-routes of open connections may
+/// fall back on the topological core ([`ferroute_router::topo::TopoConfig::windows`]):
+/// gridless channels close connections no lattice row reaches, so each window call gets
+/// [`TOPO_WINDOW_BUDGET`] times the lattice's window budget.
+fn guard_pipelines(cfg: &PipelineConfig) -> (PipelineConfig, PipelineConfig) {
+    let mut own = cfg.clone();
+    own.router.topo.best_of = false;
+    let mut lattice = cfg.clone();
+    lattice.router.core = ferroute_router::Core::Lattice;
+    for c in [&mut own, &mut lattice] {
+        c.router.topo.windows = true;
+        c.router.lns.window_rounds = c.router.lns.window_rounds.saturating_mul(TOPO_WINDOW_BUDGET);
+    }
+    (own, lattice)
+}
+
+/// Window re-routes with the topological fallback succeed where lattice windows stall, so
+/// the lattice's cap of windows per call (`LnsConfig::window_rounds`) cuts them short:
+/// `bga_256_4l`'s lattice pipeline leaves 10 connections open at the cap of 40, 1 at 80,
+/// and the same 1 at 160 (the calls then end by patience); 16 with lattice windows alone.
+const TOPO_WINDOW_BUDGET: u32 = 2;
+
+/// Quality counts an engineer checks by eye: slivers, right angles, via jogs, near-pad
+/// bends, s-jogs and self-overlaps.
+fn defect_counts(r: &PipelineResult) -> [usize; 6] {
+    let s = &r.route;
+    [s.slivers, s.right_angle_bends, s.via_jogs, s.near_pad_bends, s.s_jogs, s.self_overlaps]
+}
+
+/// How much more copper (percent of the lattice's wirelength) a more complete topological
+/// result may use and still win the core guard ([`topo_wins`]): completion comes before
+/// length, within reason (a maintainers' decision; `bga_256_4l`'s 1.1 % more completion
+/// for 23.9 % more copper stays out).
+const COMPLETION_COPPER_PCT: u32 = 10;
+
+/// Does the topological pipeline's result beat the lattice pipeline's? Only if it is clean
+/// and either
+/// - completes more connections with no more per-net rule issues and at most
+///   [`COMPLETION_COPPER_PCT`] more copper (vias and defects may grow), or
+/// - is no worse on any count the flip rule checks (`docs/TOPO.md`: open connections,
+///   per-net rule issues, wirelength, vias and every defect count) and strictly better on
+///   at least one.
+///
+/// Where no candidate wins this way after every refinement, the trade-off with the lowest
+/// weighted cost still goes to topo ([`cost_wins`]); anything else keeps the lattice result.
+fn topo_wins(topo: &PipelineResult, lat: &PipelineResult) -> bool {
+    let (t, l) = (&topo.metrics, &lat.metrics);
+    let cap = 1.0 + f64::from(COMPLETION_COPPER_PCT) / 100.0;
+    let more_complete = t.connections_missing < l.connections_missing
+        && t.constraint_issues <= l.constraint_issues
+        && t.wirelength_mm <= l.wirelength_mm * cap;
+    let (td, ld) = (defect_counts(topo), defect_counts(lat));
+    let no_worse = t.connections_missing <= l.connections_missing
+        && t.constraint_issues <= l.constraint_issues
+        && t.wirelength_mm <= l.wirelength_mm
+        && t.vias <= l.vias
+        && td.iter().zip(&ld).all(|(a, b)| a <= b);
+    let better = t.connections_missing < l.connections_missing
+        || t.constraint_issues < l.constraint_issues
+        || t.wirelength_mm < l.wirelength_mm
+        || t.vias < l.vias
+        || td.iter().zip(&ld).any(|(a, b)| a < b);
+    t.drc_clean && (more_complete || (no_worse && better))
+}
+
+/// The core guard's last resort (a maintainers' decision): where no topological candidate
+/// wins under [`topo_wins`], a trade-off still goes to topo if it is clean, has no more open
+/// connections and no more per-net rule issues, and its weighted quality cost
+/// ([`ferroute_router::RouteStats::quality_cost_um`]: length + 4 mm per via + 2 mm per
+/// sliver, right angle, via jog and near-pad bend) is strictly lower than the lattice's.
+/// Such a result may be worse on a single count (one via more for several mm less copper).
+fn cost_wins(topo: &PipelineResult, lat: &PipelineResult) -> bool {
+    let (t, l) = (&topo.metrics, &lat.metrics);
+    t.drc_clean
+        && t.connections_missing <= l.connections_missing
+        && t.constraint_issues <= l.constraint_issues
+        && topo.route.quality_cost_um() < lat.route.quality_cost_um()
+}
+
+/// Keeps in `best` the cheapest candidate that wins by [`cost_wins`] (the earlier on a tie).
+fn keep_cheaper(best: &mut Option<PipelineResult>, c: &PipelineResult, lat: &PipelineResult) {
+    let cheaper =
+        best.as_ref().is_none_or(|b| c.route.quality_cost_um() < b.route.quality_cost_um());
+    if cheaper && cost_wins(c, lat) {
+        *best = Some(c.clone());
+    }
+}
+
+/// Whether the core guard's costlier steps run: the second refinement (with the
+/// lattice's copper as a graft donor) and the second topological pipeline. Only on boards
+/// the LNS counts as small ([`LnsConfig::small_board`] connections): the graft repeats the
+/// refinement's rounds, and on a larger board each neighbourhood's whole-board legality
+/// build and oracle check make it costly for little gain (on `qfn_dense_2l`, 138
+/// connections, it cost half the record's runtime again and won nothing); a second
+/// pipeline on a dense board costs minutes.
+///
+/// [`LnsConfig::small_board`]: ferroute_router::lns::LnsConfig::small_board
+fn small_board(cfg: &PipelineConfig, lat: &PipelineResult) -> bool {
+    lat.metrics.connections_total <= cfg.router.lns.small_board
+}
+
+/// Via price of the third topological pipeline, relative to the pipeline's own
+/// ([`reprice`]). Over ci seeds 1–9 at half the price it wins 7 records neither other
+/// pipeline wins.
+const REPRICE_VIAS: f32 = 0.5;
+
+/// [`reseed`] with vias at [`REPRICE_VIAS`] times the price: the third topological
+/// pipeline of the core guard.
+fn reprice(own: &PipelineConfig) -> PipelineConfig {
+    let mut c = reseed(own);
+    c.router.via_cost *= REPRICE_VIAS;
+    c
+}
+
+/// Salt of the second topological pipeline's seed ([`reseed`]).
+const RESEED_SALT: u64 = 0xD1CE;
+
+/// `own` with another seed, derived from its own: the second topological pipeline of the
+/// core guard.
+fn reseed(own: &PipelineConfig) -> PipelineConfig {
+    PipelineConfig { seed: ferroute_geom::rng::splitmix64(own.seed ^ RESEED_SALT), ..own.clone() }
+}
+
+/// A clean topological result that loses is steered toward the lattice's counts before the
+/// guard gives up on it: re-routed alone, then (on the same placement of a small board)
+/// again from the same candidate with the lattice's copper as a graft donor. Returns the
+/// first refinement that wins; one that loses is offered to `cheapest` ([`keep_cheaper`]).
+fn refine(
+    cfg: &PipelineConfig,
+    topo: &PipelineResult,
+    lat: &PipelineResult,
+    cheapest: &mut Option<PipelineResult>,
+) -> Result<Option<PipelineResult>, RouteError> {
+    if !topo.metrics.drc_clean {
+        return Ok(None);
+    }
+    let stages: &[Refinement] = if small_board(cfg, lat) {
+        &[Refinement::Reroute, Refinement::Graft]
+    } else {
+        &[Refinement::Reroute]
+    };
+    for &how in stages {
+        if let Some(r) = refine_toward(topo, lat, how)? {
+            if topo_wins(&r, lat) {
+                return Ok(Some(r));
+            }
+            keep_cheaper(cheapest, &r, lat);
+        }
+    }
+    Ok(None)
+}
+
+/// LNS rounds and patience of the core guard's refinement, in multiples of the pipeline's
+/// own: the refinement starts where the pipeline's own LNS stopped and runs once per call.
+/// Over ci seeds 1–9 twice the budget wins 5 more records than once, and three or five
+/// times win no more.
+const REFINE_BUDGET: u32 = 2;
+
+/// How [`refine_toward`] steers a topological candidate toward the lattice's counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Refinement {
+    /// LNS re-routes ([`ferroute_router::lns::improve_toward`]).
+    Reroute,
+    /// Re-routes, and the lattice candidate's copper for a neighbourhood whose re-routes
+    /// are all refused.
+    Graft,
+    /// Only the lattice candidate's copper, each graft widened by the nets it collides
+    /// with ([`ferroute_router::lns::graft_toward`]).
+    Closure,
+    /// The best mix of independent parts of both candidates
+    /// ([`ferroute_router::lns::cross_toward`]).
+    Cross,
+}
+
+/// Steers the topological pipeline's candidate toward the lattice pipeline's counts (see
+/// [`Refinement`]) and finishes it again the way its pass did (same pours kept as
+/// obstacles). The grafting refinements need both candidates on the same placement (`None`
+/// otherwise). `None` when nothing was accepted or the refill would now split a pour. Its
+/// counts go through the guard like any result.
+fn refine_toward(
+    topo: &PipelineResult,
+    lat: &PipelineResult,
+    how: Refinement,
+) -> Result<Option<PipelineResult>, RouteError> {
+    let Some(staged) = &topo.staged else { return Ok(None) };
+    let donor = match &lat.staged {
+        _ if how == Refinement::Reroute => None,
+        Some(l) if l.best.moves == staged.best.moves => Some(&l.best.out),
+        _ => return Ok(None),
+    };
+    let mut s = (**staged).clone();
+    let mut router = PassRouters::of(&s.cfg, &s.policy_board).full;
+    router.lns.rounds = router.lns.rounds.saturating_mul(REFINE_BUDGET);
+    router.lns.patience = router.lns.patience.saturating_mul(REFINE_BUDGET);
+    let accepted = s.best.out.stats.lns_accepted;
+    let rival = ferroute_router::lns::Figures::of_stats(&lat.route);
+    let (placed, out) = (&s.best.placed, s.best.out);
+    s.best.out = match (how, donor) {
+        (Refinement::Closure, Some(d)) => {
+            ferroute_router::lns::graft_toward(placed, &router, out, &rival, d)?
+        }
+        (Refinement::Cross, Some(d)) => ferroute_router::lns::cross_toward(placed, out, &rival, d),
+        _ => ferroute_router::lns::improve_toward(placed, &router, out, &rival, donor)?,
+    };
+    if s.best.out.stats.lns_accepted == accepted {
+        return Ok(None);
+    }
+    let r = finish(s)?;
+    tracing::debug!(
+        ?how,
+        missing = r.metrics.connections_missing,
+        mm = r.metrics.wirelength_mm,
+        vias = r.route.vias,
+        refill_disconnects = r.refill_disconnects,
+        "core guard refinement"
+    );
+    Ok((!r.refill_disconnects).then_some(r))
+}
+
+/// The topological core routes the lattice pipeline's chosen placement (with `own`'s
+/// router): a candidate on the lattice's placement, so the graft and crossover refinements
+/// can mix the two routings where topo's own placement differs.
+fn on_lattice_placement(
+    own: &PipelineConfig,
+    lat: &PipelineResult,
+) -> Result<Option<PipelineResult>, RouteError> {
+    let Some(staged) = &lat.staged else { return Ok(None) };
+    let mut s = (**staged).clone();
+    s.cfg = own.clone();
+    let full = PassRouters::of(&s.cfg, &s.policy_board).full;
+    s.best.out = ferroute_router::route(&s.best.placed, &full)?;
+    if !s.best.out.failed.is_empty() {
+        s.best.out = ferroute_router::window::improve_windows(&s.best.placed, &full, s.best.out)?;
+    }
+    s.best.windowed = true;
+    let r = finish(s)?;
+    Ok((!r.refill_disconnects && r.metrics.drc_clean).then_some(r))
 }
 
 fn run_passes(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteError> {
@@ -269,9 +682,8 @@ fn run_passes(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, Rou
             // No array (or nothing planned): this pass is the plain pass.
             return Ok(with);
         }
-        if !with.refill_disconnects && with.metrics.connections_missing == 0 {
-            return Ok(with);
-        }
+        // A complete escape pass still competes: the plain pass may complete the board
+        // more cheaply (fewer vias and defects, by the quality cost).
         if cfg.router.deadline.expired() {
             return Ok(with);
         }
@@ -429,7 +841,7 @@ fn finish_refill(
         let mut res = run_once_with(board, cfg, &nets)?;
         if !res.refill_disconnects {
             let names: Vec<&str> = nets.iter().map(|n| board.nets[n.idx()].name.as_str()).collect();
-            res.rule_notes.push(format!(
+            res.note_last(format!(
                 "copper pours of {} kept as obstacles: refill would disconnect them (INV-CONN-1)",
                 names.join(", ")
             ));
@@ -449,7 +861,7 @@ fn finish_refill(
         let obstacle = res.metrics.completion;
         return Ok(with_open_pours_note(board, best, Some(obstacle)));
     }
-    res.rule_notes.push(
+    res.note_last(
         "copper pours kept as obstacles: refill would disconnect a pour net (INV-CONN-1)"
             .to_owned(),
     );
@@ -723,12 +1135,117 @@ fn run_once(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, Route
     run_once_with(board, cfg, &[])
 }
 
+impl PipelineResult {
+    /// Appends a note that stays the last one when the result is finished again.
+    fn note_last(&mut self, note: String) {
+        if let Some(s) = &mut self.staged {
+            s.trailing_notes.push(note.clone());
+        }
+        self.rule_notes.push(note);
+    }
+}
+
+/// A pass's chosen candidate before its finishing stage (length tuning, refill and
+/// re-stitch, oracle and metrics), with everything that stage needs.
+#[derive(Clone, Debug)]
+struct Staged {
+    t0: Instant,
+    cfg: PipelineConfig,
+    obstacle_nets: Vec<NetId>,
+    policy_board: Board,
+    rule_notes: Vec<String>,
+    best: Candidate,
+    rounds: u32,
+    /// Notes the caller added after finishing (kept last when finished again).
+    trailing_notes: Vec<String>,
+}
+
+/// Connections above which a board is large: the core guard runs only the lattice pipeline
+/// ([`guards`]) and a topological pipeline ranks nudged placements by lattice routes
+/// ([`stage`]). Every ci record and `qfn_dense_2l` (138) stay below, the dense BGA and
+/// mixed boards (371–588) above.
+const LARGE_BOARD_CONNECTIONS: usize = 200;
+
+/// Does `run` compare a topological pipeline with the lattice's? Only for the topological
+/// core with its best-of, on a board of at most [`LARGE_BOARD_CONNECTIONS`]. On the larger
+/// dense boards topo's own pipeline never won the guard (the maintainers' decision): they
+/// run the lattice pipeline alone, with its topological windows.
+fn guards(cfg: &PipelineConfig, board: &Board) -> bool {
+    cfg.router.core == ferroute_router::Core::Topo
+        && cfg.router.topo.best_of
+        && connections(board) <= LARGE_BOARD_CONNECTIONS
+}
+
+/// On a large board the topological core ranks the nudged placements by lattice routes (an
+/// order of magnitude cheaper there) and routes only the winner topologically.
+fn ranks_by_lattice(cfg: &PipelineConfig, board: &Board) -> bool {
+    cfg.router.core == ferroute_router::Core::Topo && connections(board) > LARGE_BOARD_CONNECTIONS
+}
+
+/// Connections a board needs: one fewer than the pads of each net.
+fn connections(board: &Board) -> usize {
+    board.pads_by_net().iter().skip(NetId::NONE.idx() + 1).map(|p| p.len().saturating_sub(1)).sum()
+}
+
+/// The router configurations of a pass.
+struct PassRouters {
+    /// With the pass's seed.
+    full: RouterConfig,
+    /// Window re-routes of open connections run once, on the winning candidate, instead of
+    /// inside every nudge round and competitor pass (they are the costliest LNS stage).
+    windows: bool,
+    /// `full` without the window re-routes when `windows` (nudge rounds, re-stitch).
+    router: RouterConfig,
+}
+
+impl PassRouters {
+    /// The routers of a pass of `cfg` on `policy_board` (its movability policy and rules
+    /// applied).
+    fn of(cfg: &PipelineConfig, policy_board: &Board) -> Self {
+        let mut full = RouterConfig { seed: cfg.seed, ..cfg.router.clone() };
+        // Keep the spokes of thermal reliefs free (soft): copper of other nets in a spoke
+        // corridor starves the relief once the pour is refilled (KiCad `starved_thermal`).
+        full.pour_avoid.extend(
+            ferroute_drc::thermal::relief_corridors(policy_board).into_iter().filter_map(
+                |(layer, c)| {
+                    Some(ferroute_router::pour::PourAvoid {
+                        layer,
+                        area: c.bbox()?,
+                        cost: SPOKE_CORRIDOR_COST,
+                        nets: Vec::new(),
+                    })
+                },
+            ),
+        );
+        let windows = full.lns.rounds > 0 && full.lns.window_rounds > 0;
+        let router = if windows {
+            RouterConfig {
+                lns: ferroute_router::lns::LnsConfig { window_rounds: 0, ..full.lns },
+                ..full.clone()
+            }
+        } else {
+            full.clone()
+        };
+        Self { full, windows, router }
+    }
+}
+
 /// One full pass. Pours of `obstacle_nets` are never refilled (kept as obstacles).
 fn run_once_with(
     board: &Board,
     cfg: &PipelineConfig,
     obstacle_nets: &[NetId],
 ) -> Result<PipelineResult, RouteError> {
+    finish(stage(board, cfg, obstacle_nets)?)
+}
+
+/// The routing stage of a pass: movability policy, rules, nudge rounds, the un-nudged
+/// competitor and the window re-routes of the winner.
+fn stage(
+    board: &Board,
+    cfg: &PipelineConfig,
+    obstacle_nets: &[NetId],
+) -> Result<Staged, RouteError> {
     let t0 = Instant::now();
     let mut policy_board = board.clone();
     if let Some((policy, _)) = &cfg.nudge {
@@ -752,51 +1269,47 @@ fn run_once_with(
     ferroute_board::autopair::resolve_auto_pairs(&mut policy_board);
     let mut rule_notes = ferroute_board::constraints::resolve(&mut policy_board);
     rule_notes.extend(ferroute_board::policy::rule_notes(&policy_board));
-    let mut router = RouterConfig { seed: cfg.seed, ..cfg.router.clone() };
-    // Keep the spokes of thermal reliefs free (soft): copper of other nets in a spoke
-    // corridor starves the relief once the pour is refilled (KiCad `starved_thermal`).
-    router.pour_avoid.extend(
-        ferroute_drc::thermal::relief_corridors(&policy_board).into_iter().filter_map(
-            |(layer, c)| {
-                Some(ferroute_router::pour::PourAvoid {
-                    layer,
-                    area: c.bbox()?,
-                    cost: SPOKE_CORRIDOR_COST,
-                    nets: Vec::new(),
-                })
-            },
-        ),
-    );
-    // Window re-routes of open connections run once, on the winning candidate, instead of
-    // inside every nudge round and competitor pass (they are the costliest LNS stage).
-    let windows = router.lns.rounds > 0 && router.lns.window_rounds > 0;
-    let router_full = router.clone();
-    let router = if windows {
-        RouterConfig {
-            lns: ferroute_router::lns::LnsConfig { window_rounds: 0, ..router.lns },
-            ..router
+    let PassRouters { full: router_full, windows, router } = PassRouters::of(cfg, &policy_board);
+    let proxy = ranks_by_lattice(cfg, &policy_board);
+    let lattice_of = |r: &RouterConfig| {
+        if proxy {
+            RouterConfig { core: ferroute_router::Core::Lattice, ..r.clone() }
+        } else {
+            r.clone()
         }
-    } else {
-        router
     };
-    let nudge =
-        |from: &Board, weights: Vec<(NetId, f64)>, round: u32| -> (Board, Option<PlaceResult>) {
-            let Some((_, pcfg)) = &cfg.nudge else { return (from.clone(), None) };
-            let pc = PlaceConfig {
-                seed: ferroute_geom::rng::splitmix64(cfg.seed ^ u64::from(round)),
-                net_weights: weights,
-                ..pcfg.clone()
-            };
-            let r = ferroute_place::optimize(from, &pc);
-            let mut placed = from.clone();
-            for m in &r.moves {
-                placed.footprints[m.footprint.idx()].placement = m.to;
-            }
-            (placed, Some(r))
+    let (rank_router, rank_full) = (lattice_of(&router), lattice_of(&router_full));
+    let nudge_with = |from: &Board,
+                      weights: Vec<(NetId, f64)>,
+                      round: u32,
+                      keep_lines: bool|
+     -> (Board, Option<PlaceResult>) {
+        let Some((_, pcfg)) = &cfg.nudge else { return (from.clone(), None) };
+        let pc = PlaceConfig {
+            seed: ferroute_geom::rng::splitmix64(cfg.seed ^ u64::from(round)),
+            net_weights: weights,
+            keep_lines: keep_lines || pcfg.keep_lines,
+            ..pcfg.clone()
         };
+        let r = ferroute_place::optimize(from, &pc);
+        let mut placed = from.clone();
+        for m in &r.moves {
+            placed.footprints[m.footprint.idx()].placement = m.to;
+        }
+        (placed, Some(r))
+    };
+    let nudge = |from: &Board, weights, round| nudge_with(from, weights, round, false);
+    let ranked = windows.then_some(&rank_full);
     let (placed, place) = nudge(&policy_board, Vec::new(), 0);
-    let out = ferroute_router::route(&placed, &router)?;
-    let mut best = Candidate { moves: moves_between(&policy_board, &placed), placed, out, place };
+    let out = ferroute_router::route(&placed, &rank_router)?;
+    let mut best = Candidate {
+        moves: moves_between(&policy_board, &placed),
+        placed,
+        out,
+        place,
+        windowed: false,
+    };
+    log_candidate("nudge round 0", &best, true);
     let mut rounds = 1;
     if cfg.nudge.is_some() {
         for round in 1..=cfg.lns_rounds {
@@ -808,26 +1321,96 @@ fn run_once_with(
             let (placed, place) = nudge(&best.placed, weights, round);
             let out = ferroute_router::route(
                 &placed,
-                &RouterConfig { seed: cfg.seed.wrapping_add(u64::from(round)), ..router.clone() },
+                &RouterConfig {
+                    seed: cfg.seed.wrapping_add(u64::from(round)),
+                    ..rank_router.clone()
+                },
             )?;
-            let cand =
-                Candidate { moves: moves_between(&policy_board, &placed), placed, out, place };
-            if quality(&cand) < quality(&best) {
+            let mut cand = Candidate {
+                moves: moves_between(&policy_board, &placed),
+                placed,
+                out,
+                place,
+                windowed: false,
+            };
+            let better = ranks_better(&mut best, &mut cand, ranked)?;
+            log_candidate("nudge round", &cand, better);
+            if better {
                 best = cand;
             }
         }
     }
+    // A grid move that leaves a pad just off the line of the pad it links to costs the
+    // router a step or a dog-leg (`qfn_dense_2l`): a placement nudged with those lines
+    // kept competes too.
+    if cfg.nudge.is_some() && ferroute_place::broken_lines(&best.placed) > 0 {
+        let (placed, place) = nudge_with(&policy_board, Vec::new(), 0, true);
+        let out = ferroute_router::route(&placed, &rank_router)?;
+        let mut lined = Candidate {
+            moves: moves_between(&policy_board, &placed),
+            placed,
+            out,
+            place,
+            windowed: false,
+        };
+        let better = ranks_better(&mut best, &mut lined, ranked)?;
+        log_candidate("lines kept", &lined, better);
+        if better {
+            best = lined;
+        }
+    }
     if cfg.nudge.is_some() && !best.moves.is_empty() {
         // Nudging may only help: after the LNS rounds, the un-nudged placement competes too.
-        let out = ferroute_router::route(&policy_board, &router)?;
-        let fixed = Candidate { moves: Vec::new(), placed: policy_board.clone(), out, place: None };
-        if quality(&fixed) < quality(&best) {
+        let out = ferroute_router::route(&policy_board, &rank_router)?;
+        let mut fixed = Candidate {
+            moves: Vec::new(),
+            placed: policy_board.clone(),
+            out,
+            place: None,
+            windowed: false,
+        };
+        let better = ranks_better(&mut best, &mut fixed, ranked)?;
+        log_candidate("un-nudged", &fixed, better);
+        if better {
             best = fixed;
         }
     }
-    if windows && !best.out.failed.is_empty() {
+    if proxy {
+        best.out = ferroute_router::route(&best.placed, &router)?;
+        best.windowed = false;
+    }
+    if windows && !best.windowed && !best.out.failed.is_empty() {
         best.out = ferroute_router::window::improve_windows(&best.placed, &router_full, best.out)?;
     }
+    Ok(Staged {
+        t0,
+        cfg: cfg.clone(),
+        obstacle_nets: obstacle_nets.to_vec(),
+        policy_board,
+        rule_notes,
+        best,
+        rounds,
+        trailing_notes: Vec::new(),
+    })
+}
+
+/// The finishing stage of a pass: length tuning, refill and re-stitch, the oracle and the
+/// metrics.
+fn finish(staged: Staged) -> Result<PipelineResult, RouteError> {
+    let kept = staged.clone();
+    let Staged {
+        t0,
+        cfg,
+        obstacle_nets,
+        policy_board,
+        mut rule_notes,
+        best,
+        rounds,
+        trailing_notes,
+    } = staged;
+    let (cfg, obstacle_nets) = (&cfg, obstacle_nets.as_slice());
+    // The re-stitch passes route with the window re-routes off, like the nudge rounds.
+    let router = PassRouters::of(cfg, &policy_board).router;
     let mut edit = BoardEdit {
         // The router's arcs (pair skew meander corners) are part of its copper.
         new_arcs: best.out.edit.new_arcs.clone(),
@@ -1206,9 +1789,10 @@ fn run_once_with(
         metrics,
         failed_nets,
         rounds,
-        rule_notes,
+        rule_notes: rule_notes.into_iter().chain(trailing_notes).collect(),
         constraint_issues,
         timed_out: false,
+        staged: Some(Box::new(kept)),
     })
 }
 
@@ -1374,9 +1958,109 @@ mod nudge_tests {
         assert!(!moved.edit.moves.is_empty());
         let grid = PlaceConfig::default().grid;
         for m in &moved.edit.moves {
-            assert_eq!(m.to.pos.x % grid, 0, "INV-PLACE-3");
-            assert_eq!(m.to.pos.y % grid, 0, "INV-PLACE-3");
+            assert!(ferroute_place::lands_on_grid(m.from.pos, m.to.pos, grid), "INV-PLACE-3");
         }
+    }
+}
+
+#[cfg(test)]
+mod line_tests {
+    use super::*;
+    use ferroute_board::Mobility;
+    use ferroute_board::builder::{BoardBuilder, mm};
+    use ferroute_geom::Point;
+
+    /// R1 sits in line with R0's pin, both off the 0.1 mm placement grid, between two
+    /// locked parts that leave it ±0.06 mm across; R2 is far from R3, so nudging pays.
+    /// Every grid move of R1 toward R0 breaks the line by 0.05 mm.
+    fn board() -> (Board, NetId) {
+        let mut b = BoardBuilder::new(mm(30), mm(24), 2);
+        let (x, a, y, n, z) = (b.net("X"), b.net("A"), b.net("Y"), b.net("B"), b.net("Z"));
+        let at = |x_um: i64, y_um: i64| Point::new(x_um * 1_000, y_um * 1_000);
+        let r0 = b.smd2("R0", at(5_000, 10_250), 0.0, x, a);
+        b.mobility(r0, Mobility::Locked);
+        b.smd2("R1", at(8_400, 10_250), 0.0, a, y);
+        for (name, y_um) in [("B1", 8_740), ("B2", 11_760)] {
+            let f = b.smd2(name, at(8_400, y_um), 0.0, NetId::NONE, NetId::NONE);
+            b.mobility(f, Mobility::Locked);
+        }
+        let r3 = b.smd2("R3", at(5_000, 16_000), 0.0, z, n);
+        b.mobility(r3, Mobility::Locked);
+        b.smd2("R2", at(14_000, 16_000), 0.0, n, NetId::NONE);
+        (b.build(), a)
+    }
+
+    #[test]
+    fn a_placement_that_keeps_pad_lines_competes() {
+        let (board, a) = board();
+        let cfg = PipelineConfig {
+            router: RouterConfig { accel: ferroute_router::Accel::Cpu, ..RouterConfig::default() },
+            nudge: Some((MovePolicy::default(), PlaceConfig::default())),
+            ..PipelineConfig::default()
+        };
+        let r = run(&board, &cfg).expect("run");
+        assert!(r.metrics.drc_clean);
+        assert_eq!(r.metrics.connections_missing, 0);
+        assert!(!r.edit.moves.is_empty(), "R2 still moves");
+        let after = &r.board_after;
+        let pads: Vec<Point> =
+            after.pads_by_net()[a.idx()].iter().map(|&p| after.pad_position(p)).collect();
+        assert_eq!(pads[0].y, pads[1].y, "R1 stays in line with R0: {pads:?}");
+        assert_eq!(ferroute_place::broken_lines(after), 0);
+    }
+}
+
+#[cfg(test)]
+mod proxy_tests {
+    use super::*;
+    use ferroute_board::builder::{BoardBuilder, mm};
+    use ferroute_geom::Point;
+
+    /// A chain of `n` resistors: `n + 1` nets, each pad pair one connection.
+    fn chain(n: usize) -> Board {
+        let mut b = BoardBuilder::new(mm(100), mm(100), 2);
+        let nets: Vec<NetId> = (0..=n).map(|i| b.net(&format!("N{i}"))).collect();
+        for i in 0..n {
+            #[allow(clippy::cast_possible_wrap)]
+            let (x, y) =
+                ((i % 20) as i64 * 4_000_000 + 5_000_000, (i / 20) as i64 * 3_000_000 + 5_000_000);
+            b.smd2(&format!("R{i}"), Point::new(x, y), 0.0, nets[i], nets[i + 1]);
+        }
+        b.build()
+    }
+
+    #[test]
+    fn only_the_topological_core_on_a_large_board_ranks_placements_by_lattice_routes() {
+        let (small, large) = (chain(LARGE_BOARD_CONNECTIONS), chain(LARGE_BOARD_CONNECTIONS + 1));
+        assert_eq!(connections(&small), LARGE_BOARD_CONNECTIONS - 1);
+        assert_eq!(connections(&large), LARGE_BOARD_CONNECTIONS);
+        let huge = chain(LARGE_BOARD_CONNECTIONS + 2);
+        let cfg = |core| PipelineConfig {
+            router: RouterConfig { core, ..RouterConfig::default() },
+            ..PipelineConfig::default()
+        };
+        let (topo, lattice) =
+            (cfg(ferroute_router::Core::Topo), cfg(ferroute_router::Core::Lattice));
+        assert!(!ranks_by_lattice(&topo, &large));
+        assert!(ranks_by_lattice(&topo, &huge));
+        assert!(!ranks_by_lattice(&lattice, &huge));
+    }
+
+    #[test]
+    fn only_boards_up_to_the_large_size_run_the_topological_pipeline_in_the_guard() {
+        let (large, huge) =
+            (chain(LARGE_BOARD_CONNECTIONS + 1), chain(LARGE_BOARD_CONNECTIONS + 2));
+        let cfg = |core| PipelineConfig {
+            router: RouterConfig { core, ..RouterConfig::default() },
+            ..PipelineConfig::default()
+        };
+        let topo = cfg(ferroute_router::Core::Topo);
+        assert!(guards(&topo, &large));
+        assert!(!guards(&topo, &huge));
+        assert!(!guards(&cfg(ferroute_router::Core::Lattice), &large));
+        let mut direct = topo;
+        direct.router.topo.best_of = false;
+        assert!(!guards(&direct, &large));
     }
 }
 
@@ -1648,5 +2332,170 @@ mod refill_tests {
             })
             .collect();
         assert_eq!(runs[0], runs[1]);
+    }
+}
+
+#[cfg(test)]
+mod core_guard_tests {
+    use super::*;
+    use ferroute_board::builder::{BoardBuilder, mm, pt10};
+
+    /// The guard compares whole pipelines: topo's own copper in every call (no per-call
+    /// lattice pass, which would steer the topo pipeline down the lattice's trajectory)
+    /// against the lattice alone, everything else equal; in both, window re-routes may fall
+    /// back on the topological core (off for `--core lattice`, which runs no guard).
+    #[test]
+    fn the_guard_compares_topo_own_pipeline_with_the_lattice_pipeline() {
+        let mut cfg = PipelineConfig::default();
+        cfg.router.core = ferroute_router::Core::Topo;
+        cfg.router.max_iterations = 17;
+        let (own, lat) = guard_pipelines(&cfg);
+        assert_eq!(own.router.core, ferroute_router::Core::Topo);
+        assert!(!own.router.topo.best_of);
+        assert_eq!(lat.router.core, ferroute_router::Core::Lattice);
+        assert_eq!((own.router.max_iterations, lat.router.max_iterations), (17, 17));
+        assert!(own.router.topo.windows && lat.router.topo.windows);
+        assert!(!cfg.router.topo.windows, "off unless the guard runs");
+        let budget = cfg.router.lns.window_rounds * TOPO_WINDOW_BUDGET;
+        assert_eq!((own.router.lns.window_rounds, lat.router.lns.window_rounds), (budget, budget));
+    }
+
+    /// A routed result to vary: two parts joined by one net.
+    fn result() -> PipelineResult {
+        let mut b = BoardBuilder::new(mm(30), mm(20), 2);
+        let n = b.net("N1");
+        let g = b.net("GND");
+        b.smd2("R1", pt10(80, 100), 0.0, n, g);
+        b.smd2("R2", pt10(220, 100), 0.0, n, g);
+        run(&b.build(), &PipelineConfig::default()).expect("run")
+    }
+
+    /// Topo is kept only where it is no worse than the lattice on any count the flip rule
+    /// checks (`docs/TOPO.md`): completion, wirelength, vias, defects, rule issues.
+    #[test]
+    fn topo_wins_only_when_no_worse_on_every_count() {
+        let lat = result();
+        let with = |f: &dyn Fn(&mut PipelineResult)| {
+            let mut t = lat.clone();
+            f(&mut t);
+            t
+        };
+        assert!(!topo_wins(&lat.clone(), &lat), "a tie keeps the lattice");
+        let shorter = with(&|t| t.metrics.wirelength_mm -= 1.0);
+        assert!(topo_wins(&shorter, &lat));
+        // More complete but far longer: completion does not buy unlimited copper.
+        let longer_more_complete = with(&|t| {
+            t.metrics.connections_missing = lat.metrics.connections_missing.saturating_sub(1);
+            t.metrics.wirelength_mm += 5.0;
+        });
+        let mut lat_open = lat.clone();
+        lat_open.metrics.connections_missing += 1;
+        assert!(!topo_wins(&longer_more_complete, &lat_open));
+        let more_complete = with(&|_| {});
+        assert!(topo_wins(&more_complete, &lat_open), "more complete, no worse elsewhere");
+        let more_vias = with(&|t| {
+            t.metrics.wirelength_mm -= 1.0;
+            t.metrics.vias += 1;
+        });
+        assert!(!topo_wins(&more_vias, &lat));
+        let more_jogs = with(&|t| {
+            t.metrics.wirelength_mm -= 1.0;
+            t.route.via_jogs += 1;
+        });
+        assert!(!topo_wins(&more_jogs, &lat));
+        let unclean = with(&|t| {
+            t.metrics.wirelength_mm -= 1.0;
+            t.metrics.drc_clean = false;
+        });
+        assert!(!topo_wins(&unclean, &lat));
+    }
+
+    /// Where the strict rule keeps the lattice, a trade-off goes to the topological
+    /// candidate with the lower weighted quality cost (a maintainers' decision): clean, no
+    /// more open connections or rule issues. Among several the cheapest wins, the earlier
+    /// on a tie.
+    #[test]
+    fn a_trade_off_goes_to_the_lower_weighted_cost() {
+        let lat = result();
+        let with = |f: &dyn Fn(&mut PipelineResult)| {
+            let mut t = lat.clone();
+            f(&mut t);
+            t
+        };
+        // One via more (4 mm) for 5 mm less copper: lower cost, but a count is worse.
+        let trade = with(&|t| {
+            t.route.vias += 1;
+            t.route.wirelength_nm -= 5e6;
+            t.metrics.vias += 1;
+            t.metrics.wirelength_mm -= 5.0;
+        });
+        assert!(!topo_wins(&trade, &lat) && cost_wins(&trade, &lat));
+        let dearer = with(&|t| {
+            t.route.vias += 1;
+            t.route.wirelength_nm -= 3e6;
+        });
+        assert!(!cost_wins(&dearer, &lat), "4 mm via for 3 mm copper");
+        assert!(!cost_wins(&lat.clone(), &lat), "a tie keeps the lattice");
+        let open = with(&|t| {
+            t.route.wirelength_nm -= 5e6;
+            t.metrics.connections_missing += 1;
+        });
+        assert!(!cost_wins(&open, &lat), "an open connection more");
+        let issue = with(&|t| {
+            t.route.wirelength_nm -= 5e6;
+            t.metrics.constraint_issues += 1;
+        });
+        assert!(!cost_wins(&issue, &lat), "a rule issue more");
+        let unclean = with(&|t| {
+            t.route.wirelength_nm -= 5e6;
+            t.metrics.drc_clean = false;
+        });
+        assert!(!cost_wins(&unclean, &lat), "unclean");
+
+        let mut best = None;
+        keep_cheaper(&mut best, &dearer, &lat);
+        assert!(best.is_none(), "only a candidate that wins by cost is kept");
+        keep_cheaper(&mut best, &trade, &lat);
+        let cheaper = with(&|t| t.route.wirelength_nm -= 6e6);
+        let tie = with(&|t| t.route.wirelength_nm -= 6e6);
+        keep_cheaper(&mut best, &cheaper, &lat);
+        keep_cheaper(&mut best, &trade, &lat);
+        let mut tie_marked = tie;
+        tie_marked.metrics.moved_footprints += 1;
+        keep_cheaper(&mut best, &tie_marked, &lat);
+        let kept = best.expect("kept");
+        assert_eq!(kept.route.quality_cost_um(), cheaper.route.quality_cost_um());
+        assert_eq!(
+            kept.metrics.moved_footprints, cheaper.metrics.moved_footprints,
+            "earlier on a tie"
+        );
+    }
+
+    /// More completion wins on its own while the copper stays within
+    /// [`COMPLETION_COPPER_PCT`] of the lattice's, even with more vias and defects; past
+    /// the cap, with more rule issues or unclean it does not.
+    #[test]
+    fn more_completion_wins_within_the_copper_cap() {
+        let mut lat = result();
+        lat.metrics.connections_missing += 1;
+        lat.metrics.wirelength_mm = 100.0;
+        let with = |f: &dyn Fn(&mut PipelineResult)| {
+            let mut t = lat.clone();
+            t.metrics.connections_missing -= 1;
+            f(&mut t);
+            t
+        };
+        let near = with(&|t| {
+            t.metrics.wirelength_mm = 109.9;
+            t.metrics.vias += 3;
+            t.route.s_jogs += 2;
+        });
+        assert!(topo_wins(&near, &lat), "more complete, 9.9 % more copper");
+        assert!(!topo_wins(&with(&|t| t.metrics.wirelength_mm = 110.1), &lat), "past the cap");
+        assert!(
+            !topo_wins(&with(&|t| t.metrics.constraint_issues += 1), &lat),
+            "a rule issue more"
+        );
+        assert!(!topo_wins(&with(&|t| t.metrics.drc_clean = false), &lat), "unclean");
     }
 }
