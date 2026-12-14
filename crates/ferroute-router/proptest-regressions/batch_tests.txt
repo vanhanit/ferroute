@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 6ec7a63019078585c5f9b00c0f5ded782b1c925170ea0a24dbd944bf42b28daa # shrinks to seed = 193047, n = 7, four = false, size = 3
+cc f016138644d62cb91ee7ffce499d633783c20085ff1da94d534954552adc905e # seed = 170256, n = 19, four = false, size = 8: debug overflow of a grown window margin

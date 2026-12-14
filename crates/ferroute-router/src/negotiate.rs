@@ -183,7 +183,12 @@ fn union_box(a: IBox, b: IBox) -> IBox {
 }
 
 fn inflate(b: IBox, r: u32, g: &Grid) -> IBox {
-    (b.0.saturating_sub(r), b.1.saturating_sub(r), (b.2 + r).min(g.nx - 1), (b.3 + r).min(g.ny - 1))
+    (
+        b.0.saturating_sub(r),
+        b.1.saturating_sub(r),
+        b.2.saturating_add(r).min(g.nx - 1),
+        b.3.saturating_add(r).min(g.ny - 1),
+    )
 }
 
 fn disjoint(a: IBox, b: IBox) -> bool {
@@ -821,7 +826,7 @@ pub fn negotiate(
                     k += 1;
                     continue;
                 }
-                let mut fb = inflate(jobs[j].tbox, margins[j] + rho, grid);
+                let mut fb = inflate(jobs[j].tbox, margins[j].saturating_add(rho), grid);
                 if let Some(b) = routes[j].bbox {
                     fb = union_box(fb, inflate(b, rho, grid));
                 }
@@ -874,7 +879,7 @@ pub fn negotiate(
                 commit(&mut st, grid, plan, &r, 1);
                 attempted[j] = true;
                 if !r.complete {
-                    margins[j] = margins[j].saturating_mul(3).max(margins[j] + 8);
+                    margins[j] = margins[j].saturating_mul(3).max(margins[j].saturating_add(8));
                 }
                 routes[j] = r;
             }
