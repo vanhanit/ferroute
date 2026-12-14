@@ -204,7 +204,8 @@ fn text_polys(n: &SExpr, pl: Option<Placement>, out: &mut Vec<Polygon>) -> Resul
     let (anchor, rot) = at_of(n)?;
     let corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
     if in_fp {
-        let reach = corners.iter().map(|&(x, y)| x.hypot(y)).fold(0.0, f64::max);
+        let reach =
+            corners.iter().map(|&(x, y)| ferroute_geom::detmath::hypot(x, y)).fold(0.0, f64::max);
         let c = pl.map_or(anchor, |pl| pl.apply(anchor));
         out.push(Polygon::new(disc(c, reach)));
         return Ok(());

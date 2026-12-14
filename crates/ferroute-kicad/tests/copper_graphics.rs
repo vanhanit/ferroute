@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Copper graphics (`gr_*`/`fp_*` on copper layers) are read as fixed zones (supersets).
+#![allow(clippy::disallowed_methods)] // tests compare against std (INV-DET-3)
 mod common;
 
 use common::{load, mm};
