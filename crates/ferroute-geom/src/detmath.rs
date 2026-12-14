@@ -153,6 +153,85 @@ pub fn atan2(y: f64, x: f64) -> f64 {
     }
 }
 
+/// `acos(x)` for `x ∈ [−1, 1]` (NaN outside) as `atan2(√((1−x)(1+x)), x)` (IEEE-only).
+#[must_use]
+pub fn acos(x: f64) -> f64 {
+    if !(-1.0..=1.0).contains(&x) {
+        return f64::NAN;
+    }
+    atan2(((1.0 - x) * (1.0 + x)).sqrt(), x)
+}
+
+/// `(sin r, cos r)` for `|r| ≤ π/4` (a little beyond is fine): Taylor series to `r²¹`
+/// and `r²⁰`, whose remainders are far below f64 precision there.
+fn sin_cos_kernel(r: f64) -> (f64, f64) {
+    let r2 = r * r;
+    // Coefficients (−1)^k/(2k+1)! and (−1)^k/(2k)!, k = 10 down to 0, by IEEE divisions.
+    let (mut s, mut c) = (0.0, 0.0);
+    for k in (0..=10u32).rev() {
+        let (n_s, n_c) = (2 * k + 1, 2 * k);
+        let fact = |n: u32| (1..=n).fold(1.0, |f, i| f * f64::from(i));
+        let sign = if k % 2 == 0 { 1.0 } else { -1.0 };
+        s = s * r2 + sign / fact(n_s);
+        c = c * r2 + sign / fact(n_c);
+    }
+    (r * s, c)
+}
+
+/// `(sin x, cos x)` from the reduced `(sin r, cos r)` of `x = q·π/2 + r`.
+fn quadrant(q: f64, (s, c): (f64, f64)) -> (f64, f64) {
+    #[allow(clippy::cast_possible_truncation)]
+    match (q as i64).rem_euclid(4) {
+        0 => (s, c),
+        1 => (c, -s),
+        2 => (-s, -c),
+        _ => (-c, s),
+    }
+}
+
+/// `(sin x, cos x)` with only IEEE `+ − × ÷`: `x = q·π/2 + r` with `|r| ≤ π/4` (π/2 in
+/// two parts, the first with 33 significant bits, so `q·π/2` loses nothing for
+/// `|x| < 2^19`; accurate to a few ulp there, deterministic everywhere), then the Taylor
+/// series of `sin r` and `cos r`. NaN for non-finite `x`.
+#[must_use]
+pub fn sin_cos(x: f64) -> (f64, f64) {
+    if !x.is_finite() {
+        return (f64::NAN, f64::NAN);
+    }
+    // π/2 = PIO2_HI + PIO2_LO.
+    const PIO2_HI: f64 = 1.570_796_326_734_125_6;
+    const PIO2_LO: f64 = 6.077_100_506_506_192e-11;
+    let q = (x * std::f64::consts::FRAC_2_PI).round();
+    let r = (x - q * PIO2_HI) - q * PIO2_LO;
+    quadrant(q, sin_cos_kernel(r))
+}
+
+/// `sin x` (see [`sin_cos`]).
+#[must_use]
+pub fn sin(x: f64) -> f64 {
+    sin_cos(x).0
+}
+
+/// `cos x` (see [`sin_cos`]).
+#[must_use]
+pub fn cos(x: f64) -> f64 {
+    sin_cos(x).1
+}
+
+/// `(sin, cos)` of an angle in degrees: reduced exactly in degrees (`d mod 360`, then the
+/// nearest multiple of 90°), so multiples of 90° are exact and other angles lose only the
+/// rounding of the radian conversion. NaN for non-finite `d`.
+#[must_use]
+pub fn sin_cos_deg(d: f64) -> (f64, f64) {
+    if !d.is_finite() {
+        return (f64::NAN, f64::NAN);
+    }
+    let d = d % 360.0;
+    let q = (d / 90.0).round();
+    let r = (d - 90.0 * q) * (std::f64::consts::PI / 180.0);
+    quadrant(q, sin_cos_kernel(r))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -208,5 +287,49 @@ mod tests {
         }
         assert_eq!(exp(0.0), 1.0);
         assert!(exp(-1000.0) > 0.0);
+    }
+
+    #[test]
+    fn sin_cos_match_std() {
+        let mut x = -100.0;
+        while x <= 100.0 {
+            let (s, c) = sin_cos(x);
+            assert!((s - x.sin()).abs() < 1e-15 && (c - x.cos()).abs() < 1e-15, "x={x}");
+            assert_eq!((sin(x), cos(x)), (s, c));
+            x += 0.0173;
+        }
+        assert_eq!(sin_cos(0.0), (0.0, 1.0));
+        let (s, c) = sin_cos(f64::NAN);
+        assert!(s.is_nan() && c.is_nan());
+    }
+
+    #[test]
+    fn sin_cos_of_degrees_match_std_and_are_exact_on_quadrants() {
+        let mut d = -720.0;
+        while d <= 720.0 {
+            let (s, c) = sin_cos_deg(d);
+            // The reference reduced mod 360° first (a large angle's radian conversion alone
+            // is off by more than the tolerance).
+            let r = (d % 360.0).to_radians();
+            assert!((s - r.sin()).abs() < 2e-15 && (c - r.cos()).abs() < 2e-15, "d={d}");
+            d += 0.7;
+        }
+        for (d, sc) in [(0.0, (0.0, 1.0)), (90.0, (1.0, 0.0)), (-90.0, (-1.0, 0.0))] {
+            assert_eq!(sin_cos_deg(d), sc, "d={d}");
+        }
+        assert_eq!(sin_cos_deg(180.0).1, -1.0);
+        assert_eq!(sin_cos_deg(270.0).0, -1.0);
+    }
+
+    #[test]
+    fn acos_matches_std() {
+        let mut x = -1.0;
+        while x <= 1.0 {
+            assert!((acos(x) - x.acos()).abs() < 2e-15, "x={x}");
+            x += 0.0071;
+        }
+        assert_eq!(acos(1.0), 0.0);
+        assert_eq!(acos(-1.0), std::f64::consts::PI);
+        assert!(acos(1.5).is_nan());
     }
 }
