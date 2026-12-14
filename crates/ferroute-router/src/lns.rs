@@ -10,14 +10,19 @@
 //! priority orders. A result is kept only if it is a Pareto improvement and passes the
 //! oracle gate. Everything is deterministic: seeded by `RouterConfig::seed`, sequential
 //! decisions, and `route_once` is itself independent of the thread count.
+//!
+//! [`improve_toward`] runs the same rounds under another acceptance rule: it steers a
+//! result toward a rival's counts ([`Figures::closer_to`]; the engine's core guard gives a
+//! losing topological result such refinements against the lattice's), optionally grafting
+//! a donor routing's copper onto neighbourhoods its re-routes cannot improve.
 
 use crate::detour;
 use crate::plan::default_pitch;
-use crate::{RouteError, RouteOutcome, RouterConfig, prepare, route_prepared, splitmix64};
-use ferroute_board::{ArcTrack, Board, BoardEdit, NetId, Origin, PadId, Track, Via};
+use crate::{RouteError, RouteOutcome, RouterConfig, prepare, route_prepared_if, splitmix64};
+use ferroute_board::{ArcTrack, Board, BoardEdit, LayerSet, NetId, Origin, PadId, Track, Via};
 use ferroute_drc::{DrcConfig, check, quality};
 use ferroute_geom::rng::Rng;
-use ferroute_geom::{Coord, Point, Rect};
+use ferroute_geom::{Coord, Hull, Point, Rect};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -28,6 +33,13 @@ use std::collections::BTreeSet;
 pub struct LnsConfig {
     /// Maximum number of neighbourhoods tried (0 disables the pass).
     pub rounds: u32,
+    /// Neighbourhoods in a row without a gain after which the search stops.
+    pub patience: u32,
+    /// Boards with at most this many connections get `small_factor` times the rounds and
+    /// the patience ([`LnsConfig::budget`]): every neighbourhood costs a whole-board
+    /// legality build and oracle check, cheap on a small board and costly on a dense one.
+    pub small_board: usize,
+    pub small_factor: u32,
     /// Maximum number of nets re-routed together.
     pub max_neighbourhood: usize,
     /// Region-window re-routes for failed connections ([`crate::window`]): maximum number
@@ -46,6 +58,9 @@ impl Default for LnsConfig {
     fn default() -> Self {
         Self {
             rounds: 12,
+            patience: 3,
+            small_board: 100,
+            small_factor: 5,
             max_neighbourhood: 4,
             window_rounds: 40,
             window_patience: 8,
@@ -55,8 +70,15 @@ impl Default for LnsConfig {
     }
 }
 
-/// Consecutive failed neighbourhoods after which the search stops.
-const MAX_CONSECUTIVE_FAILS: u32 = 3;
+impl LnsConfig {
+    /// Rounds and patience for a board with `connections` connections: `small_factor`
+    /// times more on a small board (at most `small_board` connections).
+    #[must_use]
+    pub fn budget(&self, connections: usize) -> (u32, u32) {
+        let f = if connections <= self.small_board { self.small_factor.max(1) } else { 1 };
+        (self.rounds.saturating_mul(f), self.patience.saturating_mul(f))
+    }
+}
 
 /// Which kind of defect seeds a neighbourhood.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -64,9 +86,17 @@ enum Kind {
     Detour,
     Quality,
     Conflict,
+    /// Around a via of the result.
+    Via,
+    /// Around an s-jog or a self-overlap ([`crate::topology::defect_spots`]).
+    Topology,
 }
 
 const KINDS: [Kind; 3] = [Kind::Detour, Kind::Quality, Kind::Conflict];
+/// [`improve_toward`] also re-routes around vias, s-jogs and self-overlaps: counts the
+/// rival may have fewer of.
+const TOWARD_KINDS: [Kind; 5] =
+    [Kind::Detour, Kind::Quality, Kind::Conflict, Kind::Via, Kind::Topology];
 
 /// Everything the Pareto acceptance compares (lower is better, field-wise).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -127,6 +157,8 @@ pub fn measure(board: &Board, edit: &BoardEdit, failed: &[NetId]) -> Metrics {
 /// Oracle gate figures of a result.
 #[derive(Clone, Debug)]
 pub(crate) struct Gate {
+    /// Connections the board needs (complete or not).
+    pub(crate) total: usize,
     pub(crate) missing: usize,
     pub(crate) acute: usize,
     /// Missing connections of critical nets (`policy::criticality` tier ≤ 1).
@@ -148,6 +180,7 @@ pub(crate) fn gate(board: &Board, edit: &BoardEdit) -> Option<Gate> {
         .filter(|u| ferroute_board::policy::criticality(board, u.net).tier <= 1)
         .count();
     Some(Gate {
+        total: rep.connectivity.connections_total,
         missing: rep.connectivity.connections_missing,
         acute: quality::acute_angles(&after).len(),
         critical_missing,
@@ -221,6 +254,13 @@ fn candidates(
         let r = corridor(board, &pads, net, 2 * pitch)?;
         Some(neighbourhood(net, r, centre(r), &boxes, max))
     };
+    let spot_hoods = |spots: Vec<(Point, NetId)>| -> Vec<Vec<NetId>> {
+        spots
+            .into_iter()
+            .filter(|&(_, n)| boxes.iter().any(|b| b.0 == n))
+            .map(|(at, n)| neighbourhood(n, Rect::new(at, at).inflate(2 * pitch), at, &boxes, max))
+            .collect()
+    };
     match kind {
         Kind::Detour => {
             let d = detour::net_detours(board, &cur.edit);
@@ -235,13 +275,13 @@ fn candidates(
             spots.extend(quality::right_angles(&after).iter().map(|s| (s.at, s.net)));
             spots.extend(quality::near_pad_bends(&after).iter().map(|s| (s.at, s.net)));
             spots.extend(quality::slivers(&after).iter().map(|s| (s.at, s.net)));
-            spots
-                .into_iter()
-                .filter(|&(_, n)| boxes.iter().any(|b| b.0 == n))
-                .map(|(at, n)| {
-                    neighbourhood(n, Rect::new(at, at).inflate(2 * pitch), at, &boxes, max)
-                })
-                .collect()
+            spot_hoods(spots)
+        }
+        Kind::Via => spot_hoods(cur.edit.new_vias.iter().map(|v| (v.pos, v.net)).collect()),
+        Kind::Topology => {
+            let mut after = board.clone();
+            after.apply(&cur.edit);
+            spot_hoods(crate::topology::defect_spots(&after))
         }
     }
 }
@@ -326,23 +366,12 @@ pub(crate) struct Accepted {
 pub(crate) enum Accept {
     /// Pareto improvement of every quality figure, no more missing connections.
     Pareto,
+    /// Closer to a rival result: see [`Figures::closer_to`] (`current` is the result the
+    /// neighbourhood is re-routed from).
+    Toward { rival: Figures, current: Figures },
     /// More connections complete (never fewer, no critical net loses one); on equal
     /// completion the Pareto rule decides.
     Completion,
-}
-
-/// Re-routes `hood` in each priority order; returns the first Pareto improvement that
-/// passes the oracle gate.
-fn replan(
-    board: &Board,
-    cfg: &RouterConfig,
-    cur: &RouteOutcome,
-    cur_m: &Metrics,
-    cur_gate: &Gate,
-    hood: &[NetId],
-) -> Result<Option<Accepted>, RouteError> {
-    let tries = orders(board, cur, &coupled_free(board, cur, hood));
-    replan_with(board, cfg, cur, cur_m, cur_gate, hood, &tries, Accept::Pareto)
 }
 
 /// `hood` without the nets of coupled pairs (re-routing one net alone would break the
@@ -355,6 +384,299 @@ pub(crate) fn coupled_free(board: &Board, cur: &RouteOutcome, hood: &[NetId]) ->
                 .is_some_and(|p| cur.stats.coupled_pairs.contains(&p.name(board)))
         })
         .collect()
+}
+
+/// `cur`'s copper and failed nets outside `hood`, with `edit`'s copper and `failed` (both
+/// for nets of `hood`) in their place.
+fn splice(
+    cur: &RouteOutcome,
+    hood: &[NetId],
+    edit: &BoardEdit,
+    failed: &[NetId],
+) -> (BoardEdit, Vec<NetId>) {
+    let out_hood = |n: NetId| !hood.contains(&n);
+    let mut out = BoardEdit {
+        moves: cur.edit.moves.clone(),
+        new_tracks: cur.edit.new_tracks.iter().filter(|t| out_hood(t.net)).cloned().collect(),
+        new_arcs: cur.edit.new_arcs.iter().filter(|t| out_hood(t.net)).cloned().collect(),
+        new_vias: cur.edit.new_vias.iter().filter(|t| out_hood(t.net)).cloned().collect(),
+        zone_fills: Vec::new(),
+    };
+    out.new_tracks.extend(edit.new_tracks.iter().cloned());
+    out.new_arcs.extend(edit.new_arcs.iter().cloned());
+    out.new_vias.extend(edit.new_vias.iter().cloned());
+    let mut f: Vec<NetId> = cur.failed.iter().copied().filter(|&n| out_hood(n)).collect();
+    f.extend(failed.iter().copied());
+    f.sort_unstable();
+    f.dedup();
+    (out, f)
+}
+
+/// The oracle gate of `edit` (measured as `m`) if it replaces the current result (`cur_m`,
+/// `cur_gate`) under `mode`.
+fn accepts(
+    board: &Board,
+    mode: Accept,
+    edit: &BoardEdit,
+    m: &Metrics,
+    cur_m: &Metrics,
+    cur_gate: &Gate,
+) -> Option<Gate> {
+    let no_worse = |g: &Gate| {
+        g.missing <= cur_gate.missing
+            && g.acute <= cur_gate.acute
+            && g.critical_missing <= cur_gate.critical_missing
+    };
+    match mode {
+        Accept::Pareto => {
+            if !m.improves_on(cur_m) {
+                return None;
+            }
+            gate(board, edit).filter(no_worse)
+        }
+        Accept::Toward { rival, current } => {
+            if !Figures::of(board, edit, m).closer_to(&rival, &current) {
+                return None;
+            }
+            gate(board, edit).filter(no_worse)
+        }
+        Accept::Completion => {
+            let g = gate(board, edit)?;
+            let better = g.missing < cur_gate.missing
+                || (g.missing == cur_gate.missing && m.improves_on(cur_m));
+            (better && g.acute <= cur_gate.acute && g.critical_missing <= cur_gate.critical_missing)
+                .then_some(g)
+        }
+    }
+}
+
+/// Widenings of a graft's neighbourhood by the nets its donor copper collides with
+/// ([`graft`] with `closure`).
+const CLOSURE_STEPS: usize = 3;
+/// Largest neighbourhood a widened graft may reach.
+const CLOSURE_MAX_NETS: usize = 12;
+
+/// `cur` with the copper of the nets of `hood` taken from `donor` (another routing of the
+/// same placed board), if that is accepted under `mode`. Nets of coupled pairs in either
+/// routing keep `cur`'s copper.
+///
+/// With `closure`, a refused graft is widened by the nets of `cur` the donor's copper
+/// collides with ([`conflicts`]) and tried again, up to [`CLOSURE_STEPS`] times and
+/// [`CLOSURE_MAX_NETS`] nets: the donor's copper for a net often runs where `cur` has
+/// other nets' copper, which then has to come from the donor too (an ejection chain).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn graft(
+    board: &Board,
+    cur: &RouteOutcome,
+    cur_m: &Metrics,
+    cur_gate: &Gate,
+    hood: &[NetId],
+    donor: &RouteOutcome,
+    mode: Accept,
+    closure: bool,
+) -> Option<Accepted> {
+    if let Some(a) = graft_once(board, cur, cur_m, cur_gate, hood, donor, mode) {
+        return Some(a);
+    }
+    if !closure {
+        return None;
+    }
+    let mut hood = hood.to_vec();
+    for _ in 0..CLOSURE_STEPS {
+        let more = conflicts(board, cur, &hood, donor);
+        if more.is_empty() || hood.len() + more.len() > CLOSURE_MAX_NETS {
+            return None;
+        }
+        hood.extend(more);
+        if let Some(a) = graft_once(board, cur, cur_m, cur_gate, &hood, donor, mode) {
+            return Some(a);
+        }
+    }
+    None
+}
+
+/// The nets outside `hood` whose new copper in `cur` the new copper of `donor` for the nets
+/// of `hood` comes within clearance of on a shared layer (exact hull predicates), sorted.
+fn conflicts(
+    board: &Board,
+    cur: &RouteOutcome,
+    hood: &[NetId],
+    donor: &RouteOutcome,
+) -> Vec<NetId> {
+    let in_hood = |n: NetId| hood.contains(&n);
+    let copper = |edit: &BoardEdit, keep: &dyn Fn(NetId) -> bool| -> Vec<(Hull, LayerSet, NetId)> {
+        let tracks = edit.new_tracks.iter().filter(|t| keep(t.net)).map(|t| {
+            (Hull::capsule(t.start, t.end, t.width / 2), LayerSet::single(t.layer), t.net)
+        });
+        let vias = edit
+            .new_vias
+            .iter()
+            .filter(|v| keep(v.net))
+            .map(|v| (Hull::disk(v.pos, v.diameter / 2), v.layers, v.net));
+        tracks.chain(vias).collect()
+    };
+    let theirs = copper(&donor.edit, &in_hood);
+    let mut out: Vec<NetId> = copper(&cur.edit, &|n| !in_hood(n))
+        .into_iter()
+        .filter(|(h, ls, net)| {
+            theirs.iter().any(|(d, dl, dn)| {
+                dl.intersects(*ls) && d.clearance_violated(h, board.clearance_between(*dn, *net))
+            })
+        })
+        .map(|(_, _, net)| net)
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+fn graft_once(
+    board: &Board,
+    cur: &RouteOutcome,
+    cur_m: &Metrics,
+    cur_gate: &Gate,
+    hood: &[NetId],
+    donor: &RouteOutcome,
+    mode: Accept,
+) -> Option<Accepted> {
+    let hood = coupled_free(board, cur, &coupled_free(board, donor, hood));
+    if hood.is_empty() {
+        return None;
+    }
+    let in_hood = |n: NetId| hood.contains(&n);
+    let part = BoardEdit {
+        moves: Vec::new(),
+        new_tracks: donor.edit.new_tracks.iter().filter(|t| in_hood(t.net)).cloned().collect(),
+        new_arcs: donor.edit.new_arcs.iter().filter(|t| in_hood(t.net)).cloned().collect(),
+        new_vias: donor.edit.new_vias.iter().filter(|t| in_hood(t.net)).cloned().collect(),
+        zone_fills: Vec::new(),
+    };
+    let part_failed: Vec<NetId> = donor.failed.iter().copied().filter(|&n| in_hood(n)).collect();
+    let (edit, failed) = splice(cur, &hood, &part, &part_failed);
+    let m = measure(board, &edit, &failed);
+    let g = accepts(board, mode, &edit, &m, cur_m, cur_gate)?;
+    let lost = |f: &[NetId]| f.iter().filter(|&&n| in_hood(n)).count();
+    let mut out = cur.clone();
+    out.stats.nets_routed =
+        (cur.stats.nets_routed + lost(&cur.failed)).saturating_sub(lost(&failed));
+    out.edit = edit;
+    out.failed = failed;
+    out.stats.nets_failed = out.failed.len();
+    Some(Accepted { out, metrics: m, gate: g })
+}
+
+/// `cand`, a re-route of `hood` on the board with every other net's copper fixed, spliced
+/// into `cur` if `mode` accepts the result.
+/// Whether a re-routed candidate (`edit` and `failed` spliced into the current result,
+/// before the gridless polish) can still pass [`accepts`]: the polish changes neither its
+/// failed nets nor its connectivity, so one that already loses on them is refused before
+/// it. Exact (a necessary condition of [`accepts`]), so results never change.
+fn can_accept(
+    board: &Board,
+    mode: Accept,
+    edit: &BoardEdit,
+    failed: &[NetId],
+    cur_m: &Metrics,
+    cur_gate: &Gate,
+) -> bool {
+    match mode {
+        Accept::Pareto => failed.len() <= cur_m.failed,
+        Accept::Toward { .. } => true,
+        Accept::Completion => {
+            let mut after = board.clone();
+            after.apply(edit);
+            let items = ferroute_drc::copper_items(&after);
+            let c = ferroute_drc::connectivity::analyse(&after, &items);
+            let critical = c
+                .unconnected
+                .iter()
+                .filter(|u| ferroute_board::policy::criticality(board, u.net).tier <= 1)
+                .count();
+            critical <= cur_gate.critical_missing
+                && (c.connections_missing < cur_gate.missing
+                    || (c.connections_missing == cur_gate.missing && failed.len() <= cur_m.failed))
+        }
+    }
+}
+
+fn accept_reroute(
+    board: &Board,
+    cur: &RouteOutcome,
+    cur_m: &Metrics,
+    cur_gate: &Gate,
+    hood: &[NetId],
+    cand: &RouteOutcome,
+    mode: Accept,
+) -> Option<Accepted> {
+    let (edit, failed) = splice(cur, hood, &cand.edit, &cand.failed);
+    let m = measure(board, &edit, &failed);
+    let g = accepts(board, mode, &edit, &m, cur_m, cur_gate)?;
+    let old_failed_in_hood = cur.failed.iter().filter(|n| hood.contains(n)).count();
+    let mut out = cur.clone();
+    out.edit = edit;
+    out.failed = failed;
+    out.stats.nets_routed = (cur.stats.nets_routed + cand.stats.nets_routed)
+        .saturating_sub(hood.len().saturating_sub(old_failed_in_hood));
+    out.stats.nets_failed = out.failed.len();
+    out.stats.drc_gate_rips += cand.stats.drc_gate_rips;
+    Some(Accepted { out, metrics: m, gate: g })
+}
+
+/// Nets with more pads than this stay fixed copper in a topological window re-route
+/// ([`replan_topo`]): re-routing a power or ground net wholly costs most of the call
+/// (`bga_256_4l`: 4 s against 1 s per window, two more connections closed in all). A window
+/// for an open connection of such a net gets no topological re-route at all: on
+/// `bga_484_6l` those took 16 windows of about 100 s each, for one accepted that changed
+/// nothing in the result.
+const TOPO_WINDOW_MAX_PADS: usize = 16;
+
+/// The nets of `hood` a topological window re-route takes (`pads`: pad count per net):
+/// those of at most [`TOPO_WINDOW_MAX_PADS`] pads, none if the failed net `own` has more.
+fn topo_window_nets(pads: &[usize], hood: Vec<NetId>, own: NetId) -> Vec<NetId> {
+    let small = |n: NetId| pads[n.idx()] <= TOPO_WINDOW_MAX_PADS;
+    if !small(own) {
+        return Vec::new();
+    }
+    hood.into_iter().filter(|&n| small(n)).collect()
+}
+
+/// Re-routes `hood` with the topological core (one round on its own, then the lattice for
+/// the nets it leaves incomplete) and returns the result if `mode` accepts it. Gridless
+/// channels can pass where no lattice row fits: the window fallback of
+/// [`crate::TopoConfig::windows`]. Nets of more than [`TOPO_WINDOW_MAX_PADS`] pads stay as
+/// they are; if `own` (the open connection's net) is one of them, nothing is tried.
+///
+/// # Errors
+/// [`RouteError`] from the router.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn replan_topo(
+    board: &Board,
+    cfg: &RouterConfig,
+    cur: &RouteOutcome,
+    cur_m: &Metrics,
+    cur_gate: &Gate,
+    hood: &[NetId],
+    own: NetId,
+    mode: Accept,
+) -> Result<Option<Accepted>, RouteError> {
+    let pads: Vec<usize> = board.pads_by_net().iter().map(Vec::len).collect();
+    let hood = topo_window_nets(&pads, coupled_free(board, cur, hood), own);
+    if hood.is_empty() {
+        return Ok(None);
+    }
+    let fixed = fixed_board(board, &cur.edit, &hood);
+    let mut sub = RouterConfig {
+        core: crate::Core::Topo,
+        nets: Some(hood.clone()),
+        order_rounds: 0,
+        lns: LnsConfig { rounds: 0, ..cfg.lns },
+        ..cfg.clone()
+    };
+    sub.topo.best_of = false;
+    sub.topo.windows = false;
+    sub.topo.rounds = 1;
+    let cand = crate::topo::route(&fixed, &sub)?;
+    Ok(accept_reroute(board, cur, cur_m, cur_gate, &hood, &cand, mode))
 }
 
 /// Re-routes `hood` in each of the priority orders `tries` (nets not in `hood` are dropped
@@ -385,60 +707,14 @@ pub(crate) fn replan_with(
     };
     // Legality, lattice and direct links depend only on `fixed`: built once for all orders.
     let prep = prepare(&fixed, &sub)?;
+    let viable = |edit: &BoardEdit, failed: &[NetId]| {
+        let (edit, failed) = splice(cur, hood, edit, failed);
+        can_accept(board, mode, &edit, &failed, cur_m, cur_gate)
+    };
     let eval = |order: &Vec<NetId>| -> Result<Option<Accepted>, RouteError> {
-        let cand = route_prepared(&prep, &RouterConfig { first: order.clone(), ..sub.clone() })?;
-        let out_hood = |n: NetId| !hood.contains(&n);
-        let mut edit = BoardEdit {
-            moves: cur.edit.moves.clone(),
-            new_tracks: cur.edit.new_tracks.iter().filter(|t| out_hood(t.net)).cloned().collect(),
-            new_arcs: cur.edit.new_arcs.iter().filter(|t| out_hood(t.net)).cloned().collect(),
-            new_vias: cur.edit.new_vias.iter().filter(|t| out_hood(t.net)).cloned().collect(),
-            zone_fills: Vec::new(),
-        };
-        edit.new_tracks.extend(cand.edit.new_tracks.iter().cloned());
-        edit.new_arcs.extend(cand.edit.new_arcs.iter().cloned());
-        edit.new_vias.extend(cand.edit.new_vias.iter().cloned());
-        let mut failed: Vec<NetId> = cur.failed.iter().copied().filter(|&n| out_hood(n)).collect();
-        failed.extend(cand.failed.iter().copied());
-        failed.sort_unstable();
-        failed.dedup();
-        let m = measure(board, &edit, &failed);
-        let g = match mode {
-            Accept::Pareto => {
-                if !m.improves_on(cur_m) {
-                    return Ok(None);
-                }
-                let Some(g) = gate(board, &edit) else { return Ok(None) };
-                if g.missing > cur_gate.missing
-                    || g.acute > cur_gate.acute
-                    || g.critical_missing > cur_gate.critical_missing
-                {
-                    return Ok(None);
-                }
-                g
-            }
-            Accept::Completion => {
-                let Some(g) = gate(board, &edit) else { return Ok(None) };
-                let better = g.missing < cur_gate.missing
-                    || (g.missing == cur_gate.missing && m.improves_on(cur_m));
-                if !better
-                    || g.acute > cur_gate.acute
-                    || g.critical_missing > cur_gate.critical_missing
-                {
-                    return Ok(None);
-                }
-                g
-            }
-        };
-        let old_failed_in_hood = cur.failed.iter().filter(|n| hood.contains(n)).count();
-        let mut out = cur.clone();
-        out.edit = edit;
-        out.failed = failed;
-        out.stats.nets_routed = (cur.stats.nets_routed + cand.stats.nets_routed)
-            .saturating_sub(hood.len().saturating_sub(old_failed_in_hood));
-        out.stats.nets_failed = out.failed.len();
-        out.stats.drc_gate_rips += cand.stats.drc_gate_rips;
-        Ok(Some(Accepted { out, metrics: m, gate: g }))
+        let order_cfg = RouterConfig { first: order.clone(), ..sub.clone() };
+        let Some(cand) = route_prepared_if(&prep, &order_cfg, &viable)? else { return Ok(None) };
+        Ok(accept_reroute(board, cur, cur_m, cur_gate, hood, &cand, mode))
     };
     // Each order is an independent pure evaluation: chunks run in parallel, but the first
     // accepted order *in sequence* wins, so the result never depends on the thread count.
@@ -460,27 +736,416 @@ pub(crate) fn replan_with(
 ///
 /// # Errors
 /// [`RouteError`] from the underlying router.
-#[allow(clippy::cast_possible_truncation)]
 pub fn improve(
     board: &Board,
     cfg: &RouterConfig,
-    mut out: RouteOutcome,
+    out: RouteOutcome,
 ) -> Result<RouteOutcome, RouteError> {
     let lc = cfg.lns;
     if lc.rounds == 0 {
         return Ok(out);
     }
+    let (mut out, m) =
+        rounds(board, cfg, out, 0x4C4E_5332, &KINDS, Grafts::None, |_, _| Some(Accept::Pareto))?;
+    let Some(m) = m else { return Ok(out) };
+    refresh_stats(board, &mut out, &m);
+    if lc.window_rounds > 0 {
+        out = crate::window::improve_windows(board, cfg, out)?;
+    }
+    Ok(out)
+}
+
+/// The counts a routed result is ranked on against a rival (the engine's core guard),
+/// lower is better: failed nets, vias, slivers, right angles, via jogs, near-pad bends,
+/// s-jogs, self-overlaps and wirelength (µm).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Figures(pub [u64; 9]);
+
+impl Figures {
+    /// The figures of a result's statistics.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    pub fn of_stats(s: &crate::RouteStats) -> Self {
+        Self([
+            s.nets_failed as u64,
+            s.vias as u64,
+            s.slivers as u64,
+            s.right_angle_bends as u64,
+            s.via_jogs as u64,
+            s.near_pad_bends as u64,
+            s.s_jogs as u64,
+            s.self_overlaps as u64,
+            (s.wirelength_nm / 1e3).round() as u64,
+        ])
+    }
+
+    /// The figures of `edit` on `board`, measured as `m` (the counts [`refresh_stats`]
+    /// reports).
+    pub(crate) fn of(board: &Board, edit: &BoardEdit, m: &Metrics) -> Self {
+        let mut after = board.clone();
+        after.apply(edit);
+        let audit = crate::topology::audit(&after);
+        Self([
+            m.failed as u64,
+            m.vias as u64,
+            m.slivers as u64,
+            m.right_angles as u64,
+            m.via_jogs as u64,
+            m.near_pad_bends as u64,
+            audit.s_jogs as u64,
+            audit.self_overlaps as u64,
+            m.wire_um,
+        ])
+    }
+
+    /// By how much each figure exceeds `rival`'s.
+    fn excess(&self, rival: &Self) -> [u64; 9] {
+        std::array::from_fn(|i| self.0[i].saturating_sub(rival.0[i]))
+    }
+
+    /// Whether `self` is within `rival` on every figure (no worse anywhere).
+    #[must_use]
+    pub fn within(&self, rival: &Self) -> bool {
+        self.excess(rival) == [0; 9]
+    }
+
+    /// Is `self` closer to `rival` than `current` is? Its excess over the rival is a Pareto
+    /// improvement of `current`'s: no figure exceeds the rival by more, one by less. A
+    /// figure within the rival may grow up to the rival's, so counts the result has to
+    /// spare pay for the ones it lacks (fewer vias for a shorter path); it never ends
+    /// worse than both `current` and the rival.
+    #[must_use]
+    pub fn closer_to(&self, rival: &Self, current: &Self) -> bool {
+        let (e, c) = (self.excess(rival), current.excess(rival));
+        e.iter().zip(&c).all(|(a, b)| a <= b) && e != c
+    }
+}
+
+/// Re-routes neighbourhoods of `out` toward `rival`'s figures (the lattice pipeline's
+/// result in the engine's core guard): a neighbourhood's re-route replaces the current
+/// result when it is [closer to the rival](Figures::closer_to) and passes the oracle gate
+/// with no more missing connections or acute angles. Once the result is within the rival
+/// on every figure, a tie the guard cannot keep, the rounds go on under the strict rule:
+/// no figure higher, one lower ([`toward`]). Never more failed nets, and no figure past
+/// both `out`'s and the rival's.
+///
+/// With a `donor` (another routing of the same placed board, e.g. the rival itself), a
+/// neighbourhood whose re-routes are all refused may take the donor's copper for its nets
+/// instead, under the same rule and gate: the result can mix both routings.
+///
+/// # Errors
+/// [`RouteError`] from the underlying router.
+pub fn improve_toward(
+    board: &Board,
+    cfg: &RouterConfig,
+    out: RouteOutcome,
+    rival: &Figures,
+    donor: Option<&RouteOutcome>,
+) -> Result<RouteOutcome, RouteError> {
+    let mode = |out: &RouteOutcome, m: &Metrics| Some(toward(board, out, m, rival));
+    let grafts = donor.map_or(Grafts::None, Grafts::Fallback);
+    let (mut out, m) = rounds(board, cfg, out, 0x544F_5744, &TOWARD_KINDS, grafts, mode)?;
+    let Some(m) = m else { return Ok(out) };
+    refresh_stats(board, &mut out, &m);
+    Ok(out)
+}
+
+/// Like [`improve_toward`] with `donor`'s copper, but grafts only (no re-routes), each graft
+/// widened by the nets its copper collides with ([`graft`] with `closure`): the engine's last
+/// try for a topological result that loses to `donor` (the lattice pipeline's candidate on
+/// the same placement) on a small board.
+///
+/// # Errors
+/// [`RouteError`] from the underlying router.
+pub fn graft_toward(
+    board: &Board,
+    cfg: &RouterConfig,
+    out: RouteOutcome,
+    rival: &Figures,
+    donor: &RouteOutcome,
+) -> Result<RouteOutcome, RouteError> {
+    let mode = |out: &RouteOutcome, m: &Metrics| Some(toward(board, out, m, rival));
+    let (mut out, m) =
+        rounds(board, cfg, out, 0x4C41_5354, &TOWARD_KINDS, Grafts::Only(donor), mode)?;
+    let Some(m) = m else { return Ok(out) };
+    refresh_stats(board, &mut out, &m);
+    Ok(out)
+}
+
+/// Largest part whose subsets [`cross_toward`] enumerates; a larger part is taken whole or
+/// not at all.
+const CROSS_MAX_PART_NETS: usize = 12;
+/// Most mixes [`cross_toward`] enumerates; past that each part is taken whole or not at all.
+const CROSS_MAX_MIXES: usize = 1 << 20;
+
+/// Partition crossover (after Whitley's GPX) of `out` with `donor`, another routing of the
+/// same placed board, toward `rival`'s figures. A net whose copper differs may take
+/// `donor`'s copper if every net its `donor` copper comes within clearance of in `out`
+/// (or whose `donor` copper comes within clearance of its copper in `out`) does too
+/// ([`conflicts`]): the nets so linked form parts, and within a part of at most
+/// [`CROSS_MAX_PART_NETS`] nets every set closed under that rule is a legal choice (a
+/// larger part is taken whole or not at all). Every count but connectivity belongs to one
+/// net, so a mix's figures are `out`'s plus the change of each net it takes, measured once
+/// per net. Of the mixes that beat `rival` under the strict rule (no figure higher, one
+/// lower) the one of the lowest weighted cost is measured whole and kept if it still beats
+/// `rival` and passes the oracle gate with no more missing connections or acute angles.
+/// Otherwise `out` is returned as it is. Parts holding a coupled pair net keep `out`'s
+/// copper.
+#[must_use]
+pub fn cross_toward(
+    board: &Board,
+    mut out: RouteOutcome,
+    rival: &Figures,
+    donor: &RouteOutcome,
+) -> RouteOutcome {
+    let Some(cur_gate) = gate(board, &out.edit) else { return out };
+    let cur_m = measure(board, &out.edit, &out.failed);
+    let base = Figures::of(board, &out.edit, &cur_m);
+    let mut nets: Vec<NetId> = copper_nets(&out.edit).chain(copper_nets(&donor.edit)).collect();
+    nets.extend(out.failed.iter().chain(&donor.failed));
+    nets.sort_unstable();
+    nets.dedup();
+    let diff: Vec<NetId> = nets
+        .into_iter()
+        .filter(|&n| {
+            !same_copper(&out.edit, &donor.edit, n)
+                || out.failed.contains(&n) != donor.failed.contains(&n)
+        })
+        .collect();
+    let at = |n: NetId| diff.binary_search(&n).ok();
+    let mut uf = ferroute_drc::connectivity::UnionFind::new(diff.len());
+    let mut blocked = vec![false; diff.len()];
+    // needs[i]: the nets that must come from `donor` too if net i does (net i's copper in
+    // `donor` comes within clearance of theirs in `out`, or theirs in `donor` of net i's
+    // in `out`).
+    let mut needs: Vec<Vec<usize>> = vec![Vec::new(); diff.len()];
+    for (i, &n) in diff.iter().enumerate() {
+        let theirs = conflicts(board, &out, &[n], donor).into_iter().map(|m| (m, true));
+        let ours = conflicts(board, donor, &[n], &out).into_iter().map(|m| (m, false));
+        for (m, forward) in theirs.chain(ours) {
+            let Some(j) = at(m) else {
+                blocked[i] = true;
+                continue;
+            };
+            #[allow(clippy::cast_possible_truncation)]
+            uf.union(i as u32, j as u32);
+            if forward { needs[i].push(j) } else { needs[j].push(i) }
+        }
+    }
+    let free = coupled_free(board, &out, &coupled_free(board, donor, &diff));
+    #[allow(clippy::cast_possible_truncation)]
+    let roots: Vec<u32> = (0..diff.len()).map(|i| uf.find(i as u32)).collect();
+    let bad: BTreeSet<u32> = (0..diff.len())
+        .filter(|&i| blocked[i] || !free.contains(&diff[i]))
+        .map(|i| roots[i])
+        .collect();
+    let mut parts: Vec<(u32, Vec<usize>)> = Vec::new();
+    for (i, &r) in roots.iter().enumerate().filter(|(_, r)| !bad.contains(r)) {
+        match parts.iter_mut().find(|(q, _)| *q == r) {
+            Some((_, v)) => v.push(i),
+            None => parts.push((r, vec![i])),
+        }
+    }
+    let parts: Vec<Vec<usize>> = parts.into_iter().map(|(_, v)| v).collect();
+    if parts.is_empty() {
+        return out;
+    }
+    let take = |hood: &[NetId]| {
+        let in_hood = |n: NetId| hood.contains(&n);
+        let part = BoardEdit {
+            moves: Vec::new(),
+            new_tracks: donor.edit.new_tracks.iter().filter(|t| in_hood(t.net)).cloned().collect(),
+            new_arcs: donor.edit.new_arcs.iter().filter(|t| in_hood(t.net)).cloned().collect(),
+            new_vias: donor.edit.new_vias.iter().filter(|t| in_hood(t.net)).cloned().collect(),
+            zone_fills: Vec::new(),
+        };
+        let failed: Vec<NetId> = donor.failed.iter().copied().filter(|&n| in_hood(n)).collect();
+        splice(&out, hood, &part, &failed)
+    };
+    // Every count but connectivity belongs to one net: each net's change is measured once.
+    let used: Vec<usize> = parts.iter().flatten().copied().collect();
+    let measured: Vec<[i64; 9]> = used
+        .par_iter()
+        .map(|&i| {
+            let (edit, failed) = take(&[diff[i]]);
+            let f = Figures::of(board, &edit, &measure(board, &edit, &failed));
+            #[allow(clippy::cast_possible_wrap)]
+            std::array::from_fn(|k| f.0[k] as i64 - base.0[k] as i64)
+        })
+        .collect();
+    let mut delta = vec![[0i64; 9]; diff.len()];
+    for (&i, d) in used.iter().zip(measured) {
+        delta[i] = d;
+    }
+    let sum = |nets: &[usize]| -> [i64; 9] {
+        let mut f = [0i64; 9];
+        for &i in nets {
+            for (a, b) in f.iter_mut().zip(&delta[i]) {
+                *a += b;
+            }
+        }
+        f
+    };
+    // Each part's options: the sets of its nets that may come from `donor` (closed under
+    // `needs`), the whole part when it is too large to enumerate; dominated ones dropped.
+    let options_of = |p: &[usize], whole: bool| -> Vec<(Vec<usize>, [i64; 9])> {
+        let mut opts: Vec<(Vec<usize>, [i64; 9])> = vec![(Vec::new(), [0; 9])];
+        if whole || p.len() > CROSS_MAX_PART_NETS {
+            opts.push((p.to_vec(), sum(p)));
+        } else {
+            for mask in 1u32..(1 << p.len()) {
+                let set: Vec<usize> =
+                    (0..p.len()).filter(|&k| mask >> k & 1 == 1).map(|k| p[k]).collect();
+                if set.iter().all(|&i| needs[i].iter().all(|j| set.contains(j))) {
+                    let d = sum(&set);
+                    opts.push((set, d));
+                }
+            }
+        }
+        let dominated = |a: &[i64; 9], b: &[i64; 9]| a.iter().zip(b).all(|(x, y)| x >= y);
+        let mut keep: Vec<(Vec<usize>, [i64; 9])> = Vec::new();
+        for (set, d) in opts {
+            if !keep.iter().any(|(_, e)| dominated(&d, e)) {
+                keep.retain(|(_, e)| !dominated(e, &d));
+                keep.push((set, d));
+            }
+        }
+        keep
+    };
+    let mut options: Vec<Vec<(Vec<usize>, [i64; 9])>> =
+        parts.iter().map(|p| options_of(p, false)).collect();
+    let combos = |o: &[Vec<(Vec<usize>, [i64; 9])>]| {
+        o.iter().try_fold(1usize, |n, v| n.checked_mul(v.len()).filter(|&n| n <= CROSS_MAX_MIXES))
+    };
+    if combos(&options).is_none() {
+        options = parts.iter().map(|p| options_of(p, true)).collect();
+    }
+    if combos(&options).is_none() {
+        return out;
+    }
+    #[allow(clippy::cast_possible_wrap)]
+    let cost = |f: &[i64; 9]| {
+        f[0] * 1_000_000_000 + f[1] * 4000 + f[2..8].iter().sum::<i64>() * 2000 + f[8]
+    };
+    #[allow(clippy::cast_possible_wrap)]
+    let r: [i64; 9] = std::array::from_fn(|k| rival.0[k] as i64);
+    let mut pick = vec![0usize; options.len()];
+    let mut best: Option<(i64, Vec<usize>)> = None;
+    loop {
+        #[allow(clippy::cast_possible_wrap)]
+        let mut f: [i64; 9] = std::array::from_fn(|k| base.0[k] as i64);
+        for (o, &k) in options.iter().zip(&pick) {
+            for (a, b) in f.iter_mut().zip(&o[k].1) {
+                *a += b;
+            }
+        }
+        let wins = f.iter().zip(&r).all(|(a, b)| a <= b) && f != r;
+        if wins && best.as_ref().is_none_or(|(c, _)| cost(&f) < *c) {
+            best = Some((cost(&f), pick.clone()));
+        }
+        // Next mix (mixed-radix counter).
+        let Some(k) = (0..pick.len()).find(|&k| pick[k] + 1 < options[k].len()) else { break };
+        pick[k] += 1;
+        pick[..k].iter_mut().for_each(|p| *p = 0);
+    }
+    let Some((_, pick)) = best else { return out };
+    let hood: Vec<NetId> =
+        options.iter().zip(&pick).flat_map(|(o, &k)| o[k].0.iter().map(|&i| diff[i])).collect();
+    let (edit, failed) = take(&hood);
+    let m = measure(board, &edit, &failed);
+    let f = Figures::of(board, &edit, &m);
+    if !f.within(rival) || f == *rival {
+        return out;
+    }
+    let Some(g) = gate(board, &edit) else { return out };
+    if g.missing > cur_gate.missing || g.acute > cur_gate.acute {
+        return out;
+    }
+    let lost = |fl: &[NetId]| fl.iter().filter(|&&n| hood.contains(&n)).count();
+    out.stats.nets_routed =
+        (out.stats.nets_routed + lost(&out.failed)).saturating_sub(lost(&failed));
+    out.edit = edit;
+    out.failed = failed;
+    out.stats.nets_failed = out.failed.len();
+    out.stats.lns_accepted += 1;
+    refresh_stats(board, &mut out, &m);
+    out
+}
+
+/// The nets of `edit`'s new copper (with repeats).
+fn copper_nets(edit: &BoardEdit) -> impl Iterator<Item = NetId> + '_ {
+    edit.new_tracks
+        .iter()
+        .map(|t| t.net)
+        .chain(edit.new_arcs.iter().map(|a| a.net))
+        .chain(edit.new_vias.iter().map(|v| v.net))
+}
+
+/// Whether `a` and `b` hold the same new copper for `net` (as multisets).
+fn same_copper(a: &BoardEdit, b: &BoardEdit, net: NetId) -> bool {
+    fn same<T: PartialEq>(x: &[T], y: &[T], of: impl Fn(&T) -> bool) -> bool {
+        let (xs, ys): (Vec<&T>, Vec<&T>) =
+            (x.iter().filter(|t| of(t)).collect(), y.iter().filter(|t| of(t)).collect());
+        xs.len() == ys.len()
+            && xs.iter().all(|t| {
+                xs.iter().filter(|u| u == &t).count() == ys.iter().filter(|u| *u == t).count()
+            })
+    }
+    same(&a.new_tracks, &b.new_tracks, |t| t.net == net)
+        && same(&a.new_arcs, &b.new_arcs, |t| t.net == net)
+        && same(&a.new_vias, &b.new_vias, |t| t.net == net)
+}
+
+/// The acceptance rule toward `rival` for `out` (measured as `m`): [closer to the
+/// rival](Figures::closer_to), or, once `out` is within the rival on every figure, a strict
+/// improvement of its own figures (closer to all zeros).
+fn toward(board: &Board, out: &RouteOutcome, m: &Metrics, rival: &Figures) -> Accept {
+    let current = Figures::of(board, &out.edit, m);
+    let rival = if current.within(rival) { Figures([0; 9]) } else { *rival };
+    Accept::Toward { rival, current }
+}
+
+/// Where [`rounds`] takes another routing's copper.
+#[derive(Clone, Copy)]
+enum Grafts<'a> {
+    /// Nowhere: re-routes only.
+    None,
+    /// For a neighbourhood whose re-routes are all refused.
+    Fallback(&'a RouteOutcome),
+    /// Instead of re-routing, each graft widened by the nets it collides with.
+    Only(&'a RouteOutcome),
+}
+
+/// The neighbourhood rounds of [`improve`], [`improve_toward`] and [`graft_toward`]:
+/// re-routes neighbourhood after neighbourhood under the acceptance rule `mode` gives for
+/// the current result (asked at the start and after each accepted re-route; `None` stops),
+/// taking another routing's copper as `grafts` says. Returns the result and its metrics (`None`: the
+/// oracle gate refused `out` itself, nothing ran).
+#[allow(clippy::cast_possible_truncation)]
+fn rounds(
+    board: &Board,
+    cfg: &RouterConfig,
+    mut out: RouteOutcome,
+    salt: u64,
+    kinds: &[Kind],
+    grafts: Grafts<'_>,
+    mode: impl Fn(&RouteOutcome, &Metrics) -> Option<Accept>,
+) -> Result<(RouteOutcome, Option<Metrics>), RouteError> {
+    let lc = cfg.lns;
     let pitch = if out.stats.pitch > 0 { out.stats.pitch } else { default_pitch(&board.rules) };
-    let Some(mut cur_gate) = gate(board, &out.edit) else { return Ok(out) };
+    let Some(mut cur_gate) = gate(board, &out.edit) else { return Ok((out, None)) };
     let mut cur_m = measure(board, &out.edit, &out.failed);
-    let mut rng = Rng::new(splitmix64(cfg.seed ^ 0x4C4E_5332));
+    let mut accept = mode(&out, &cur_m);
+    let mut rng = Rng::new(splitmix64(cfg.seed ^ salt));
     let mut tried: BTreeSet<Vec<NetId>> = BTreeSet::new();
     let mut fails = 0u32;
-    for round in 0..lc.rounds {
-        if fails >= MAX_CONSECUTIVE_FAILS || cfg.deadline.expired() {
+    let (rounds, patience) = lc.budget(cur_gate.total);
+    for round in 0..rounds {
+        let Some(rule) = accept else { break };
+        if fails >= patience || cfg.deadline.expired() {
             break;
         }
-        let kind = KINDS[round as usize % KINDS.len()];
+        let kind = kinds[round as usize % kinds.len()];
         let mut seen = BTreeSet::new();
         let cands: Vec<Vec<NetId>> = candidates(kind, board, &out, pitch, lc.max_neighbourhood)
             .into_iter()
@@ -500,30 +1165,45 @@ pub fn improve(
         key.sort_unstable();
         tried.insert(key);
         out.stats.lns_rounds_run += 1;
-        if let Some(acc) = replan(board, cfg, &out, &cur_m, &cur_gate, hood)? {
+        let replanned = if let Grafts::Only(_) = grafts {
+            None
+        } else {
+            let tries = orders(board, &out, &coupled_free(board, &out, hood));
+            replan_with(board, cfg, &out, &cur_m, &cur_gate, hood, &tries, rule)?
+        };
+        let acc = replanned.or_else(|| match grafts {
+            Grafts::None => None,
+            Grafts::Fallback(d) => graft(board, &out, &cur_m, &cur_gate, hood, d, rule, false),
+            Grafts::Only(d) => graft(board, &out, &cur_m, &cur_gate, hood, d, rule, true),
+        });
+        if let Some(acc) = acc {
             let (run, accepted) = (out.stats.lns_rounds_run, out.stats.lns_accepted + 1);
             out = acc.out;
             out.stats.lns_rounds_run = run;
             out.stats.lns_accepted = accepted;
             cur_m = acc.metrics;
             cur_gate = acc.gate;
+            accept = mode(&out, &cur_m);
             tried.clear();
             fails = 0;
         } else {
             fails += 1;
         }
     }
-    refresh_stats(&mut out, &cur_m);
-    if lc.window_rounds > 0 {
-        out = crate::window::improve_windows(board, cfg, out)?;
-    }
-    Ok(out)
+    Ok((out, Some(cur_m)))
 }
 
-/// Re-derives the statistics that depend on the copper from `out.edit`.
+/// Re-derives the statistics that depend on the copper from `out.edit` (a routing of
+/// `board`), the topology counts included.
 #[allow(clippy::cast_precision_loss)]
-pub(crate) fn refresh_stats(out: &mut RouteOutcome, m: &Metrics) {
+pub(crate) fn refresh_stats(board: &Board, out: &mut RouteOutcome, m: &Metrics) {
+    let mut after = board.clone();
+    after.apply(&out.edit);
+    let audit = crate::topology::audit(&after);
     let s = &mut out.stats;
+    s.self_loops = audit.self_loops;
+    s.self_overlaps = audit.self_overlaps;
+    s.s_jogs = audit.s_jogs;
     s.tracks = out.edit.new_tracks.len();
     s.vias = out.edit.new_vias.len();
     s.right_angle_bends = m.right_angles;
@@ -532,4 +1212,158 @@ pub(crate) fn refresh_stats(out: &mut RouteOutcome, m: &Metrics) {
     s.via_jogs = m.via_jogs;
     s.wirelength_nm = out.edit.new_tracks.iter().map(|t| t.start.dist(t.end)).sum::<f64>() + 0.0;
     s.detour_excess_mm = m.excess_um as f64 / 1000.0;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Figures;
+
+    /// Two two-pad nets 20 mm apart, each routed straight in one routing and with a
+    /// U-detour in the other: the crossover takes each net's straight copper, which beats
+    /// both routings.
+    #[test]
+    fn crossover_takes_each_independent_part_from_the_better_routing() {
+        use crate::RouteOutcome;
+        use ferroute_board::builder::{BoardBuilder, mm, pt10};
+        use ferroute_board::{BoardEdit, LayerId, NetId, Origin, Track};
+        use ferroute_geom::Point;
+        let mut b = BoardBuilder::new(mm(30), mm(40), 2);
+        let (na, nb) = (b.net("A"), b.net("B"));
+        b.smd2("R1", pt10(100, 100), 0.0, na, na);
+        b.smd2("R2", pt10(100, 300), 0.0, nb, nb);
+        let board = b.build();
+        let t = |a: Point, z: Point, net: NetId| Track {
+            start: a,
+            end: z,
+            width: 250_000,
+            layer: LayerId(0),
+            net,
+            locked: false,
+            origin: Origin::Routed,
+        };
+        let straight = |y: i64, net| vec![t(pt10(92, y), pt10(108, y), net)];
+        let detour = |y: i64, net| {
+            vec![
+                t(pt10(92, y), pt10(92, y + 20), net),
+                t(pt10(92, y + 20), pt10(108, y + 20), net),
+                t(pt10(108, y + 20), pt10(108, y), net),
+            ]
+        };
+        let outcome = |tracks: Vec<Track>| RouteOutcome {
+            edit: BoardEdit { new_tracks: tracks, ..BoardEdit::default() },
+            ..RouteOutcome::default()
+        };
+        let out = outcome([straight(100, na), detour(300, nb)].concat());
+        let donor = outcome([detour(100, na), straight(300, nb)].concat());
+        let figures = |o: &RouteOutcome| {
+            Figures::of(&board, &o.edit, &super::measure(&board, &o.edit, &o.failed))
+        };
+        let rival = figures(&donor);
+        let mixed = super::cross_toward(&board, out.clone(), &rival, &donor);
+        let f = figures(&mixed);
+        assert!(f.within(&rival) && f != rival, "{f:?} vs {rival:?}");
+        assert_eq!(mixed.stats.lns_accepted, 1);
+        let mut want = [straight(100, na), straight(300, nb)].concat();
+        let mut got = mixed.edit.new_tracks;
+        let key = |t: &Track| (t.net, t.start.x, t.start.y, t.end.x, t.end.y);
+        want.sort_by_key(key);
+        got.sort_by_key(key);
+        assert_eq!(got, want);
+        // No mix can reach all-zero figures: `out` comes back as it was.
+        let none = super::cross_toward(&board, out.clone(), &Figures([0; 9]), &donor);
+        assert_eq!(none.edit, out.edit);
+        assert_eq!(none.stats.lns_accepted, 0);
+    }
+
+    /// Figures in the guard's order: failed, vias, slivers, right angles, via jogs,
+    /// near-pad bends, s-jogs, self-overlaps, wirelength (µm).
+    fn f(vias: u64, s_jogs: u64, wire_um: u64) -> Figures {
+        Figures([0, vias, 0, 0, 0, 0, s_jogs, 0, wire_um])
+    }
+
+    #[test]
+    fn topological_windows_take_small_nets_only_and_none_for_a_large_failed_net() {
+        use super::{TOPO_WINDOW_MAX_PADS, topo_window_nets};
+        use ferroute_board::NetId;
+        let mut pads = vec![2; 4];
+        pads[3] = TOPO_WINDOW_MAX_PADS + 1;
+        let hood = vec![NetId(0), NetId(1), NetId(3)];
+        assert_eq!(topo_window_nets(&pads, hood.clone(), NetId(0)), vec![NetId(0), NetId(1)]);
+        assert!(topo_window_nets(&pads, hood, NetId(3)).is_empty());
+    }
+
+    #[test]
+    fn candidates_that_lose_on_connectivity_or_failed_nets_are_refused_before_their_polish() {
+        use super::{Accept, can_accept, gate, measure};
+        use ferroute_board::BoardEdit;
+        use ferroute_board::builder::{BoardBuilder, mm, pt10};
+        let mut b = BoardBuilder::new(mm(30), mm(20), 2);
+        let (x, y) = (b.net("A"), b.net("B"));
+        b.smd2("R1", pt10(100, 50), 0.0, x, y);
+        b.smd2("R2", pt10(200, 150), 90.0, y, x);
+        let board = b.build();
+        let cur = crate::route(&board, &crate::RouterConfig::default()).expect("route");
+        let cur_gate = gate(&board, &cur.edit).expect("clean");
+        let cur_m = measure(&board, &cur.edit, &cur.failed);
+        let ok = |mode, edit: &BoardEdit, failed: &[_]| {
+            can_accept(&board, mode, edit, failed, &cur_m, &cur_gate)
+        };
+        // No copper: connections lost.
+        assert!(!ok(Accept::Completion, &BoardEdit::default(), &[x, y]));
+        // The same copper may still win on its polished quality.
+        assert!(ok(Accept::Completion, &cur.edit, &cur.failed));
+        assert!(ok(Accept::Pareto, &cur.edit, &cur.failed));
+        // One more failed net is never a Pareto improvement.
+        assert!(!ok(Accept::Pareto, &cur.edit, &[x]));
+        assert!(!ok(Accept::Completion, &cur.edit, &[x]));
+    }
+
+    #[test]
+    fn spare_counts_pay_for_missing_ones_up_to_the_rival() {
+        let (rival, current) = (f(7, 1, 340_000), f(5, 0, 346_000));
+        // Two more vias (still within the rival's seven) for 4 mm less wire.
+        assert!(f(7, 0, 342_000).closer_to(&rival, &current));
+        // An eighth via goes past both the rival and the current result.
+        assert!(!f(8, 0, 340_000).closer_to(&rival, &current));
+        // An s-jog the rival has too is spare as well.
+        assert!(f(5, 1, 345_000).closer_to(&rival, &current));
+    }
+
+    #[test]
+    fn the_excess_must_shrink_and_never_grow() {
+        let (rival, current) = (f(7, 1, 340_000), f(9, 0, 346_000));
+        // Equal excess everywhere: no progress.
+        assert!(!f(9, 1, 346_000).closer_to(&rival, &current));
+        // Shorter, but one more excess via.
+        assert!(!f(10, 0, 341_000).closer_to(&rival, &current));
+        // Fewer excess vias at equal wire.
+        assert!(f(8, 0, 346_000).closer_to(&rival, &current));
+    }
+
+    #[test]
+    fn a_result_within_the_rival_has_nothing_left_to_gain() {
+        let rival = f(7, 1, 340_000);
+        assert!(f(7, 1, 340_000).within(&rival));
+        assert!(f(3, 0, 339_000).within(&rival));
+        assert!(!f(3, 0, 340_001).within(&rival));
+        let current = f(3, 0, 339_000);
+        assert!(!f(2, 0, 338_000).closer_to(&rival, &current));
+    }
+
+    #[test]
+    fn figures_of_stats_round_the_wirelength_to_micrometres() {
+        let s = crate::RouteStats {
+            nets_failed: 1,
+            vias: 2,
+            slivers: 3,
+            right_angle_bends: 4,
+            via_jogs: 5,
+            near_pad_bends: 6,
+            s_jogs: 7,
+            self_overlaps: 8,
+            wirelength_nm: 1_234_567.0,
+            ..crate::RouteStats::default()
+        };
+        assert_eq!(Figures::of_stats(&s), Figures([1, 2, 3, 4, 5, 6, 7, 8, 1235]));
+    }
 }

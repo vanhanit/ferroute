@@ -202,6 +202,21 @@ proptest! {
                 prop_assert!(have <= m as usize, "seed {} n {}: net {:?} has {} vias > {}", seed, n, net, have, m);
             }
         }
+        // The topological core alone (no best-of against the lattice) keeps them too.
+        let topo = RouterConfig {
+            core: crate::Core::Topo,
+            topo: crate::topo::TopoConfig { best_of: false, ..crate::topo::TopoConfig::default() },
+            accel: Accel::Cpu,
+            max_iterations: 30,
+            ..RouterConfig::default()
+        };
+        let out = route(&board, &topo).expect("route topo");
+        for net in board.net_ids().skip(1) {
+            if let Some(m) = board.nets[net.idx()].constraints.max_vias {
+                let have = out.edit.new_vias.iter().filter(|v| v.net == net).count();
+                prop_assert!(have <= m as usize, "topo seed {} n {}: net {:?} has {} vias > {}", seed, n, net, have, m);
+            }
+        }
     }
 }
 
@@ -685,6 +700,132 @@ fn lns_repairs_a_badly_ordered_corridor() {
 }
 
 #[test]
+fn small_boards_get_a_larger_lns_budget() {
+    let c = lns::LnsConfig::default();
+    let big = (c.rounds, c.patience);
+    let small = (c.rounds * c.small_factor, c.patience * c.small_factor);
+    assert!(small.0 > big.0 && small.1 > big.1);
+    assert_eq!(c.budget(1), small);
+    assert_eq!(c.budget(c.small_board), small);
+    assert_eq!(c.budget(c.small_board + 1), big);
+    // Disabled stays disabled.
+    assert_eq!(lns::LnsConfig { rounds: 0, ..c }.budget(1).0, 0);
+}
+
+#[test]
+fn lns_refreshes_the_topology_counts() {
+    // The s-jog, self-overlap and self-loop counts describe the returned copper, not the
+    // copper LNS started from.
+    let (board, _, n) = corridor_board();
+    let cfg = RouterConfig { order_rounds: 0, first: vec![n], ..no_lns() };
+    let mut start = route_once(&board, &cfg).expect("route");
+    start.stats.s_jogs = 999;
+    start.stats.self_overlaps = 999;
+    start.stats.self_loops = 999;
+    let out = lns::improve(&board, &RouterConfig { lns: lns::LnsConfig::default(), ..cfg }, start)
+        .expect("lns");
+    let mut after = board;
+    after.apply(&out.edit);
+    let audit = topology::audit(&after);
+    assert_eq!(
+        (out.stats.s_jogs, out.stats.self_overlaps, out.stats.self_loops),
+        (audit.s_jogs, audit.self_overlaps, audit.self_loops)
+    );
+}
+
+/// The copper of `out`, sorted (independent of the order it was emitted in).
+fn sorted_copper(out: &RouteOutcome) -> String {
+    let mut items: Vec<String> = out.edit.new_tracks.iter().map(|t| format!("{t:?}")).collect();
+    items.extend(out.edit.new_vias.iter().map(|v| format!("{v:?}")));
+    items.extend(out.edit.new_arcs.iter().map(|a| format!("{a:?}")));
+    items.sort();
+    items.join("\n")
+}
+
+#[test]
+fn a_neighbourhood_takes_a_better_donor_s_copper() {
+    // B first leaves A detouring; LNS recovers the corridor. Grafting {A, B} from that
+    // result (the donor) onto the B-first routing reaches the donor's figures.
+    let (board, a, n) = corridor_board();
+    let cfg = RouterConfig { order_rounds: 0, first: vec![n], ..no_lns() };
+    let start = route_once(&board, &cfg).expect("route");
+    let donor = lns::improve(
+        &board,
+        &RouterConfig { lns: lns::LnsConfig::default(), ..cfg },
+        start.clone(),
+    )
+    .expect("lns");
+    let figures = |o: &RouteOutcome| {
+        lns::Figures::of(&board, &o.edit, &lns::measure(&board, &o.edit, &o.failed))
+    };
+    let (rival, current) = (figures(&donor), figures(&start));
+    assert!(rival.closer_to(&rival, &current), "the donor must be better: {rival:?} {current:?}");
+    let rule = lns::Accept::Toward { rival, current };
+    let (cur_m, cur_gate) = (
+        lns::measure(&board, &start.edit, &start.failed),
+        lns::gate(&board, &start.edit).expect("clean start"),
+    );
+    let got = lns::graft(&board, &start, &cur_m, &cur_gate, &[a, n], &donor, rule, false)
+        .expect("grafted");
+    assert_eq!(sorted_copper(&got.out), sorted_copper(&donor));
+    assert!(figures(&got.out).within(&rival));
+    assert!(got.out.failed.is_empty());
+    assert_clean_and_complete(&board, &got.out, true);
+}
+
+#[test]
+fn a_graft_that_shorts_another_net_is_refused() {
+    // A's direct copper from the A-first routing would run through the corridor B's
+    // direct copper takes in the B-first routing. The completion rule asks the oracle gate
+    // first, and the gate refuses the short.
+    let (board, a, n) = corridor_board();
+    let cfg = RouterConfig { order_rounds: 0, ..no_lns() };
+    let b_first =
+        route_once(&board, &RouterConfig { first: vec![n], ..cfg.clone() }).expect("route");
+    let a_first = route_once(&board, &RouterConfig { first: vec![a], ..cfg }).expect("route");
+    assert!(excess_of(&board, &a_first, a) < excess_of(&board, &b_first, a));
+    let mut mix = b_first.edit.clone();
+    mix.new_tracks.retain(|t| t.net != a);
+    mix.new_vias.retain(|v| v.net != a);
+    mix.new_tracks.extend(a_first.edit.new_tracks.iter().filter(|t| t.net == a).cloned());
+    mix.new_vias.extend(a_first.edit.new_vias.iter().filter(|v| v.net == a).cloned());
+    assert!(lns::gate(&board, &mix).is_none(), "the mix must short");
+    let (cur_m, cur_gate) = (
+        lns::measure(&board, &b_first.edit, &b_first.failed),
+        lns::gate(&board, &b_first.edit).expect("clean start"),
+    );
+    let rule = lns::Accept::Completion;
+    assert!(lns::graft(&board, &b_first, &cur_m, &cur_gate, &[a], &a_first, rule, false).is_none());
+}
+
+#[test]
+fn a_graft_widens_to_the_nets_its_copper_collides_with() {
+    // As above, A's copper from the A-first routing shorts B's in the B-first routing.
+    // Widened by B, the net its copper collides with, the graft takes both nets' copper.
+    let (board, a, n) = corridor_board();
+    let cfg = RouterConfig { order_rounds: 0, ..no_lns() };
+    let b_first =
+        route_once(&board, &RouterConfig { first: vec![n], ..cfg.clone() }).expect("route");
+    let a_first = route_once(&board, &RouterConfig { first: vec![a], ..cfg }).expect("route");
+    let figures = |o: &RouteOutcome| {
+        lns::Figures::of(&board, &o.edit, &lns::measure(&board, &o.edit, &o.failed))
+    };
+    let (rival, current) = (figures(&a_first), figures(&b_first));
+    assert!(rival.closer_to(&rival, &current), "A first must be better: {rival:?} {current:?}");
+    let rule = lns::Accept::Toward { rival, current };
+    let (cur_m, cur_gate) = (
+        lns::measure(&board, &b_first.edit, &b_first.failed),
+        lns::gate(&board, &b_first.edit).expect("clean start"),
+    );
+    let graft =
+        |closure| lns::graft(&board, &b_first, &cur_m, &cur_gate, &[a], &a_first, rule, closure);
+    assert!(graft(false).is_none(), "A alone shorts B");
+    let got = graft(true).expect("widened by B");
+    assert_eq!(sorted_copper(&got.out), sorted_copper(&a_first));
+    assert_clean_and_complete(&board, &got.out, true);
+}
+
+#[test]
 fn lns_is_never_worse_and_stays_clean() {
     for seed in 0..10 {
         let board = random_board(seed, 16);
@@ -892,4 +1033,81 @@ fn high_speed_detours_are_recognised() {
     assert!(is_detour(&grid, &line(&[(0, 0), (0, 20), (1, 20), (1, 0)])));
     // Twice the span plus 3 mm is still accepted: 4 mm span, 11 mm path.
     assert!(!is_detour(&grid, &line(&[(0, 0), (0, 3), (4, 3), (4, 0), (4, 0)])));
+}
+
+#[test]
+fn a_refused_candidate_is_skipped_and_an_accepted_one_is_unchanged() {
+    let board = random_board(3, 24);
+    let cfg = exact_cfg();
+    let prep = prepare(&board, &cfg).expect("prepare");
+    let plain = route_prepared(&prep, &cfg).expect("route");
+    let seen = std::sync::Mutex::new(Vec::new());
+    let kept = route_prepared_if(&prep, &cfg, &|_, failed| {
+        seen.lock().expect("lock").push(failed.to_vec());
+        true
+    })
+    .expect("route")
+    .expect("viable");
+    assert_eq!(kept.edit, plain.edit);
+    assert_eq!(kept.failed, plain.failed);
+    // The test sees the failed nets the outcome reports (the polish never changes them).
+    assert_eq!(*seen.lock().expect("lock"), vec![plain.failed]);
+    assert!(route_prepared_if(&prep, &cfg, &|_, _| false).expect("route").is_none());
+}
+
+/// A QFN-24-like part whose 2.2 mm GND centre pad is boxed in by signal pins, and a GND
+/// resistor pad beside it on a 2-layer board.
+fn exposed_pad_board() -> Board {
+    use ferroute_board::builder::PadSpec;
+    use ferroute_board::{PadShape, Side};
+    let mut b = BoardBuilder::new(mm(30), mm(30), 2);
+    let gnd = b.net("GND");
+    let rect = |w, h| PadShape::Rect { w, h };
+    let mut pads = vec![PadSpec {
+        number: "25".into(),
+        local_pos: Point::ORIGIN,
+        shape: rect(2_200_000, 2_200_000),
+        drill: None,
+        net: gnd,
+    }];
+    for k in 0..6 {
+        let t = -1_250_000 + 500_000 * k;
+        for (at, shape) in [
+            (Point::new(-1_900_000, t), rect(800_000, 250_000)),
+            (Point::new(1_900_000, t), rect(800_000, 250_000)),
+            (Point::new(t, -1_900_000), rect(250_000, 800_000)),
+            (Point::new(t, 1_900_000), rect(250_000, 800_000)),
+        ] {
+            let net = b.net(&format!("P{}", pads.len()));
+            pads.push(PadSpec {
+                number: pads.len().to_string(),
+                local_pos: at,
+                shape,
+                drill: None,
+                net,
+            });
+        }
+    }
+    b.footprint("U1", Point::new(mm(12), mm(15)), 0.0, Side::Front, &pads);
+    b.smd2("R1", Point::new(mm(20), mm(15)), 0.0, gnd, NetId::NONE);
+    b.build()
+}
+
+#[test]
+fn an_exposed_pad_gets_a_via_inside_it_by_default_in_both_cores() {
+    let board = exposed_pad_board();
+    let ep = board.pad_ids().next().unwrap_or(PadId(0));
+    assert!(board.is_exposed_pad(ep));
+    for core in [Core::Lattice, Core::Topo] {
+        let on = RouterConfig { core, accel: Accel::Cpu, ..RouterConfig::default() };
+        let off = RouterConfig { via_in_exposed_pads: false, ..on.clone() };
+        let out = route(&board, &on).expect("route");
+        assert!(out.failed.is_empty(), "{core:?}: {:?}", out.failed);
+        let mut after = board.clone();
+        after.apply(&out.edit);
+        assert_eq!(out.edit.new_vias.iter().filter(|v| after.via_in_pad(v) == Some(ep)).count(), 1);
+        let rep = check(&after, &DrcConfig::default());
+        assert_eq!(rep.introduced().count(), 0, "{core:?}");
+        assert!(!route(&board, &off).expect("route").failed.is_empty(), "{core:?}");
+    }
 }

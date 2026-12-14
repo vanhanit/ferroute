@@ -20,7 +20,7 @@
 
 use crate::access::{entry_dirs, octilinear_paths};
 use ferroute_board::{Board, BoardEdit, LayerId, LayerSet, NetId, PadId, Track};
-use ferroute_drc::quality::{avoidable_pad_bend, is_sliver, wrap_hit};
+use ferroute_drc::quality::{ViaTrace, avoidable_pad_bend, is_sliver, polylines_jog, wrap_hit};
 use ferroute_drc::{BucketGrid, CopperItem, DrcConfig, ItemRef, check, copper_items};
 use ferroute_geom::{Coord, Hull, Point, Rect, orient};
 use rustc_hash::FxHashMap;
@@ -169,7 +169,7 @@ impl Dynamic {
     }
 
     /// Ids of live segments near `a`–`b` (sorted, deduplicated).
-    fn near(&self, a: Point, b: Point, margin: Coord) -> Vec<u32> {
+    pub(crate) fn near(&self, a: Point, b: Point, margin: Coord) -> Vec<u32> {
         let mut v = Vec::new();
         for r in pieces(a, b, margin) {
             self.query(r, &mut v);
@@ -195,6 +195,8 @@ pub(crate) struct Statics<'a> {
     pub(crate) hole_boxes: Vec<Rect>,
     pub(crate) hole_grid: BucketGrid,
     pub(crate) pads_at: BTreeMap<Point, Vec<PadId>>,
+    /// Vias (board and edit) by centre: net, layers, diameter.
+    vias_at: BTreeMap<Point, Vec<(NetId, LayerSet, Coord)>>,
     pub(crate) reach: Coord,
     /// Stored copper-pour fills (other-net fills are obstacles).
     pub(crate) fills: Vec<ferroute_drc::zones::FillPoly<'a>>,
@@ -205,6 +207,8 @@ pub(crate) struct Statics<'a> {
     hidden: Option<(u32, u32)>,
     /// Admit legs down to half a trace width (de-jog pass) instead of two widths.
     pub(crate) relaxed: bool,
+    /// Refuse shortcuts that make a via of their chain jog (see [`Opts::via_lines`]).
+    pub(crate) via_lines: bool,
 }
 
 /// The segment window being replaced and what is exempt from the same-net checks.
@@ -217,6 +221,13 @@ struct Window<'a> {
     replaced: &'a [u32],
     /// Neighbouring segments (touch each other at the window ends by construction).
     adjacent: [Option<u32>; 2],
+}
+
+/// A chain end on a via: its centre and diameter, and the other same-net traces there.
+struct ViaEnd {
+    at: Point,
+    diameter: Coord,
+    others: Vec<(LayerId, Coord, [Point; 2])>,
 }
 
 /// A maximal run of degree-2 vertices between anchors.
@@ -301,6 +312,10 @@ impl<'a> Statics<'a> {
                 pads_at.entry(base.pad_position(id)).or_default().push(id);
             }
         }
+        let mut vias_at: BTreeMap<Point, Vec<(NetId, LayerSet, Coord)>> = BTreeMap::new();
+        for v in base.vias.iter().chain(&edit.new_vias) {
+            vias_at.entry(v.pos).or_default().push((v.net, v.layers, v.diameter));
+        }
         for v in &base.vias {
             holes.push(Hole { hull: Hull::disk(v.pos, v.drill / 2), net: v.net });
         }
@@ -321,12 +336,14 @@ impl<'a> Statics<'a> {
             hole_boxes,
             hole_grid,
             pads_at,
+            vias_at,
             reach,
             fills,
             via_item0,
             via_hole0,
             hidden: None,
             relaxed: false,
+            via_lines: true,
         }
     }
 
@@ -547,7 +564,10 @@ impl<'a> Statics<'a> {
         if cand.len() == 3 {
             let w2 = i128::from(width) * i128::from(width);
             let min2 = u128::try_from(if self.relaxed { w2 / 4 } else { 4 * w2 }).unwrap_or(0);
-            if (cand[1] - cand[0]).norm2() < min2 || (cand[2] - cand[1]).norm2() < min2 {
+            // A leg from a via centre whose copper stays inside the via's is no kink.
+            let short =
+                |c: Point, b: Point| (b - c).norm2() < min2 && !self.inside_via(ch, c, b, width);
+            if short(cand[0], cand[1]) || short(cand[2], cand[1]) {
                 return false;
             }
         }
@@ -625,6 +645,79 @@ impl<'a> Statics<'a> {
         })
     }
 
+    /// The diameter of a same-net via of `ch`'s layer centred on `p`.
+    fn via_diameter(&self, ch: &Chain, p: Point) -> Option<Coord> {
+        self.vias_at.get(&p)?.iter().find_map(|&(net, layers, dia)| {
+            (net == ch.net && layers.contains(ch.layer)).then_some(dia)
+        })
+    }
+
+    /// Does a trace of `width` from the centre `c` of a via of `ch` to `b` stay inside that
+    /// via's copper?
+    fn inside_via(&self, ch: &Chain, c: Point, b: Point, width: Coord) -> bool {
+        self.via_diameter(ch, c).is_some_and(|dia| {
+            let r = u128::try_from(dia / 2 - width / 2).unwrap_or(0);
+            (b - c).norm2() <= r * r
+        })
+    }
+
+    /// The diameter of a same-net via of `ch`'s layer centred on `p`, with the other
+    /// same-net traces ending there (each as `[far end, p]`, from the live segments).
+    fn end_via(&self, dynamic: &Dynamic, ch: &Chain, p: Point) -> Option<ViaEnd> {
+        let diameter = self.via_diameter(ch, p)?;
+        let mut ids = Vec::new();
+        dynamic.query(Rect::new(p, p), &mut ids);
+        ids.sort_unstable();
+        ids.dedup();
+        let others = ids
+            .into_iter()
+            .filter(|id| !ch.ids.contains(id))
+            .filter_map(|id| {
+                let s = &dynamic.segs[id as usize];
+                let far = if s.a == p {
+                    s.b
+                } else if s.b == p {
+                    s.a
+                } else {
+                    return None;
+                };
+                (s.net == ch.net && far != p).then_some((s.layer, s.width, [far, p]))
+            })
+            .collect();
+        Some(ViaEnd { at: p, diameter, others })
+    }
+
+    /// Number of the chain's via ends that jog ([`ferroute_drc::quality::polylines_jog`])
+    /// when `cand` replaces the vertices `i..=j`.
+    fn via_jogs(ch: &Chain, vias: &[Option<ViaEnd>; 2], i: usize, j: usize, cand: &[Point]) -> u32 {
+        if vias.iter().all(Option::is_none) {
+            return 0;
+        }
+        let mut full: Vec<Point> = Vec::with_capacity(ch.pts.len() + cand.len());
+        full.extend_from_slice(&ch.pts[..i]);
+        full.extend_from_slice(cand);
+        full.extend_from_slice(&ch.pts[j + 1..]);
+        let mut n = 0;
+        for (k, v) in vias.iter().enumerate() {
+            let Some(v) = v else { continue };
+            if k == 0 {
+                full.reverse();
+            }
+            let mut traces =
+                vec![ViaTrace { layer: ch.layer, width: ch.template.width, pts: &full }];
+            traces.extend(v.others.iter().map(|(layer, width, pts)| ViaTrace {
+                layer: *layer,
+                width: *width,
+                pts,
+            }));
+            n += u32::from(polylines_jog(v.at, v.diameter, &traces));
+            if k == 0 {
+                full.reverse();
+            }
+        }
+        n
+    }
+
     /// Number of chain ends whose connection wraps around its pad (see
     /// [`ferroute_drc::quality::pad_wraps`]) when `cand` replaces the vertices `i..=j`.
     fn wraps(
@@ -657,6 +750,11 @@ impl<'a> Statics<'a> {
     fn improve(&self, dynamic: &mut Dynamic, ch: &mut Chain) -> bool {
         let mut any = false;
         let ends = [self.end_pad(ch, ch.pts[0]), self.end_pad(ch, ch.pts[ch.pts.len() - 1])];
+        // Other chains do not change while this one is improved.
+        let vias = [
+            self.end_via(dynamic, ch, ch.pts[0]),
+            self.end_via(dynamic, ch, ch.pts[ch.pts.len() - 1]),
+        ];
         // `(slivers, near-pad bends, pad wraps, bends, 90° bends, length)`.
         let key = |s: Score, wraps: u32| (s.0, s.1, wraps, s.2, s.3, s.4);
         for _ in 0..MAX_PASSES {
@@ -683,6 +781,13 @@ impl<'a> Statics<'a> {
                         ),
                         self.wraps(ch, ends, i, j, &ch.pts[i..=j]),
                     );
+                    // A shortcut never makes a via of the chain jog (no bend saved there is
+                    // worth it); removing a jog is left to via relocation.
+                    let old_jogs = if self.via_lines {
+                        Self::via_jogs(ch, &vias, i, j, &ch.pts[i..=j])
+                    } else {
+                        0
+                    };
                     let mut best: Option<(_, Vec<Point>)> = None;
                     // `octilinear_paths` lists the diagonal-first dog-leg first; prefer the
                     // straight-first one on ties ("straight out of the pad, one 45°").
@@ -714,7 +819,9 @@ impl<'a> Statics<'a> {
                             continue;
                         }
                         let wraps = self.wraps(ch, ends, i, j, &cand);
-                        if key(s0, wraps) >= old {
+                        if key(s0, wraps) >= old
+                            || (self.via_lines && Self::via_jogs(ch, &vias, i, j, &cand) > old_jogs)
+                        {
                             continue;
                         }
                         let sl = self.slivers(dynamic, ch, i, j, &cand);
@@ -1095,7 +1202,7 @@ pub(crate) fn rebuild(edit: &BoardEdit, chains: &[Chain]) -> BoardEdit {
 /// `new_tracks`; vias, moves and all `Origin::Existing` copper are untouched.
 #[must_use]
 pub fn straighten(base: &Board, edit: &BoardEdit) -> BoardEdit {
-    straighten_with(base, edit, false)
+    straighten_with(base, edit, Opts { relaxed: false, via_lines: true })
 }
 
 /// Like [`straighten`] with short legs admitted (down to half a trace width), so S-jogs and
@@ -1103,14 +1210,27 @@ pub fn straighten(base: &Board, edit: &BoardEdit) -> BoardEdit {
 /// accepted only when it is strictly better by the usual score (so no bend is ever added).
 #[must_use]
 pub fn dejog(base: &Board, edit: &BoardEdit) -> BoardEdit {
-    straighten_with(base, edit, true)
+    straighten_with(base, edit, Opts { relaxed: true, via_lines: true })
 }
 
-fn straighten_with(base: &Board, edit: &BoardEdit, relaxed: bool) -> BoardEdit {
+/// How [`straighten_with`] straightens.
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct Opts {
+    /// Short legs admitted ([`dejog`]).
+    pub(crate) relaxed: bool,
+    /// A shortcut never makes a via of its chain jog. Off while connections are still
+    /// open: then the space a shortcut frees counts for more than a via in line (with it on,
+    /// `bga_484_6l` completed 98.3 % instead of 99.7 %).
+    pub(crate) via_lines: bool,
+}
+
+/// [`straighten`] or [`dejog`] with explicit options.
+pub(crate) fn straighten_with(base: &Board, edit: &BoardEdit, opts: Opts) -> BoardEdit {
     let moved = moved_board(base, edit);
     let board = moved.as_ref();
     let mut st = Statics::new(board, edit);
-    st.relaxed = relaxed;
+    st.relaxed = opts.relaxed;
+    st.via_lines = opts.via_lines;
     let mut dynamic = Dynamic::of(&edit.new_tracks);
     let mut chains = st.chains(&edit.new_tracks);
     for ch in &mut chains {
@@ -1326,6 +1446,77 @@ mod tests {
         assert!(has_endpoint(via) && has_endpoint(p(5.87, 5.40)), "anchor vertex vanished");
         assert!(out.new_tracks.contains(&trk(n, 0, &[p(5.87, 5.40), p(5.87, 3.0)])[0]));
         assert_eq!(out, straighten(&base, &edit), "deterministic");
+    }
+
+    /// A layer change that runs straight through its via stays straight: the one-bend
+    /// shortcut arriving diagonally would save a bend but jog at the via.
+    #[test]
+    fn shortcuts_keep_a_via_straight_through() {
+        let (base, n, _m, a, b) = two_pad_board();
+        let via = p(17.0, 7.13);
+        let mut tracks = trk(n, 0, &[a, p(13.0, 5.13), p(15.0, 7.13), via]);
+        tracks.extend(trk(n, 1, &[via, b]));
+        let vias = vec![Via {
+            pos: via,
+            diameter: 600_000,
+            drill: 300_000,
+            kind: ferroute_board::ViaKind::Through,
+            layers: base.all_layers(),
+            net: n,
+            locked: false,
+            origin: Origin::Routed,
+        }];
+        let edit = BoardEdit { new_tracks: tracks, new_vias: vias, ..BoardEdit::default() };
+        let jogs = |e: &BoardEdit| {
+            let mut after = base.clone();
+            after.apply(e);
+            ferroute_drc::quality::via_jogs(&after).len()
+        };
+        assert_eq!(jogs(&edit), 0);
+        let out = straighten(&base, &edit);
+        assert_eq!(jogs(&out), 0, "{:?}", out.new_tracks);
+        // While connections are still open, space comes first: the shortcut with one bend
+        // fewer is taken even though it makes the via jog.
+        let open = straighten_with(&base, &edit, Opts { relaxed: false, via_lines: false });
+        assert_eq!(jogs(&open), 1, "{:?}", open.new_tracks);
+        assert!(bends(&open.new_tracks) < bends(&out.new_tracks));
+    }
+
+    /// A via 0.1 mm off a pad's axis: the trace from the pad turns 90° just past the via.
+    /// Running straight up the axis and stepping into the via centre removes the right
+    /// angle; that step is shorter than the minimum leg but lies inside the via's copper.
+    #[test]
+    fn a_step_inside_the_via_replaces_a_right_angle() {
+        let (base, n, _m, a, b) = two_pad_board();
+        let via = p(19.9, 5.63);
+        let via2 = p(16.9, 2.63);
+        let mut tracks = trk(n, 0, &[b, p(20.0, 6.53), p(20.4, 6.13), via]);
+        tracks.extend(trk(n, 1, &[via, via2]));
+        tracks.extend(trk(n, 0, &[via2, p(14.4, 5.13), a]));
+        let mk = |pos| Via {
+            pos,
+            diameter: 600_000,
+            drill: 300_000,
+            kind: ferroute_board::ViaKind::Through,
+            layers: base.all_layers(),
+            net: n,
+            locked: false,
+            origin: Origin::Routed,
+        };
+        let edit = BoardEdit {
+            new_tracks: tracks,
+            new_vias: vec![mk(via), mk(via2)],
+            ..BoardEdit::default()
+        };
+        let right = |e: &BoardEdit| {
+            let mut after = base.clone();
+            after.apply(e);
+            ferroute_drc::quality::right_angles(&after).len()
+        };
+        assert_eq!(right(&edit), 1);
+        let out = straighten(&base, &edit);
+        assert_eq!(right(&out), 0, "{:?}", out.new_tracks);
+        assert_eq!(quality(&base, &out), quality(&base, &edit));
     }
 
     #[test]

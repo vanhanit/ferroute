@@ -586,6 +586,43 @@ pub fn stub_conflicts(stubs: &[Stub]) -> Vec<Vec<u32>> {
     out
 }
 
+/// Pairs of stubs of the *same* net on one layer whose copper overlaps (their legs cross or
+/// run over each other, exact). A route using both would leave an acid trap or overlapping
+/// copper (INV-ROUTE-3), so it uses at most one of the two. Stubs of one pad (they share its
+/// centre) and stubs ending on the same lattice node (the heading masks govern that
+/// junction) are never pairs. Returned as an adjacency list indexed by stub id.
+#[must_use]
+pub fn stub_clashes(stubs: &[Stub]) -> Vec<Vec<u32>> {
+    let hulls: Vec<Vec<Hull>> = stubs
+        .iter()
+        .map(|s| s.path.windows(2).map(|w| Hull::capsule(w[0], w[1], s.radius)).collect())
+        .collect();
+    let boxes: Vec<ferroute_geom::Rect> = hulls
+        .iter()
+        .map(|hs| {
+            hs.iter()
+                .map(Hull::bbox)
+                .reduce(ferroute_geom::Rect::union)
+                .unwrap_or(ferroute_geom::Rect::new(Point::ORIGIN, Point::ORIGIN))
+                .inflate(1)
+        })
+        .collect();
+    let index = ferroute_drc::BucketGrid::new(&boxes, 2_000_000);
+    let mut out = vec![Vec::new(); stubs.len()];
+    for (a, b) in index.pairs(&boxes) {
+        let (sa, sb) = (&stubs[a as usize], &stubs[b as usize]);
+        if sa.net != sb.net || sa.layer != sb.layer || sa.pad == sb.pad || sa.node == sb.node {
+            continue;
+        }
+        let (ha, hb) = (&hulls[a as usize], &hulls[b as usize]);
+        if ha.iter().any(|x| hb.iter().any(|y| x.clearance_violated(y, 0))) {
+            out[a as usize].push(b);
+            out[b as usize].push(a);
+        }
+    }
+    out
+}
+
 /// Exact: does the disk of radius `s` centred at `q` lie inside the pad copper `h`?
 /// Boundary cases count as outside (conservative). See [`Hull::contains_disk`].
 #[must_use]
@@ -621,6 +658,41 @@ fn path_len(path: &[Point]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn stub(net: u32, pad: u32, node: NodeIdx, path: &[(i64, i64)]) -> Stub {
+        Stub {
+            path: path.iter().map(|&(x, y)| Point::new(x, y)).collect(),
+            layer: ferroute_board::LayerId(0),
+            reserved: Vec::new(),
+            node,
+            net: NetId(net),
+            radius: 50,
+            clearance: 100,
+            pad: PadId(pad),
+            dir: Dir8::E,
+            keepout_nodes: Vec::new(),
+            keepout_edges: Vec::new(),
+            bend: 1,
+            kink: false,
+            via_radius: 0,
+        }
+    }
+
+    /// Two same-net stubs whose bend points coincide cross there (an acid trap once both
+    /// are copper); other nets, one pad's stubs and stubs sharing a node are no pairs.
+    #[test]
+    fn crossing_stubs_of_one_net_clash() {
+        let a = stub(1, 1, 10, &[(0, 0), (600, 600), (1_100, 600)]);
+        let b = stub(1, 2, 11, &[(1_200, 1_200), (600, 600), (100, 600)]);
+        let other_net = stub(2, 3, 12, &[(1_200, 1_200), (600, 600), (100, 600)]);
+        let same_pad = stub(1, 1, 13, &[(0, 0), (600, 600), (600, 1_100)]);
+        let same_node = stub(1, 4, 10, &[(1_600, 600), (1_100, 600)]);
+        let apart = stub(1, 5, 14, &[(0, 3_000), (1_000, 3_000)]);
+        let c = stub_clashes(&[a, b, other_net, same_pad, same_node, apart]);
+        assert_eq!(c[0], vec![1]);
+        assert_eq!(c[1], vec![0, 3]);
+        assert!(c[2].is_empty() && c[4].is_empty() && c[5].is_empty());
+    }
 
     #[test]
     fn stub_shape_reports_bend_and_short_legs() {

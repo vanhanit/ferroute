@@ -8,7 +8,11 @@
 //! 2 → 6 → 12 lattice pitches on retry), rips the routed nets whose copper crosses the
 //! window and re-routes them together with the failed net under the usual PathFinder
 //! negotiation, everything else being fixed copper. The failed net is routed first (its
-//! partial corridor is then free), in two other orders as fallbacks.
+//! partial corridor is then free), in two other orders as fallbacks. With
+//! [`crate::TopoConfig::windows`] a window no order completes gets one more re-route by the
+//! topological core ([`crate::lns::replan_topo`]): its gridless channels pass where no
+//! lattice row fits. Power and ground nets (more than 16 pads) stay fixed in it, and their
+//! own open connections get none.
 //!
 //! * Acceptance: strictly more connections complete, none lost by a critical net
 //!   (tier ≤ 1), no new acute angle, oracle gate clean; on equal completion the Pareto rule
@@ -22,12 +26,13 @@
 //! * Deterministic: fixed candidate order, first accepted order in sequence wins.
 
 use crate::lns::{
-    Accept, Gate, centre, copper_boxes, coupled_free, gate, measure, refresh_stats, replan_with,
+    Accept, Gate, centre, copper_boxes, coupled_free, gate, measure, refresh_stats, replan_topo,
+    replan_with,
 };
 use crate::plan::default_pitch;
 use crate::{RouteError, RouteOutcome, RouterConfig};
 use ferroute_board::policy::criticality;
-use ferroute_board::{Board, NetId};
+use ferroute_board::{Board, NetId, PadId};
 use ferroute_drc::connectivity::Unconnected;
 use ferroute_geom::{Coord, Rect};
 use std::collections::BTreeSet;
@@ -106,6 +111,19 @@ fn queue(board: &Board, g: &Gate) -> Vec<Unconnected> {
     v
 }
 
+/// The exposed pad ([`Board::is_exposed_pad`]) of `conn`'s net at one of its ends, if
+/// [`RouterConfig::via_in_exposed_pads`]: its window re-route may put a via into it.
+fn exposed_end(board: &Board, cfg: &RouterConfig, conn: &Unconnected) -> Option<PadId> {
+    if !cfg.via_in_exposed_pads {
+        return None;
+    }
+    board.pad_ids().find(|&id| {
+        board.pad(id).net == conn.net
+            && board.is_exposed_pad(id)
+            && [conn.a, conn.b].iter().any(|&p| board.pad_hull(id).contains_disk(p, 0))
+    })
+}
+
 /// Improves `out` (a routing of `board`) by window re-routes of its missing connections;
 /// see the module docs. Never returns anything worse than `out`.
 ///
@@ -140,10 +158,14 @@ pub fn improve_windows(
                 break 'search;
             }
             let mut won = false;
+            // A window of the failed net alone re-routes nothing new, unless its exposed pad
+            // may now take a via.
+            let exposed = exposed_end(board, cfg, &conn);
+            let wcfg = &RouterConfig { exposed_via_pad: exposed, ..cfg.clone() };
             for &k in &GROWTH {
                 let hood =
                     hood_of(board, &out, &conn, window_of(&conn, k, pitch), lc.window_max_nets);
-                if hood.len() < 2 {
+                if hood.len() < 2 - usize::from(exposed.is_some()) {
                     continue;
                 }
                 let mut key = hood.clone();
@@ -158,16 +180,14 @@ pub fn improve_windows(
                 out.stats.lns_rounds_run += 1;
                 let t_try = Instant::now();
                 let tries = orders(board, conn.net, &coupled_free(board, &out, &hood));
-                if let Some(acc) = replan_with(
-                    board,
-                    cfg,
-                    &out,
-                    &cur_m,
-                    &cur_gate,
-                    &hood,
-                    &tries,
-                    Accept::Completion,
-                )? {
+                let (m, g) = (&cur_m, &cur_gate);
+                let mut acc =
+                    replan_with(board, wcfg, &out, m, g, &hood, &tries, Accept::Completion)?;
+                if acc.is_none() && cfg.topo.windows {
+                    acc =
+                        replan_topo(board, wcfg, &out, m, g, &hood, conn.net, Accept::Completion)?;
+                }
+                if let Some(acc) = acc {
                     tracing::info!(
                         net = conn.net.0,
                         k,
@@ -208,7 +228,7 @@ pub fn improve_windows(
         }
     }
     if changed {
-        refresh_stats(&mut out, &cur_m);
+        refresh_stats(board, &mut out, &cur_m);
     }
     Ok(out)
 }
