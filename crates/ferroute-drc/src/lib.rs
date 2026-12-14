@@ -392,7 +392,8 @@ fn dedup_arc_pieces(violations: &mut Vec<Violation>) {
 }
 
 /// Rule-evaluation context of a board item (`A.Type`, `A.NetName`, ...).
-pub(crate) fn item_ctx(board: &Board, item: ItemRef, net: NetId) -> ItemCtx {
+#[must_use]
+pub fn item_ctx(board: &Board, item: ItemRef, net: NetId) -> ItemCtx {
     let kind = match item {
         ItemRef::Pad(_) => ItemType::Pad,
         ItemRef::Via(_) => ItemType::Via,

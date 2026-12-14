@@ -11,9 +11,10 @@ use ferroute_board::{Board, NetId};
 use ferroute_geom::{Point, Rect};
 use serde::{Deserialize, Serialize};
 
-/// Two items are considered electrically joined when their copper is closer than this
-/// (shapes that touch or overlap). 1 nm absorbs nothing but rounding of exact contacts.
-pub const CONTACT_TOLERANCE: i64 = 1;
+/// Two items are considered electrically joined when their copper is closer than this.
+/// 0 means they must overlap: like KiCad (`dist² < (r₁ + r₂)²`), copper that merely
+/// touches is not connected.
+pub const CONTACT_TOLERANCE: i64 = 0;
 
 /// One missing connection (ratsnest line) of a net.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
