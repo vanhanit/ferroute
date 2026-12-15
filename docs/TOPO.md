@@ -1463,3 +1463,22 @@ the conflict was on a pad's own leg, which never moves.
 The gain left after the post-passes is small. Push-and-shove would have to act while
 copper is placed (realisation or a walk-around/shove A\*), where it changes which corridors
 stay open, not where it only tidies them. Not merged.
+
+Then tried: push-and-shove inside the topological realisation (`TopoConfig::shove`).
+A wire that found no room at sleeve levels 2–3 was realised with the unpinned wires of
+other nets' connections in its region lifted. Lifted wires it did not conflict with went
+back unchanged: they had been legal, and only its copper was new; the pair test
+(`Space::track_conflicts`) is the clearance rule of `track_ok`. The conflicting ones
+(≤ 4) were re-realised around it inside their own sleeves, all or nothing. Before the
+change, between a third and a half of the failed wires would have realised with the other
+connections' wires lifted. The unit test (random boards: wires shoved into place, never
+more nets in the fallback, sound) went red without the shove and green with it. On the 24
+records it shoved 1–3 wires per run but left no fewer nets to the lattice fallback: the
+rescued wire's connection still failed on another wire. The displaced wires came back
+with jogs: wire 5421.9 → 5422.5 mm, vias 201 → 205, via jogs 45 → 47, s-jogs 54 → 58,
+slivers 3 → 4, weighted cost +24.6 mm. Not merged. Both results point the same way:
+negotiation decides the corridors, and a later local shove only trades one wire's room
+for another's shape. A shove that pays would have to price the displaced wires inside
+the sketch negotiation, as channel capacity that may be bought. That is a change to the
+sketch, not to realisation.
+
