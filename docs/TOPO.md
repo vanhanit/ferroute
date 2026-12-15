@@ -1424,3 +1424,42 @@ and makes it cheaper.
 - **Pairs as fat sketch wires.** Coupled pairs are routed before the sketch, with the
   gridless centre-line, as fixed copper. Sketching them as one fat wire (room
   `2w + g + c`) would let the negotiation trade space between pairs and single nets.
+
+## Push-and-shove (task #24): segment drag in the post-passes, not merged
+
+Tried: the octilinear *segment drag* of KiCad's push-and-shove router as a post-pass
+operator, so that other nets' new copper no longer pins a shortcut or a via move.
+
+- **Shortcut shove (`straighten`).** When a better shortcut was blocked only by other nets'
+  routed copper, each offending segment of the blocking chain moved parallel to itself.
+  Its two neighbours stretched or shrank along their own lines, so it gained no bend and
+  pad entry axes held. The shove recursed into copper the moved chain then blocked (depth
+  ≤ 3, ≤ 8 chains). Coupled pairs and nets with length or skew rules stayed rigid.
+  Legality came only from `Statics::admissible`. A shove was kept when the summed
+  straighten key of the head and every shoved chain improved, else rolled back.
+- **Via shove (`vias`).** For a jogging via that no free position fixed: the best position
+  on the board without the other nets' new copper, with the copper that blocked it there
+  (the via disk and both rebuilt traces as pushers) dragged aside and re-checked exactly.
+
+Unit tests (a V-detour around another net's bar; a via held off its pad axis by a routed
+bar) went red without the operator and green with it. Measured on ci seed 1 and every
+fixture, 24 topo records, in both modes:
+
+| variant | wire | vias | via jogs | right angles | near-pad bends | weighted cost |
+|---|---|---|---|---|---|---|
+| off | 5421.9 mm | 201 | 45 | 1 | 13 | 6349.9 |
+| shortcut shove | 5420.3 mm | 201 | 45 | 1 | 13 | 6348.3 |
+| via shove | 5415.5 mm | 201 | 47 | 1 | 13 | 6347.5 |
+| both | 5412.8 mm | 203 | 47 | 2 | 12 | 6352.8 |
+
+Every difference is within 0.1 %, and the combination is worse. The `demo_2layer` U1
+via jogs that #26 targets did not change. Most blocked shortcuts (about 1,900 distinct on
+ci seed 1) cross the other net rather than run beside it, and no parallel drag frees a
+crossing. Of the drags that were tried, most failed because a neighbour would shrink below
+its minimum or reverse direction (minimum of 2 widths: 12 accepted shoves on
+`ci-s2-medium`; 1 width: 54; any length: 58, with more vias and right angles), or because
+the conflict was on a pad's own leg, which never moves.
+
+The gain left after the post-passes is small. Push-and-shove would have to act while
+copper is placed (realisation or a walk-around/shove A\*), where it changes which corridors
+stay open, not where it only tidies them. Not merged.
