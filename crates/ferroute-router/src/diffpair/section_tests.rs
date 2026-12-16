@@ -76,6 +76,34 @@ fn pair_through_a_middle_pad_pair_is_two_coupled_sections() {
     assert!(lengths_equal_within(&after, &b.diff_pairs[0], b.diff_pairs[0].skew()));
 }
 
+/// [`chain_board`] with the middle part's two pads staggered by `stagger` along the route
+/// (two hand-placed ESD diodes, say): still a fly-by node.
+#[test]
+fn pair_flies_by_a_staggered_middle_pad_pair() {
+    let mut b = BoardBuilder::new(mm(60), mm(30), 2);
+    let (p, n, gnd) = (b.net("D+"), b.net("D-"), b.net("GND"));
+    let j1 = b.header("J1", Point::new(mm(5), mm(12)), 0.0, &[p, n]);
+    b.mobility(j1, Mobility::Locked);
+    let u1 = [smd(1, 0, -700_000, p), smd(2, 0, 700_000, n)];
+    b.footprint("U1", Point::new(mm(52), mm(18)), 0.0, Side::Front, &u1);
+    // Two diodes, each with its ground pad below, the N one 0.4 mm further east.
+    let d1 = [smd(1, 0, 0, p), smd(2, 0, 3_000_000, gnd)];
+    let d2 = [smd(1, 0, 0, n), smd(2, 0, 3_000_000, gnd)];
+    b.footprint("D1", Point::new(mm(28), mm(13)), 0.0, Side::Front, &d1);
+    b.footprint("D2", Point::new(mm(28) + 400_000, mm(13) + 1_400_000), 0.0, Side::Front, &d2);
+    let mut board = b.build();
+    board.diff_pairs.push(rule(p, n));
+    let stage = route_pairs(&board, &LAYERS, 450_000, None);
+    assert_eq!(stage.coupled.len(), 1, "{:?}", stage.uncoupled);
+    let r = &stage.coupled[0].report;
+    assert_eq!((r.sections, r.extras), (2, 0), "{r:?}");
+    let mut after = board.clone();
+    after.apply(&route(&board, &cfg()).expect("route").edit);
+    let rep = ferroute_drc::check(&after, &DrcConfig::default());
+    assert!(rep.introduced().next().is_none(), "{:?}", rep.violations);
+    assert!(lengths_equal_within(&after, &board.diff_pairs[0], board.diff_pairs[0].skew()));
+}
+
 #[test]
 fn extra_single_pad_is_left_to_the_ordinary_router_as_a_stub() {
     let mut b = BoardBuilder::new(mm(50), mm(30), 2);

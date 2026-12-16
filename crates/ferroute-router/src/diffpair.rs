@@ -22,7 +22,7 @@
 
 use crate::access::entry_dirs;
 use crate::legality::{ClassGeom, Obstacles, allows};
-use crate::pairgeom::{Fan, fan, offset_polyline, simplify};
+use crate::pairgeom::{Fan, MAX_STAGGER, fan, offset_polyline, simplify};
 use crate::pairsec::{self, PadNode};
 use crate::pairskew;
 use crate::pairstub;
@@ -358,17 +358,20 @@ impl End {
                 + (b.max.y - c.y) * d.y.max(0)
                 + (c.y - b.min.y) * (-d.y).max(0)
         };
+        let (pp, pn) = (board.pad_position(e.p), board.pad_position(e.n));
+        // Counted from the leading pad along `d` (a staggered pair fans from there).
         let reach = AXES.map(|(x, y)| {
             let d = Point::new(x, y);
-            ext(e.p, d).max(ext(e.n, d))
+            let (ap, an) = (pp.dot(d), pn.dot(d));
+            let far = (ap + i128::from(ext(e.p, d))).max(an + i128::from(ext(e.n, d)));
+            Coord::try_from(far - ap.max(an)).unwrap_or(Coord::MAX / 4)
         });
         let (dp, dn) = (entry_dirs(board, e.p), entry_dirs(board, e.n));
-        let (pp, pn) = (board.pad_position(e.p), board.pad_position(e.n));
         let dirs = AXES
             .iter()
             .filter(|a| dp.contains(a) && dn.contains(a))
             .map(|&(x, y)| Point::new(x, y))
-            .filter(|&d| pp.dot(d) == pn.dot(d))
+            .filter(|&d| (pp.dot(d) - pn.dot(d)).abs() <= i128::from(MAX_STAGGER))
             .collect();
         Self {
             p: pp,

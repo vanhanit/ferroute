@@ -86,42 +86,68 @@ fn mst(mids: &[(f64, f64)]) -> Vec<(usize, usize)> {
     edges
 }
 
-/// Visiting orders of the nodes to try, best first:
-/// 1. the MST as one chain through *all* nodes (only when the tree is a path),
-/// 2. the two farthest nodes; the nodes in between become extras (single-ended stubs).
+/// Pads of `pad`'s footprint.
+fn part_size(board: &Board, pad: PadId) -> usize {
+    board.footprint(board.pad(pad).footprint).pads.len()
+}
+
+/// The two nodes a fly-by chain runs between: the two on the largest parts (the driver and the
+/// receiver or connector; passives and ESD arrays sit in between), ties by distance, then by
+/// index.
+fn chain_ends(board: &Board, nodes: &[PadNode], mids: &[(f64, f64)]) -> (usize, usize) {
+    let size = |i: usize| part_size(board, nodes[i].p).max(part_size(board, nodes[i].n));
+    let mut best: Option<(usize, f64, usize, usize)> = None;
+    for a in 0..nodes.len() {
+        for b in a + 1..nodes.len() {
+            let (k, d) = (size(a).min(size(b)), dist(mids[a], mids[b]));
+            if best.is_none_or(|(bk, bd, _, _)| k > bk || (k == bk && d > bd)) {
+                best = Some((k, d, a, b));
+            }
+        }
+    }
+    best.map_or((0, 0), |(_, _, a, b)| (a, b))
+}
+
+/// Visiting orders of the nodes to try, best first; each starts and ends at the
+/// [`chain_ends`]:
+/// 1. the MST as one chain through *all* nodes (only when the tree is a path between them),
+/// 2. every node, in order of its projection onto the line between the ends (fly-by through
+///    nodes that sit beside the line),
+/// 3. the ends alone; the nodes in between become extras (single-ended stubs).
 #[must_use]
 pub fn orders(board: &Board, nodes: &[PadNode]) -> Vec<Vec<usize>> {
     if nodes.len() < 2 {
         return Vec::new();
     }
     let mids: Vec<(f64, f64)> = nodes.iter().map(|n| n.mid(board)).collect();
+    let (a, b) = chain_ends(board, nodes, &mids);
     let mut adj = vec![Vec::new(); nodes.len()];
-    for (a, b) in mst(&mids) {
-        adj[a].push(b);
-        adj[b].push(a);
+    for (x, y) in mst(&mids) {
+        adj[x].push(y);
+        adj[y].push(x);
     }
-    let mut out = Vec::new();
-    if nodes.len() > 2 && adj.iter().all(|v| v.len() <= 2) {
-        let start = (0..nodes.len()).find(|&i| adj[i].len() == 1).unwrap_or(0);
-        let (mut chain, mut prev, mut cur) = (vec![start], usize::MAX, start);
+    let mut out: Vec<Vec<usize>> = Vec::new();
+    if nodes.len() > 2 && adj.iter().all(|v| v.len() <= 2) && adj[a].len() == 1 {
+        let (mut chain, mut prev, mut cur) = (vec![a], usize::MAX, a);
         while let Some(&next) = adj[cur].iter().find(|&&x| x != prev) {
             chain.push(next);
             (prev, cur) = (cur, next);
         }
-        out.push(chain);
-    }
-    let mut far: Option<(f64, usize, usize)> = None;
-    for a in 0..nodes.len() {
-        for b in a + 1..nodes.len() {
-            let d = dist(mids[a], mids[b]);
-            if far.is_none_or(|(fd, _, _)| d > fd) {
-                far = Some((d, a, b));
-            }
+        if cur == b {
+            out.push(chain);
         }
     }
-    if let Some((_, a, b)) = far {
-        out.push(vec![a, b]);
+    if nodes.len() > 2 {
+        let (u, len2) = ((mids[b].0 - mids[a].0, mids[b].1 - mids[a].1), dist(mids[a], mids[b]));
+        let t = |i: usize| ((mids[i].0 - mids[a].0) * u.0 + (mids[i].1 - mids[a].1) * u.1) / len2;
+        let mut mid: Vec<usize> = (0..nodes.len()).filter(|&i| i != a && i != b).collect();
+        mid.sort_by(|&x, &y| t(x).total_cmp(&t(y)).then(x.cmp(&y)));
+        let chain: Vec<usize> = std::iter::once(a).chain(mid).chain([b]).collect();
+        if !out.contains(&chain) {
+            out.push(chain);
+        }
     }
+    out.push(vec![a, b]);
     out
 }
 
@@ -169,6 +195,57 @@ mod tests {
         assert_eq!(o[1].len(), 2);
         let xs: Vec<i64> = o[1].iter().map(|&i| b.pad_position(m[i].p).x).collect();
         assert!(xs.iter().any(|&x| x < mm(10)) && xs.iter().any(|&x| x > mm(20)), "{xs:?}");
+    }
+
+    #[test]
+    fn a_node_beside_the_line_is_flown_by_in_projection_order() {
+        // Nodes at x = 5, 15, 25 on the row and one at x = 16, 7 mm below: the MST branches.
+        let mut b = BoardBuilder::new(mm(40), mm(20), 2);
+        let (p, n) = (b.net("P"), b.net("N"));
+        for (i, (x, y)) in [(5, 5), (15, 5), (25, 5), (16, 12)].iter().enumerate() {
+            b.header(&format!("A{i}"), Point::new(mm(*x), mm(*y)), 0.0, &[p, n]);
+        }
+        let board = b.build();
+        let pads = |net| -> Vec<PadId> {
+            (0..board.pads.len())
+                .map(|i| PadId(u32::try_from(i).unwrap()))
+                .filter(|&id| board.pad(id).net == net)
+                .collect()
+        };
+        let m = matching(&board, &pads(p), &pads(n));
+        let o = orders(&board, &m);
+        let x = |i: usize| board.pad_position(m[i].p).x;
+        assert_eq!(o[0].len(), 4, "{o:?}");
+        assert!(
+            o[0].windows(2).all(|w| x(w[0]) <= x(w[1]))
+                || o[0].windows(2).all(|w| x(w[0]) >= x(w[1]))
+        );
+        assert_eq!(o.last().map(Vec::len), Some(2));
+    }
+
+    #[test]
+    fn chains_end_on_the_largest_parts() {
+        // A termination node *beyond* the connector: the chain still ends on the connector.
+        let mut b = BoardBuilder::new(mm(60), mm(20), 2);
+        let (p, n, g) = (b.net("P"), b.net("N"), b.net("G"));
+        b.header("J1", Point::new(mm(10), mm(5)), 0.0, &[p, n, g, g]);
+        b.header("R1", Point::new(mm(3), mm(5)), 0.0, &[p, n]);
+        b.header("U1", Point::new(mm(50), mm(5)), 0.0, &[p, n, g, g]);
+        let board = b.build();
+        let pads = |net| -> Vec<PadId> {
+            (0..board.pads.len())
+                .map(|i| PadId(u32::try_from(i).unwrap()))
+                .filter(|&id| board.pad(id).net == net)
+                .collect()
+        };
+        let m = matching(&board, &pads(p), &pads(n));
+        let o = orders(&board, &m);
+        let fp = |i: usize| board.footprint(board.pad(m[i].p).footprint).reference.clone();
+        for ord in &o {
+            let mut e = [fp(ord[0]), fp(*ord.last().unwrap())];
+            e.sort();
+            assert_eq!(e, ["J1".to_owned(), "U1".to_owned()], "{o:?}");
+        }
     }
 
     #[test]

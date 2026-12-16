@@ -159,12 +159,19 @@ fn at(d: Point, alpha: Coord, lambda: Coord) -> Point {
     d * alpha + e * lambda
 }
 
-/// Builds the symmetric fan of pads `pad_p`, `pad_n` leaving along the axis direction
-/// `d` (unit, axis-aligned) with a straight lead of at least `lead`, closing to the
-/// centre spacing `spacing` (= gap + width, even).
+/// Largest offset along the outward direction between the two pads of a fan (nm): pads
+/// staggered by up to this much (hand-placed parts, ESD arrays) still start a coupled section,
+/// the trailing pad's straight lead running that much longer.
+pub const MAX_STAGGER: Coord = 1_000_000;
+
+/// Builds the fan of pads `pad_p`, `pad_n` leaving along the axis direction `d` (unit,
+/// axis-aligned) with a straight lead of at least `lead` past the leading pad, closing to the
+/// centre spacing `spacing` (= gap + width, even). Symmetric when the pads are side by side
+/// across `d`; a staggered pair (offset along `d` ≤ [`MAX_STAGGER`]) gets the same jogs with
+/// the trailing pad's straight lead longer by the offset.
 ///
-/// `None` if the pads are not side by side across `d` (equal position along `d`), if
-/// `spacing` is odd or not positive, or if the pads coincide laterally.
+/// `None` if the pads are staggered further, if `spacing` is odd or not positive, or if the
+/// pads coincide laterally.
 #[must_use]
 pub fn fan(pad_p: Point, pad_n: Point, d: Point, lead: Coord, spacing: Coord) -> Option<Fan> {
     let axis = d.x.abs() + d.y.abs() == 1;
@@ -172,10 +179,11 @@ pub fn fan(pad_p: Point, pad_n: Point, d: Point, lead: Coord, spacing: Coord) ->
         return None;
     }
     let e = Point::new(-d.y, d.x);
-    let (alpha, lp, ln) = (pad_p.dot(d), pad_p.dot(e), pad_n.dot(e));
-    if pad_n.dot(d) != alpha || lp == ln {
+    let (ap, an, lp, ln) = (pad_p.dot(d), pad_n.dot(d), pad_p.dot(e), pad_n.dot(e));
+    if (ap - an).abs() > i128::from(MAX_STAGGER) || lp == ln {
         return None;
     }
+    let alpha = ap.max(an);
     let (alpha, lp, ln) =
         (Coord::try_from(alpha).ok()?, Coord::try_from(lp).ok()?, Coord::try_from(ln).ok()?);
     let sigma = if ln > lp { 1 } else { -1 };
@@ -336,7 +344,7 @@ mod tests {
         assert_eq!(f.n[1], p(700_000, 2_540_000));
         assert_eq!(f.n[2] - f.n[1], p(1_045_000, -1_045_000));
         // Rejects misaligned or odd inputs.
-        assert!(fan(pp, p(10, 2_540_000), p(1, 0), 700_000, 450_000).is_none());
+        assert!(fan(pp, p(MAX_STAGGER + 1, 2_540_000), p(1, 0), 700_000, 450_000).is_none());
         assert!(fan(pp, pn, p(1, 0), 700_000, 451_001).is_none());
         assert!(fan(pp, pn, p(1, 1), 700_000, 450_000).is_none());
         // Odd pad midpoint: centre spacing still exact.
@@ -345,6 +353,21 @@ mod tests {
         // Pads closer than the spacing diverge instead.
         let f = fan(pp, p(0, 300_000), p(1, 0), 700_000, 450_000).expect("fan");
         assert_eq!(f.n.last().unwrap().y - f.p.last().unwrap().y, 450_000);
+    }
+
+    #[test]
+    fn staggered_pads_fan_from_the_leading_pad_with_the_trailing_leg_longer() {
+        // N sits 0.3 mm behind P along the outward direction (east).
+        let (pp, pn) = (p(300_000, 0), p(0, 2_540_000));
+        let f = fan(pp, pn, p(1, 0), 700_000, 450_000).expect("fan");
+        assert_eq!(f.p[1], p(1_000_000, 0), "lead counted from the leading pad");
+        assert_eq!(f.n[1], p(1_000_000, 2_540_000), "trailing leg runs straight to the same depth");
+        let (dp, dn) = (*f.p.last().unwrap(), *f.n.last().unwrap());
+        assert_eq!((dp.x, dn.y - dp.y), (dn.x, 450_000));
+        assert!(f.p.windows(2).chain(f.n.windows(2)).all(|w| (w[1] - w[0]).is_octilinear()));
+        // Backwards (west) the roles swap.
+        let f = fan(pp, pn, p(-1, 0), 700_000, 450_000).expect("fan");
+        assert_eq!((f.n[1], f.p[1]), (p(-700_000, 2_540_000), p(-700_000, 0)));
     }
 
     #[test]
