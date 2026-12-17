@@ -851,8 +851,9 @@ impl PairReport {
         #[allow(clippy::cast_precision_loss)]
         let mm = |v: Coord| v as f64 / 1e6;
         format!(
-            "{name}: {} section(s), coupled {pct:.1} %, vias {}/{}, skew {:.3} mm (limit {:.3} mm){}{}",
+            "{name}: {} section(s), coupled {pct:.1} %, uncoupled {:.2} mm, vias {}/{}, skew {:.3} mm (limit {:.3} mm){}{}",
             self.sections,
+            mm(self.uncoupled),
             self.vias_p,
             self.vias_n,
             mm(self.skew),
@@ -871,6 +872,67 @@ impl PairReport {
             },
         )
     }
+}
+
+impl PairReport {
+    /// This stage report with its measurable figures (coupled and uncoupled length, skew,
+    /// vias) taken from `board`, the finished board: stubs the ordinary router added, length
+    /// meanders and every later pass included.
+    #[must_use]
+    pub fn remeasure(&self, board: &Board, pair: &DiffPair) -> Self {
+        let m = pair_metrics(board, pair).unwrap_or_default();
+        let len = ferroute_drc::rules::net_lengths(board);
+        let at = |n: NetId| len.get(n.idx()).copied().unwrap_or(0);
+        let vias = |n: NetId| board.vias.iter().filter(|v| v.net == n).count();
+        Self {
+            coupled: m.coupled,
+            uncoupled: m.uncoupled(),
+            skew: (at(pair.p) - at(pair.n)).abs(),
+            vias_p: vias(pair.p),
+            vias_n: vias(pair.n),
+            ..self.clone()
+        }
+    }
+}
+
+/// A coupled pair's stage report, kept so that it can be re-measured on the finished board.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PairDetail {
+    pub name: String,
+    pub pair: DiffPair,
+    pub report: PairReport,
+}
+
+/// The details of every pair `stage` coupled on `board`.
+#[must_use]
+pub fn details(board: &Board, stage: &PairStage) -> Vec<PairDetail> {
+    let pairs = pair_list(board);
+    stage
+        .coupled
+        .iter()
+        .map(|c| PairDetail {
+            name: pairs[c.pair].name(board),
+            pair: (*pairs[c.pair]).clone(),
+            report: c.report.clone(),
+        })
+        .collect()
+}
+
+/// One line per pair of `details`, measured on the finished `board` (a pair whose copper is
+/// gone — ripped for its uncoupled-length limit, say — is reported unrouted).
+#[must_use]
+pub fn final_reports(board: &Board, details: &[PairDetail]) -> Vec<String> {
+    details
+        .iter()
+        .map(|d| {
+            let routed = |n: NetId| board.tracks.iter().any(|t| t.net == n && !t.locked);
+            if routed(d.pair.p) && routed(d.pair.n) {
+                d.report.remeasure(board, &d.pair).describe(&d.name)
+            } else {
+                format!("{}: coupled at the pair stage, not routed on the final board", d.name)
+            }
+        })
+        .collect()
 }
 
 /// How the centre-line of a coupled section is searched.

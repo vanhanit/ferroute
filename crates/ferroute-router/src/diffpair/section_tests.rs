@@ -376,8 +376,34 @@ fn blocked_stub_is_left_to_the_ordinary_router_and_reported() {
     assert_eq!((r.stubs_routed, r.stubs_left), (0, r.extras), "{r:?}");
     assert!(r.describe("D+/D-").contains("left to the router"));
     let out = route(&b, &cfg()).expect("route");
-    let mut after = b;
+    let mut after = b.clone();
     after.apply(&out.edit);
     let rep = ferroute_drc::check(&after, &DrcConfig::default());
     assert!(rep.introduced().next().is_none(), "{:?}", rep.violations);
+    // The pair report describes the finished board: the ordinary router's stub is counted.
+    let m = ferroute_drc::pairs::pair_metrics(&after, &b.diff_pairs[0]).expect("metrics");
+    assert!(m.uncoupled() > r.uncoupled, "the stub adds uncoupled length: {m:?} vs {r:?}");
+    let line = &out.stats.pair_reports[0];
+    let want = format!("uncoupled {:.2} mm", m.uncoupled() as f64 / 1e6);
+    assert!(line.contains(&want), "{line} lacks {want}");
+}
+
+#[test]
+fn final_reports_follow_the_finished_board() {
+    let b = chain_board();
+    let stage = route_pairs(&b, &LAYERS, 450_000, None);
+    let details = details(&b, &stage);
+    assert_eq!(details.len(), 1);
+    // Copper kept: the measured figures of the finished board.
+    let after = Copper {
+        tracks: stage.coupled[0].tracks.clone(),
+        vias: stage.coupled[0].vias.clone(),
+        arcs: Vec::new(),
+    }
+    .added_to(&b);
+    let line = &final_reports(&after, &details)[0];
+    assert!(line.starts_with("D+/D-: 2 section(s), coupled"), "{line}");
+    // Copper ripped later (an uncoupled-length limit, say): reported, never described as routed.
+    let line = &final_reports(&b, &details)[0];
+    assert!(line.contains("not routed on the final board"), "{line}");
 }

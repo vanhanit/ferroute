@@ -1776,6 +1776,10 @@ fn finish(staged: Staged) -> Result<PipelineResult, RouteError> {
         constraint_issues: constraint_issues.len(),
         runtime_ms: t0.elapsed().as_secs_f64() * 1e3,
     };
+    // Pair reports describe the finished board (length meanders, ripped pairs, re-stitches).
+    let mut route = best.out.stats.clone();
+    route.pair_reports =
+        ferroute_router::diffpair::final_reports(&board_after, &route.pair_details);
     Ok(PipelineResult {
         refill_disconnects,
         pour_splits,
@@ -1783,7 +1787,7 @@ fn finish(staged: Staged) -> Result<PipelineResult, RouteError> {
         policy_board,
         edit,
         board_after,
-        route: best.out.stats.clone(),
+        route,
         place: best.place,
         drc,
         metrics,

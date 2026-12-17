@@ -1188,6 +1188,12 @@ fn route_own(
     edit.new_arcs.splice(0..0, stage.arcs());
     let m = crate::measure(board, &edit);
     let board_pairs = crate::diffpair::pair_list(board);
+    let pair_details = crate::diffpair::details(board, &stage);
+    let after = {
+        let mut b = board.clone();
+        b.apply(&edit);
+        b
+    };
     let mut out = RouteOutcome {
         stats: RouteStats {
             pitch,
@@ -1229,11 +1235,8 @@ fn route_own(
                 .iter()
                 .map(|(k, why)| format!("{}: {why}", board_pairs[*k].name(board)))
                 .collect(),
-            pair_reports: stage
-                .coupled
-                .iter()
-                .map(|c| c.report.describe(&board_pairs[c.pair].name(board)))
-                .collect(),
+            pair_reports: crate::diffpair::final_reports(&after, &pair_details),
+            pair_details,
             accel_backend: "topo".into(),
             topo: Some(stats),
             ..RouteStats::default()

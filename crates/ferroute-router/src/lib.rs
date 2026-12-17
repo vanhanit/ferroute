@@ -368,6 +368,10 @@ pub struct RouteStats {
     /// Per coupled pair: sections, coupled share, vias per half, skew (`P/N: …`).
     #[serde(default)]
     pub pair_reports: Vec<String>,
+    /// The coupled pairs' stage reports, re-measured into [`Self::pair_reports`] on the
+    /// finished board (by the router on its own result, again by the engine after its passes).
+    #[serde(skip)]
+    pub pair_details: Vec<diffpair::PairDetail>,
     /// What the topological core did (`None` for the lattice core).
     #[serde(default)]
     pub topo: Option<topo::TopoStats>,
@@ -1417,7 +1421,14 @@ pub(crate) fn route_prepared_if(
     let gate_ms = t2.elapsed().as_secs_f64() * 1e3;
     let Measured { right_angle_bends, near_pad_bends, slivers, via_jogs, via_in_pad, topo } =
         measure(original, &polished);
+    // `original` already holds the pair stage's copper.
+    let after = {
+        let mut b = original.clone();
+        b.apply(&polished);
+        b
+    };
     let edit = with_stage(polished);
+    let pair_details = diffpair::details(original, stage);
     let stats = RouteStats {
         pitch,
         grid: (grid.nx, grid.ny, grid.nl()),
@@ -1466,11 +1477,8 @@ pub(crate) fn route_prepared_if(
         detour_excess_mm: 0.0,
         coupled_pairs: stage.coupled.iter().map(|c| board_pairs[c.pair].name(original)).collect(),
         topo: None,
-        pair_reports: stage
-            .coupled
-            .iter()
-            .map(|c| c.report.describe(&board_pairs[c.pair].name(original)))
-            .collect(),
+        pair_reports: diffpair::final_reports(&after, &pair_details),
+        pair_details,
         uncoupled_pairs: stage
             .uncoupled
             .iter()
