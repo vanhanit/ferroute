@@ -349,7 +349,7 @@ fn boards_without_arcs_have_no_arc_paths_and_arcs_extend_bbox() {
     b.arcs.push(quarter_arc(false, LayerId(0)));
     let svg = render_svg(&b, &RenderOptions::default());
     assert_eq!(arc_paths(&svg).len(), 1);
-    assert!(svg.contains("viewBox=\"7.8735 2.8735 "), "{svg}");
+    assert!(svg.contains("viewBox=\"7.8750 2.8750 "), "{svg}");
 }
 
 /// A zone on net 1 covering the test board's outline.
