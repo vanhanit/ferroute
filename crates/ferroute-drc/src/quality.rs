@@ -373,15 +373,23 @@ pub fn is_sliver(a: &Hull, b: &Hull, clearance: Coord) -> bool {
 }
 
 /// Boundary pieces of a hull's core: the point of a disc, the segment of a capsule, the
-/// edges of a polygon.
+/// edges of a polygon. Polygon edges of at most [`ROUNDING_EDGE`] are the integer rounding
+/// of a conservative cover (e.g. [`ferroute_geom::arc::Arc::cover`]) and cannot bound a
+/// channel; the longer edges they join stay.
 fn edges(h: &Hull) -> Vec<Segment> {
     match h.pts.len() {
         0 => Vec::new(),
         1 => vec![Segment::new(h.pts[0], h.pts[0])],
         2 => vec![Segment::new(h.pts[0], h.pts[1])],
-        n => (0..n).map(|i| Segment::new(h.pts[i], h.pts[(i + 1) % n])).collect(),
+        n => (0..n)
+            .map(|i| Segment::new(h.pts[i], h.pts[(i + 1) % n]))
+            .filter(|e| (e.b - e.a).x.abs().max((e.b - e.a).y.abs()) > ROUNDING_EDGE)
+            .collect(),
     }
 }
+
+/// Longest polygon edge (nm, per axis) treated as rounding rather than shape.
+const ROUNDING_EDGE: Coord = 4;
 
 /// `true` if `e` and `f` run alongside each other: not perpendicular, and the projection of
 /// one onto the other overlaps with positive length. A point (disc) faces a segment whose
@@ -700,6 +708,34 @@ mod tests {
             ((150, 104), (50, 104)),
         ]);
         assert!(!slivers(&b).is_empty());
+    }
+
+    /// The 1 nm edges of a rounded cover (arc pieces) face nothing; its real edges do.
+    #[test]
+    fn rounding_edges_of_a_cover_bound_no_channel() {
+        let pad = Hull::polygon(
+            &[
+                Point::new(0, 0),
+                Point::new(600_000, 0),
+                Point::new(600_000, 600_000),
+                Point::new(0, 600_000),
+            ],
+            0,
+        );
+        // A steep piece below the pad whose rounding box adds a horizontal 1 nm edge.
+        let piece = Hull::polygon(
+            &[
+                Point::new(300_000, 830_000),
+                Point::new(300_001, 830_000),
+                Point::new(293_755, 893_405),
+            ],
+            125_000,
+        );
+        assert!(!is_sliver(&pad, &piece, 200_000));
+        // Without the steep shape (a flat edge alongside), the same gap is a sliver.
+        let flat =
+            Hull::capsule(Point::new(100_000, 830_000), Point::new(500_000, 830_000), 125_000);
+        assert!(is_sliver(&pad, &flat, 200_000));
     }
 
     #[test]

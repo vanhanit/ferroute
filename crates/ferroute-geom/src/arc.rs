@@ -93,15 +93,164 @@ impl Arc {
         (pts, worst + 1.0)
     }
 
-    /// Convex capsules covering the copper of this arc drawn `width` wide: a superset of
-    /// the true annular sector (chord deviation and rounding are added to the radius).
+    /// Convex hulls covering the copper of this arc drawn `width` wide: a superset of the
+    /// true copper (the arc's centre-line swept by a disk of `width / 2`).
+    ///
+    /// The arc is split into pieces of equal sweep; piece `j` lies in the triangle of its end
+    /// points and the meeting point of their tangents, so the triangle grown by `width / 2`
+    /// covers its copper. Every vertex is an integer box around the true point (f64 error
+    /// bounded generously), except that the arc's own end points are exact and, where an end
+    /// tangent is octilinear (exact rational centre), the meeting point is snapped outward
+    /// *along* that tangent. Each piece bulges outward by at most `max_sag` in its middle and
+    /// not at all at an octilinear end, so copper laid tangentially at exactly the clearance
+    /// beside a straight run (a meander foot next to a partner trace) is legal.
     #[must_use]
     pub fn cover(&self, width: Coord, max_sag: f64) -> Vec<Hull> {
-        let (pts, bound) = self.flatten(max_sag);
-        #[allow(clippy::cast_possible_truncation)]
-        let grow = bound.ceil() as Coord;
-        pts.windows(2).map(|w| Hull::capsule(w[0], w[1], width / 2 + grow)).collect()
+        let h = width / 2;
+        let (Some(c), Some(sweep)) =
+            (self.exact_centre().map(|e| e.circle(self.start)), self.sweep())
+        else {
+            let pts = [self.start, self.mid, self.end];
+            return pts.windows(2).map(|w| Hull::capsule(w[0], w[1], h)).collect();
+        };
+        let r = c.r;
+        let sag = max_sag.max(1.0);
+        let step = 2.0 * crate::detmath::acos(r / (r + sag));
+        let quarter = std::f64::consts::FRAC_PI_2;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let k = ((sweep.abs() / step.min(quarter)).ceil() as usize).clamp(1, 4096);
+        let (sx, sy) = (pf(self.start).0 - c.cx, pf(self.start).1 - c.cy);
+        let t0 = atan2(sy, sx);
+        #[allow(clippy::cast_precision_loss)]
+        let delta = sweep / k as f64;
+        let on = |rad: f64, ang: f64| {
+            let (sn, cs) = crate::detmath::sin_cos(ang);
+            (c.cx + rad * cs, c.cy + rad * sn)
+        };
+        // Generous bound on the f64 error of every computed point (nm).
+        let err = 1e-9 * (c.cx.abs() + c.cy.abs() + 2.0 * r) + 1e-3;
+        let bx = |(x, y): (f64, f64)| -> [Point; 4] {
+            #[allow(clippy::cast_possible_truncation)]
+            let (x0, x1, y0, y1) = (
+                (x - err).floor() as Coord,
+                (x + err).ceil() as Coord,
+                (y - err).floor() as Coord,
+                (y + err).ceil() as Coord,
+            );
+            [Point::new(x0, y0), Point::new(x1, y0), Point::new(x1, y1), Point::new(x0, y1)]
+        };
+        let tangents = self.end_tangents();
+        let mut out = Vec::with_capacity(k);
+        #[allow(clippy::cast_precision_loss)]
+        for j in 0..k {
+            let mut pts: Vec<Point> = Vec::with_capacity(12);
+            for (end, idx) in [(self.start, 0), (self.end, k)] {
+                if idx == j || idx == j + 1 {
+                    pts.push(end);
+                }
+            }
+            for idx in [j, j + 1] {
+                if idx != 0 && idx != k {
+                    pts.extend(bx(on(r, t0 + delta * idx as f64)));
+                }
+            }
+            let meet = on(r / crate::detmath::cos(delta / 2.0), t0 + delta * (j as f64 + 0.5));
+            let snapped = match (j, j + 1 == k) {
+                (0, _) => tangents[0].map(|t| (self.start, t)),
+                (_, true) => tangents[1].map(|t| (self.end, t)),
+                _ => None,
+            };
+            match snapped {
+                Some((p, t)) => pts.push(snap_along(p, t, meet, err)),
+                None => pts.extend(bx(meet)),
+            }
+            // Both tangents exact (one piece): the meeting point lies on both lines; add
+            // the end's snap too (their hull still holds the true point).
+            if k == 1
+                && let (Some(_), Some(t)) = (tangents[0], tangents[1])
+            {
+                pts.push(snap_along(self.end, t, meet, err));
+            }
+            let hull = crate::convex_hull(&pts);
+            out.push(match hull.len() {
+                1 => Hull::disk(hull[0], h),
+                2 => Hull::capsule(hull[0], hull[1], h),
+                _ => Hull::polygon(&hull, h),
+            });
+        }
+        out
     }
+
+    /// The centre as an exact rational (coordinates ≤ 2³¹, so every product fits i128);
+    /// `None` for collinear or coinciding points.
+    fn exact_centre(&self) -> Option<ExactCentre> {
+        let (b, e) = (self.mid - self.start, self.end - self.start);
+        let (bx, by, cx, cy) = (i128::from(b.x), i128::from(b.y), i128::from(e.x), i128::from(e.y));
+        let d = 2 * (bx * cy - by * cx);
+        let (b2, c2) = (bx * bx + by * by, cx * cx + cy * cy);
+        (d != 0).then(|| ExactCentre { ux: cy * b2 - by * c2, uy: bx * c2 - cx * b2, d })
+    }
+
+    /// Exact travel directions at the start (pointing ahead) and the end (pointing back)
+    /// when the tangent there is octilinear: the centre is rational, so the radius vector
+    /// is an exact integer multiple. `None` for other directions or a degenerate arc.
+    fn end_tangents(&self) -> [Option<Point>; 2] {
+        let Some(ExactCentre { ux, uy, d }) = self.exact_centre() else {
+            return [None, None];
+        };
+        let e = self.end - self.start;
+        let (cx, cy) = (i128::from(e.x), i128::from(e.y));
+        let dir = |vx: i128, vy: i128, ahead: Point| -> Option<Point> {
+            // Radius vector (vx, vy) (any positive or negative scale); tangent ⟂ it.
+            let unit = |v: i128| -> Coord {
+                match v.signum() {
+                    1 => 1,
+                    -1 => -1,
+                    _ => 0,
+                }
+            };
+            if !(vx == 0 || vy == 0 || vx.abs() == vy.abs()) {
+                return None;
+            }
+            let t = Point::new(-unit(vy), unit(vx));
+            match t.dot(ahead).signum() {
+                1 => Some(t),
+                -1 => Some(-t),
+                _ => None,
+            }
+        };
+        // Start: radius vector ∝ (ux, uy). End: (end − start)·d − (ux, uy).
+        let start = dir(ux, uy, self.mid - self.start);
+        let end = dir(cx * d - ux, cy * d - uy, self.mid - self.end);
+        [start, end]
+    }
+}
+
+/// Exact circle centre relative to `start`: `(ux, uy) / d`.
+#[derive(Clone, Copy)]
+struct ExactCentre {
+    ux: i128,
+    uy: i128,
+    d: i128,
+}
+
+impl ExactCentre {
+    /// The circle in f64, centre rounded once from the exact rational.
+    #[allow(clippy::cast_precision_loss)]
+    fn circle(self, start: Point) -> Circle {
+        let (ux, uy) = (self.ux as f64 / self.d as f64, self.uy as f64 / self.d as f64);
+        Circle { cx: pf(start).0 + ux, cy: pf(start).1 + uy, r: hypot(ux, uy) }
+    }
+}
+
+/// The point `p + s·t` on the exact line through `p` along the octilinear `t`, with the
+/// integer `s` at or beyond the projection of `q` (computed within `err`).
+fn snap_along(p: Point, t: Point, q: (f64, f64), err: f64) -> Point {
+    let (tx, ty) = (pf(t).0, pf(t).1);
+    let s = ((q.0 - pf(p).0) * tx + (q.1 - pf(p).1) * ty) / (tx * tx + ty * ty);
+    #[allow(clippy::cast_possible_truncation)]
+    let s = (s + err).ceil().max(0.0) as Coord;
+    p + t * s
 }
 
 /// Appends the interior points of the minor arc `p → q` (exclusive of both ends).
@@ -194,6 +343,105 @@ mod tests {
                     "uncovered copper at {p:?}"
                 );
             }
+        }
+    }
+
+    /// Samples the true copper of `a` drawn `w` wide (annular sector and round end caps) and
+    /// asserts every sample lies in the cover.
+    fn assert_covers(a: Arc, w: Coord) {
+        let hulls = a.cover(w, 2_000.0);
+        let c = a.circle().expect("circle");
+        let s = a.sweep().expect("sweep");
+        let (sx, sy) = (a.start.x as f64 - c.cx, a.start.y as f64 - c.cy);
+        let t0 = crate::detmath::atan2(sy, sx);
+        // 1 nm inside the true boundary: samples are rounded to integers.
+        let h = w as f64 / 2.0 - 1.0;
+        let covered = |x: f64, y: f64| {
+            #[allow(clippy::cast_possible_truncation)]
+            let p = Point::new(x.round() as Coord, y.round() as Coord);
+            hulls.iter().any(|hh| hh.clearance_violated(&Hull::disk(p, 0), 1))
+        };
+        for i in 0..=400 {
+            let (sn, cs) = crate::detmath::sin_cos(t0 + s * f64::from(i) / 400.0);
+            for k in [-1.0, -0.5, 0.0, 0.5, 1.0] {
+                let r = c.r + k * h;
+                assert!(covered(c.cx + r * cs, c.cy + r * sn), "uncovered copper at {i} {k}");
+            }
+        }
+        for e in [a.start, a.end] {
+            for i in 0..32 {
+                let (sn, cs) = crate::detmath::sin_cos(f64::from(i) * PI / 16.0);
+                assert!(covered(e.x as f64 + h * cs, e.y as f64 + h * sn), "uncovered cap");
+            }
+        }
+    }
+
+    #[test]
+    fn cover_is_a_superset_for_any_orientation() {
+        let w = 200_000;
+        assert_covers(quarter(), w);
+        assert_covers(Arc::new(quarter().end, quarter().mid, quarter().start), w);
+        // Exact circle, diagonal run (local Pythagorean point in a 45° frame).
+        let (u, n) = (Point::new(1, 1), Point::new(1, -1));
+        let at = |x: Coord, y: Coord| Point::new(3_000_000, 2_000_000) + u * x + n * y;
+        assert_covers(Arc::new(at(0, 0), at(300_000, 100_000), at(500_000, 500_000)), w);
+        // A long shallow arc and a near half circle.
+        assert_covers(
+            Arc::new(Point::new(0, 0), Point::new(5_000_000, 40_000), Point::new(10_000_000, 0)),
+            w,
+        );
+        assert_covers(
+            Arc::new(Point::new(0, 0), Point::new(1_000_000, 990_000), Point::new(2_000_000, 1)),
+            w,
+        );
+    }
+
+    /// A meander foot: a quarter arc leaving a straight run tangentially, its outer side
+    /// facing a partner trace at exactly the clearance. The cover adds nothing outward at
+    /// the arc's octilinear ends, so the partner is legal (INV-DRC-1 still holds).
+    #[test]
+    fn cover_is_exact_on_the_outer_side_of_octilinear_ends() {
+        let (w, g, r) = (250_000, 200_000, 500_000);
+        // Centre (0, r); start straight above it (tangent along x), end to its right.
+        let a = Arc::new(Point::new(0, 0), Point::new(300_000, r - 400_000), Point::new(r, r));
+        let hulls = a.cover(w, 2_000.0);
+        let along =
+            Hull::capsule(Point::new(-2_000_000, -(w + g)), Point::new(2_000_000, -(w + g)), w / 2);
+        let beside =
+            Hull::capsule(Point::new(r + w + g, r), Point::new(r + w + g, 3_000_000), w / 2);
+        for p in [&along, &beside] {
+            assert!(hulls.iter().all(|h| !h.clearance_violated(p, g)), "{p:?}");
+            // ... and the cover is not loose: 1 nm closer violates.
+            let q = p.translated(if p == &along { Point::new(0, 1) } else { Point::new(-1, 0) });
+            assert!(hulls.iter().any(|h| h.clearance_violated(&q, g)), "{q:?}");
+        }
+        assert_covers(a, w);
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig {
+            cases: std::env::var("FERROUTE_PROP_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(256),
+            ..proptest::prelude::ProptestConfig::default()
+        })]
+
+        /// INV-DRC-1: the cover holds the copper of any arc (rounded integer points, any
+        /// radius, centre and sweep up to 340°).
+        #[test]
+        fn cover_holds_the_copper_of_random_arcs(
+            cx in -50_000_000i64..50_000_000, cy in -50_000_000i64..50_000_000,
+            r in 50_000i64..20_000_000, a0 in 0.0f64..std::f64::consts::TAU, sweep in -5.9f64..5.9,
+            w in 50_000i64..1_000_000,
+        ) {
+            proptest::prop_assume!(sweep.abs() > 0.05);
+            #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+            let at = |t: f64| {
+                let (sn, cs) = crate::detmath::sin_cos(t);
+                Point::new((cx as f64 + r as f64 * cs).round() as Coord,
+                           (cy as f64 + r as f64 * sn).round() as Coord)
+            };
+            let a = Arc::new(at(a0), at(a0 + sweep / 2.0), at(a0 + sweep));
+            proptest::prop_assume!(a.circle().is_some());
+            assert_covers(a, w);
         }
     }
 }
