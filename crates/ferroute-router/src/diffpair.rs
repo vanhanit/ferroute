@@ -1206,11 +1206,15 @@ fn equalise(work: &Board, pair: &DiffPair, g: &Geom, mut copper: Copper) -> (Cop
             break;
         }
         let base = defects(&copper.on(work)).max(defects(work));
-        // A pair that already exceeds its uncoupled-length limit cannot meet it any more; the
-        // skew (a direct timing error) is then fixed regardless.
+        // A pair that already exceeds its uncoupled-length limit cannot meet it any more. Under
+        // the strict rule it is ripped after routing, so no meander is spent on it; a rule that
+        // keeps it (`uncoupled = "route"`) gets its skew (a direct timing error) fixed anyway.
         let cap_met_already_lost = pair.max_uncoupled.is_some_and(|max| {
             pair_metrics(&copper.on(work), pair).is_some_and(|m| m.uncoupled() > max)
         });
+        if cap_met_already_lost && !pair.route_uncoupled {
+            break;
+        }
         let found = pairskew::variants(&copper.tracks, &copper.arcs, pair, g.w, g.clearance)
             .into_iter()
             .map(|(tracks, arcs)| Copper { tracks, arcs, vias: copper.vias.clone() })

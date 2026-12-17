@@ -258,6 +258,22 @@ fn corner_board(limit: Coord) -> Board {
     board
 }
 
+/// A pair over a strict uncoupled-length limit is ripped later: no skew meander is spent on
+/// it. A rule that keeps it (`uncoupled = "route"`) still gets its skew fixed.
+#[test]
+fn skew_meanders_wait_for_the_uncoupled_limit() {
+    for keep in [false, true] {
+        let mut b = corner_board(100_000);
+        b.diff_pairs[0].max_uncoupled = Some(1);
+        b.diff_pairs[0].route_uncoupled = keep;
+        let stage = route_pairs(&b, &LAYERS, 450_000, None);
+        assert_eq!(stage.coupled.len(), 1, "{:?}", stage.uncoupled);
+        let r = &stage.coupled[0].report;
+        assert!(r.uncoupled > 1, "{r:?}");
+        assert_eq!(r.meander, keep, "keep = {keep}: {r:?}");
+    }
+}
+
 #[test]
 fn skew_is_equalised_with_rounded_meanders_on_the_shorter_half() {
     let loose = route_pairs(&corner_board(mm(5)), &LAYERS, 450_000, None);
