@@ -121,6 +121,13 @@ pub fn match_groups(board: &Board) -> Vec<MatchGroup> {
             add(g, skew, MatchBy::Length, &mut std::iter::once(id));
         }
     }
+    // Every differential pair matches its halves within its skew, wherever it came from
+    // (rules file, `.kicad_dru`, netclass auto-pairing): the same `diffpair:` group the rules
+    // file declares, so a stub laid after the pair stage is tuned and checked like the rest.
+    for pair in crate::autopair::all_pairs(board) {
+        let name = format!("diffpair:{}", pair.name(board));
+        add(&name, pair.skew(), MatchBy::Length, &mut [pair.p, pair.n].into_iter());
+    }
     by_name
         .into_iter()
         .filter(|(_, (_, _, nets))| nets.len() >= 2)
