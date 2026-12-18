@@ -200,3 +200,34 @@ fn invariant_violations_are_rejected_and_leave_the_document_unchanged() {
     );
     let _ = NetId::NONE;
 }
+
+/// A copper `(arc …)` is read as one exact arc track (its DRC cover is exact on the outer
+/// side), not as chords widened by their sagitta; a rip-up removes its node.
+#[test]
+fn arcs_are_read_as_arc_tracks_and_ripped_up_whole() {
+    let mut kb = load();
+    let a = &kb.board.arcs;
+    assert_eq!(a.len(), 1, "{a:?}");
+    assert_eq!(
+        (a[0].start, a[0].mid, a[0].end, a[0].width),
+        (
+            Point::new(3_000_000, 1_000_000),
+            Point::new(4_000_000, 2_000_000),
+            Point::new(3_000_000, 3_000_000),
+            200_000
+        )
+    );
+    assert_eq!(kb.board.tracks.len(), 3, "s0, s1 and the locked segment");
+    let r = ripup(&kb.board, &RipupScope::Nets(vec!["A".into()]));
+    assert_eq!(r.removed.arcs, [0]);
+    kb.doc
+        .apply_edit_removing(
+            &kb.board,
+            &BoardEdit::default(),
+            &rm(&kb.board, &r.removed, &r.scope),
+            1,
+        )
+        .unwrap();
+    assert!(uuid_of(&kb, "arc").is_empty());
+    assert_eq!(uuid_of(&kb, "segment"), ["skipped", "s1", "locked"]);
+}

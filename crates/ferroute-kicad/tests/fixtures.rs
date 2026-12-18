@@ -179,8 +179,8 @@ fn legacy_numeric_dialect() {
     assert_eq!(net_name(b, b.pad(common::pad_id(b, "R1", "1")).net), "VCC");
     assert_eq!(net_name(b, b.pad(common::pad_id(b, "J1", "2")).net), "GND");
 
-    // two plain segments + an arc flattened to chords
-    assert!(b.tracks.len() > 3, "arc must be flattened: {}", b.tracks.len());
+    // segments, and the arc as one exact arc track
+    assert_eq!(b.arcs.len(), 1, "{:?}", b.arcs);
     let t0 = &b.tracks[0];
     assert_eq!(
         (t0.start, t0.end, t0.width),
@@ -189,12 +189,11 @@ fn legacy_numeric_dialect() {
     assert_eq!(net_name(b, t0.net), "VCC");
     assert!(!t0.locked && b.tracks[1].locked);
     assert_eq!(b.tracks[1].width, mm(0.2));
-    let arc: Vec<_> = b.tracks.iter().filter(|t| t.layer == LayerId(1)).collect();
-    assert!(arc.len() > 2);
-    assert_eq!(arc[0].start, Point::new(mm(112.0), mm(105.825)));
-    assert_eq!(arc[arc.len() - 1].end, Point::new(mm(115.0), mm(108.825)));
-    assert!(arc.windows(2).all(|w| w[0].end == w[1].start));
-    assert!(arc.iter().all(|t| t.width > mm(0.25) && t.width <= mm(0.25) + 4_000));
+    let arc = &b.arcs[0];
+    assert_eq!(arc.layer, LayerId(1));
+    assert_eq!(arc.start, Point::new(mm(112.0), mm(105.825)));
+    assert_eq!(arc.end, Point::new(mm(115.0), mm(108.825)));
+    assert_eq!(arc.width, mm(0.25), "the true width, not widened by a chord sagitta");
     assert_eq!(b.vias.len(), 1);
     let v = &b.vias[0];
     assert_eq!(

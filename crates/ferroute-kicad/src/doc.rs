@@ -26,9 +26,11 @@ pub struct KicadDocument {
     pub(crate) dialect: NetDialect,
     /// Root-list index of every footprint, in `Board::footprints` order.
     pub(crate) fp_nodes: Vec<usize>,
-    /// Root-list index of the source node of every `Board::tracks` entry (arcs: one per
-    /// chord) and `Board::vias` entry, as read. Emptied by a rip-up (indices go stale).
+    /// Root-list index of the source node of every `Board::tracks`, `Board::arcs` and
+    /// `Board::vias` entry, as read (a degenerate arc: one per straight piece). Emptied by a
+    /// rip-up (indices go stale).
     pub(crate) track_nodes: Vec<usize>,
+    pub(crate) arc_nodes: Vec<usize>,
     pub(crate) via_nodes: Vec<usize>,
     /// Number of tracks / vias this document has appended (keeps UUIDs unique across
     /// successive edits with the same seed).
@@ -308,6 +310,7 @@ fn apply_zone_fills(root: &mut SExpr, board: &Board, edit: &BoardEdit) -> Result
 pub(crate) struct SourceNodes {
     pub footprints: Vec<usize>,
     pub tracks: Vec<usize>,
+    pub arcs: Vec<usize>,
     pub vias: Vec<usize>,
 }
 
@@ -329,6 +332,7 @@ impl KicadDocument {
             dialect,
             fp_nodes: src.footprints,
             track_nodes: src.tracks,
+            arc_nodes: src.arcs,
             via_nodes: src.vias,
             added_tracks: 0,
             added_arcs: 0,
@@ -345,16 +349,12 @@ impl KicadDocument {
         if removed.is_empty() {
             return Ok(BTreeSet::new());
         }
-        if self.track_nodes.len() != board.tracks.len() || self.via_nodes.len() != board.vias.len()
+        if self.track_nodes.len() != board.tracks.len()
+            || self.arc_nodes.len() != board.arcs.len()
+            || self.via_nodes.len() != board.vias.len()
         {
             return Err(KicadError::Format(
                 "board does not match this document for a rip-up (copper changed since reading)"
-                    .into(),
-            ));
-        }
-        if !removed.arcs.is_empty() {
-            return Err(KicadError::Format(
-                "rip-up of pre-existing arc items is not supported (the reader produces none)"
                     .into(),
             ));
         }
@@ -362,10 +362,13 @@ impl KicadDocument {
         for t in &removed.tracks {
             nodes.insert(self.track_nodes[t.idx()]);
         }
+        for &a in &removed.arcs {
+            nodes.insert(self.arc_nodes[a as usize]);
+        }
         for v in &removed.vias {
             nodes.insert(self.via_nodes[v.idx()]);
         }
-        // An arc node is read as several chords: all of them must be removed together.
+        // A degenerate arc node is read as two pieces: both must be removed together.
         for (i, n) in self.track_nodes.iter().enumerate() {
             if nodes.contains(n) && !removed.tracks.iter().any(|t| t.idx() == i) {
                 return Err(KicadError::Format("rip-up removes only part of an arc track".into()));
@@ -535,6 +538,7 @@ impl KicadDocument {
                 *f -= gone.range(..*f).count();
             }
             self.track_nodes.clear();
+            self.arc_nodes.clear();
             self.via_nodes.clear();
         }
         self.root = edited;

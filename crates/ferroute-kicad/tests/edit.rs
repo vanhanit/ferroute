@@ -390,12 +390,13 @@ fn arc_edit_roundtrip(name: &str, net_name: &str) -> (String, String) {
     assert_eq!(text, again, "deterministic");
     assert_ne!(text, before);
     let b = read_board(&text, &ReadOptions::default()).unwrap().board;
-    assert!(!b.tracks.is_empty());
-    let chords: Vec<_> =
-        b.tracks.iter().filter(|t| t.net == net && t.layer == LayerId(0)).collect();
+    // The written arc reads back as the same exact arc track.
     let (s, e) = (Point::new(mm(110.0), mm(110.0)), Point::new(mm(112.0), mm(111.0)));
-    assert!(chords.iter().any(|t| t.start == s || t.end == s));
-    assert!(chords.iter().any(|t| t.start == e || t.end == e));
+    assert!(
+        b.arcs.iter().any(|a| a.net == net && a.layer == LayerId(0) && a.start == s && a.end == e),
+        "{:?}",
+        b.arcs
+    );
     (text, line.trim().to_string())
 }
 

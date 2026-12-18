@@ -98,6 +98,7 @@ pub fn read_board(src: &str, opts: &ReadOptions) -> Result<KicadBoard, KicadErro
         doc::SourceNodes {
             footprints: parsed.fp_nodes,
             tracks: parsed.track_nodes,
+            arcs: parsed.arc_nodes,
             vias: parsed.via_nodes,
         },
     );

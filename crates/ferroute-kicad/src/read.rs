@@ -10,8 +10,9 @@ use crate::sexpr::SExpr;
 use crate::util::{circumscribed_polygon, float, mm, same_angle};
 use ferroute_board::constraints::{Dielectric, Stackup};
 use ferroute_board::{
-    Board, Drill, Footprint, FootprintId, IslandRemoval, Keepout, LayerId, LayerSet, Mobility, Net,
-    NetId, Origin, Pad, PadConnection, PadId, Placement, Side, Track, Via, ViaKind, Zone, ZoneFill,
+    ArcTrack, Board, Drill, Footprint, FootprintId, IslandRemoval, Keepout, LayerId, LayerSet,
+    Mobility, Net, NetId, Origin, Pad, PadConnection, PadId, Placement, Side, Track, Via, ViaKind,
+    Zone, ZoneFill,
 };
 use ferroute_geom::{Angle, Coord, Point, Polygon, Rect, convex_hull, units::mm_to_nm};
 use std::collections::{BTreeMap, HashMap};
@@ -34,9 +35,11 @@ pub(crate) struct Parsed {
     pub dialect: NetDialect,
     /// Index in the root list of every footprint, in `Board::footprints` order.
     pub fp_nodes: Vec<usize>,
-    /// Root-list index of the source node of every `Board::tracks` entry (an arc node
-    /// appears once per chord).
+    /// Root-list index of the source node of every `Board::tracks` entry (a degenerate,
+    /// collinear arc node appears once per straight piece).
     pub track_nodes: Vec<usize>,
+    /// Root-list index of the source node of every `Board::arcs` entry.
+    pub arc_nodes: Vec<usize>,
     /// Root-list index of the source node of every `Board::vias` entry.
     pub via_nodes: Vec<usize>,
     pub warnings: Vec<String>,
@@ -514,12 +517,23 @@ impl Reader {
         let (s, e) = (point_child(node, "start")?, point_child(node, "end")?);
         if head == "arc" {
             let m = point_child(node, "mid")?;
-            let (pts, sag) = crate::outline::flatten_arc(s, m, e, 0.0);
-            // Chords stay within `sag` of the true arc: widen the stroke accordingly.
-            #[allow(clippy::cast_possible_truncation)]
-            let w = width + 2 * (sag.ceil() as Coord + 1);
-            for pair in pts.windows(2) {
-                push(&mut self.board, pair[0], pair[1], if pts.len() > 2 { w } else { width });
+            let geom = ferroute_geom::arc::Arc::new(s, m, e);
+            if geom.circle().is_some() {
+                // One exact arc track: its DRC cover is a tight superset of the copper.
+                self.board.arcs.push(ArcTrack {
+                    start: s,
+                    mid: m,
+                    end: e,
+                    width,
+                    layer,
+                    net,
+                    locked,
+                    origin: Origin::Existing,
+                });
+            } else {
+                // Collinear (degenerate) arc: the straight pieces.
+                push(&mut self.board, s, m, width);
+                push(&mut self.board, m, e, width);
             }
         } else {
             push(&mut self.board, s, e, width);
@@ -769,12 +783,13 @@ pub(crate) fn parse_board(root: &SExpr) -> Result<Parsed, KicadError> {
             r.read_footprint(child)?;
         }
     }
-    let (mut track_nodes, mut via_nodes) = (Vec::new(), Vec::new());
+    let (mut track_nodes, mut arc_nodes, mut via_nodes) = (Vec::new(), Vec::new(), Vec::new());
     for (i, child) in root.items().unwrap_or(&[]).iter().enumerate().skip(1) {
         match child.head() {
             Some("segment" | "arc") => {
                 r.read_track(child)?;
                 track_nodes.resize(r.board.tracks.len(), i);
+                arc_nodes.resize(r.board.arcs.len(), i);
             }
             Some("via") => {
                 r.read_via(child)?;
@@ -819,5 +834,14 @@ pub(crate) fn parse_board(root: &SExpr) -> Result<Parsed, KicadError> {
         board.stackup.board_thickness = t;
     }
     board.validate().map_err(|e| KicadError::Format(e.to_string()))?;
-    Ok(Parsed { board, version, dialect, fp_nodes, track_nodes, via_nodes, warnings: r.warnings })
+    Ok(Parsed {
+        board,
+        version,
+        dialect,
+        fp_nodes,
+        track_nodes,
+        arc_nodes,
+        via_nodes,
+        warnings: r.warnings,
+    })
 }
