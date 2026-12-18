@@ -452,7 +452,7 @@ impl Track {
 }
 
 /// Maximum chord sagitta (nm) used when covering arc copper with capsules.
-pub const ARC_MAX_SAG: f64 = 2_000.0;
+pub const ARC_MAX_SAG: f64 = 250.0;
 
 /// A circular-arc track (KiCad `(arc (start) (mid) (end))`). Its copper is covered by
 /// [`ArcTrack::hulls`], a convex superset (INV-DRC-1).
