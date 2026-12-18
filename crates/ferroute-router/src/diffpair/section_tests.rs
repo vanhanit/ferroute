@@ -423,3 +423,22 @@ fn final_reports_follow_the_finished_board() {
     let line = &final_reports(&b, &details)[0];
     assert!(line.contains("not routed on the final board"), "{line}");
 }
+
+/// P and N swap sides between the two parts: the pair leaves U2 away from U1, so the
+/// polarity flips, and turns back coupled. The outer half of the U-turn is longer; the
+/// skew meander on the inner half (its foot arcs at exactly the pair gap) brings it back.
+#[test]
+fn mirrored_pair_turns_back_coupled_and_is_deskewed() {
+    let mut b = BoardBuilder::new(mm(50), mm(30), 2);
+    let (p, n) = (b.net("D+"), b.net("D-"));
+    let pads = |a, c| [smd(1, 0, -700_000, a), smd(2, 0, 700_000, c)];
+    b.footprint("U2", Point::new(mm(6), mm(12)), 0.0, Side::Front, &pads(p, n));
+    b.footprint("U1", Point::new(mm(44), mm(14)), 0.0, Side::Front, &pads(n, p));
+    let mut board = b.build();
+    board.diff_pairs.push(rule(p, n));
+    let stage = route_pairs(&board, &LAYERS, 450_000, None);
+    assert_eq!(stage.coupled.len(), 1, "{:?}", stage.uncoupled);
+    let r = &stage.coupled[0].report;
+    assert_eq!((r.vias_p, r.vias_n), (0, 0), "{r:?}");
+    assert!(r.meander && r.skew <= r.skew_limit, "{r:?}");
+}

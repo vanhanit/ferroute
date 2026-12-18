@@ -186,12 +186,20 @@ impl MeanderSpec {
                 let t2 = back(kp, dout, r);
                 let c = back(t1, dout, r);
                 let (kr, cr) = (at(kp), at(c));
+                // An integer point exactly on the circle where one exists: the arc's centre
+                // and end tangents are then exact, so its DRC cover adds nothing outward at
+                // the feet (a foot at exactly the clearance beside a partner stays legal).
+                // Otherwise the rounded true midpoint.
                 #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
-                let mid = {
-                    let f =
-                        |k: Coord, c: Coord| (c as f64 + (k - c) as f64 * FRAC_1_SQRT_2).round();
-                    Point::new(f(kr.x, cr.x) as Coord, f(kr.y, cr.y) as Coord)
-                };
+                let mid = exact_mid(r).map_or_else(
+                    || {
+                        let f = |k: Coord, c: Coord| {
+                            (c as f64 + (k - c) as f64 * FRAC_1_SQRT_2).round()
+                        };
+                        Point::new(f(kr.x, cr.x) as Coord, f(kr.y, cr.y) as Coord)
+                    },
+                    |(along_in, against_out)| at(back(back(c, din, along_in), dout, -against_out)),
+                );
                 line_to(&mut out, &mut cur, at(t1));
                 out.push(Piece::Arc(Arc::new(at(t1), mid, at(t2))));
                 cur = at(t2);
@@ -200,6 +208,24 @@ impl MeanderSpec {
         line_to(&mut out, &mut cur, b);
         Some(out)
     }
+}
+
+/// An integer offset `(x, y)`, both > 0, with `x² + y² = r²` and the angle closest to 45°
+/// among those from a prime factor `p ≡ 1 (mod 4)` of `r` below 100 (`p = a² + b²` gives
+/// `(a² − b², 2ab)·r/p`); `None` without such a factor.
+fn exact_mid(r: Coord) -> Option<(Coord, Coord)> {
+    const PRIMES: [Coord; 11] = [5, 13, 17, 29, 37, 41, 53, 61, 73, 89, 97];
+    PRIMES
+        .iter()
+        .filter(|&&p| r % p == 0)
+        .filter_map(|&p| {
+            let (a, b) = (1..10)
+                .flat_map(|a| (1..a).map(move |b| (a, b)))
+                .find(|&(a, b)| a * a + b * b == p)?;
+            let m = r / p;
+            Some(((a * a - b * b) * m, 2 * a * b * m))
+        })
+        .min_by_key(|&(x, y)| ((x - y).abs(), x))
 }
 
 /// Local length of an octilinear run and the real length of one local unit: axis-aligned
@@ -401,5 +427,16 @@ mod tests {
         assert_eq!(up.pieces(a, Point::new(5, 7)), None, "non-octilinear runs are not tuned");
         assert_eq!(run_frame(a, a), None);
         assert_eq!(up.pieces(a, Point::new(1_000_000, 0)), None, "too short");
+    }
+
+    #[test]
+    fn exact_mid_is_on_the_circle_near_45_degrees() {
+        for r in [325_000, 125_000, 13_000, 1_105] {
+            let (x, y) = exact_mid(r).expect("has a factor 1 mod 4");
+            assert!(x > 0 && y > 0 && x * x + y * y == r * r, "{r}: {x} {y}");
+        }
+        // 1105 = 5·13·17: (3, 4)·221, (5, 12)·85, (8, 15)·65; the first is closest to 45°.
+        assert_eq!(exact_mid(1_105), Some((663, 884)));
+        assert_eq!(exact_mid(300_007 * 3), None, "no prime factor 1 mod 4 below 100");
     }
 }
