@@ -389,3 +389,31 @@ fn norm_ceil_is_exact() {
     assert_eq!(norm_ceil(Point::new(3, -4)), 5);
     assert_eq!(norm_ceil(Point::new(0, 0)), 0);
 }
+
+#[test]
+fn a_back_side_rule_area_does_not_keep_front_parts_out() {
+    let mut board = stretched();
+    board.footprints[1].mobility =
+        Mobility::Movable { max_displacement: mm(5), allow_rotation: false };
+    let fid = FootprintId(1);
+    let mut cand = board.footprints[1].placement;
+    cand.pos = cand.pos + Point::new(mm(3), 0);
+    let keepout = |layer| ferroute_board::Keepout {
+        area: ferroute_geom::Polygon::from_rect(ferroute_geom::Rect::new(
+            cand.pos - Point::new(mm(1), mm(1)),
+            cand.pos + Point::new(mm(1), mm(1)),
+        )),
+        layers: ferroute_board::LayerSet::single(ferroute_board::LayerId(layer)),
+        no_tracks: false,
+        no_vias: false,
+        no_pads: false,
+        no_footprints: true,
+        no_pours: false,
+        owner: None,
+    };
+    let placements: Vec<Placement> = board.footprints.iter().map(|f| f.placement).collect();
+    board.keepouts.push(keepout(1));
+    assert!(legal(&board, &placements, fid, cand), "B.Cu area must not bar a front part");
+    board.keepouts[0] = keepout(0);
+    assert!(!legal(&board, &placements, fid, cand), "F.Cu area bars it");
+}

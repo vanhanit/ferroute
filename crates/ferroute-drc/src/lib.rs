@@ -750,10 +750,13 @@ fn check_keepouts(board: &Board, items: &[CopperItem]) -> Vec<Violation> {
         }
         if k.no_footprints {
             for (fi, fp) in board.footprints.iter().enumerate() {
-                if fp.courtyard().intersects(&k.area) {
+                let fid = FootprintId(u32::try_from(fi).unwrap_or(u32::MAX));
+                if k.bars_footprint(fid, fp.side, board.layer_count())
+                    && fp.courtyard().intersects(&k.area)
+                {
                     out.push(Violation {
                         kind: ViolationKind::Keepout,
-                        a: ItemRef::Footprint(FootprintId(u32::try_from(fi).unwrap_or(u32::MAX))),
+                        a: ItemRef::Footprint(fid),
                         b: Some(kref),
                         layer: None,
                         at: fp.placement.pos,

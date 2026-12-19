@@ -129,6 +129,44 @@ fn detects_hole_to_hole_and_keepout() {
 }
 
 #[test]
+fn footprint_keepouts_bar_only_other_footprints_on_their_side() {
+    // A `(footprints not_allowed)` area on F.Cu over R1 and R2: R1 owns it (a footprint's
+    // own rule area never bars it), R2 is barred, R3 on the back side is not.
+    let mut b = BoardBuilder::new(mm(30), mm(20), 2);
+    let n = b.net("N");
+    let r1 = b.smd2("R1", pt10(100, 100), 0.0, n, n);
+    b.smd2("R2", pt10(140, 100), 0.0, n, n);
+    let mut board = b.build();
+    board.keepouts.push(ferroute_board::Keepout {
+        area: ferroute_geom::Polygon::from_rect(ferroute_geom::Rect::new(
+            pt10(50, 50),
+            pt10(250, 150),
+        )),
+        layers: ferroute_board::LayerSet::single(ferroute_board::LayerId(0)),
+        no_tracks: false,
+        no_vias: false,
+        no_pads: false,
+        no_footprints: true,
+        no_pours: false,
+        owner: Some(r1),
+    });
+    let mut back = board.footprints[1].clone();
+    back.reference = "R3".into();
+    back.side = ferroute_board::Side::Back;
+    back.pads.clear();
+    board.footprints.push(back);
+    let r = check(&board, &DrcConfig::default());
+    let barred: Vec<_> =
+        r.violations.iter().filter(|v| v.kind == ViolationKind::Keepout).map(|v| v.a).collect();
+    assert_eq!(
+        barred,
+        vec![ItemRef::Footprint(ferroute_board::FootprintId(1))],
+        "{:#?}",
+        r.violations
+    );
+}
+
+#[test]
 fn net_class_max_semantics() {
     let (mut board, a, bn) = two_resistors();
     board.rules.classes.push(ferroute_board::NetClass {

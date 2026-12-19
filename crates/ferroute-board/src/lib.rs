@@ -627,6 +627,20 @@ pub struct Keepout {
     pub owner: Option<FootprintId>,
 }
 
+impl Keepout {
+    /// Whether this area keeps footprint `fid` (on `side` of a board with `layer_count`
+    /// copper layers) out: `(footprints not_allowed)` on the copper layer of its side. A
+    /// footprint's own rule area never bars it (KiCad).
+    #[must_use]
+    pub fn bars_footprint(&self, fid: FootprintId, side: Side, layer_count: u8) -> bool {
+        let layer = match side {
+            Side::Front => LayerId(0),
+            Side::Back => LayerId(layer_count.saturating_sub(1)),
+        };
+        self.no_footprints && self.owner != Some(fid) && self.layers.contains(layer)
+    }
+}
+
 /// How a copper zone joins pads of its own net.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PadConnection {

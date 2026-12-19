@@ -632,7 +632,11 @@ pub fn legal_with(
             return false;
         }
     }
-    if board.keepouts.iter().any(|k| k.no_footprints && k.area.intersects(&court)) {
+    if board
+        .keepouts
+        .iter()
+        .any(|k| k.bars_footprint(fid, fp.side, board.layer_count()) && k.area.intersects(&court))
+    {
         return false;
     }
     // Exact copper clearance of the moved pads.
