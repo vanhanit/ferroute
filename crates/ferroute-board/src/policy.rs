@@ -446,7 +446,7 @@ pub fn policy_warnings(board: &Board) -> Vec<String> {
         } else if counts[c.p.idx()] < 2 || counts[c.n.idx()] < 2 {
             "a member has fewer than two pads"
         } else {
-            "not discovered"
+            "the halves end on different parts"
         };
         w.push(format!(
             "nets {}/{} look like a differential pair but are not paired ({why})",

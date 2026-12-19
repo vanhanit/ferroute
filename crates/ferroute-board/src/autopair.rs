@@ -107,9 +107,9 @@ pub fn resolve_auto_pairs(board: &mut Board) -> Vec<String> {
         if counts[c.p.idx()] < 2 || counts[c.n.idx()] < 2 {
             continue;
         }
-        // A real pair runs between the same parts: both halves must have pads on exactly
-        // the same footprints (D_P to R1 and D_N to R2 share a name stem but are no pair).
-        if footprints_of(board, c.p) != footprints_of(board, c.n) {
+        // A real pair runs between the same parts (D_P to R1 and D_N to R2 share a name
+        // stem but are no pair).
+        if !same_parts(board, c.p, c.n) {
             continue;
         }
         let (width, gap, _) = pair_defaults(board, c.p, c.n);
@@ -137,6 +137,24 @@ pub(crate) fn tighter(a: Option<Coord>, b: Option<Coord>) -> Option<Coord> {
         (Some(x), Some(y)) => Some(x.min(y)),
         (x, y) => x.or(y),
     }
+}
+
+/// Whether `p` and `n` run between the same parts: pads on exactly the same footprints,
+/// or on at least two shared ones (driver and receiver) with each half's own extra parts
+/// two-terminal terminations, as many on one half as on the other (e.g. a series or
+/// termination resistor per half).
+fn same_parts(board: &Board, p: NetId, n: NetId) -> bool {
+    let (fp, fn_) = (footprints_of(board, p), footprints_of(board, n));
+    if fp == fn_ {
+        return true;
+    }
+    let two_terminal =
+        |f: &crate::FootprintId| board.pads.iter().filter(|q| q.footprint == *f).count() <= 2;
+    let only_p: Vec<_> = fp.difference(&fn_).collect();
+    let only_n: Vec<_> = fn_.difference(&fp).collect();
+    fp.intersection(&fn_).count() >= 2
+        && only_p.len() == only_n.len()
+        && only_p.iter().chain(&only_n).all(|f| two_terminal(f))
 }
 
 /// The footprints that carry pads of `net` (sorted, deduplicated).
@@ -286,6 +304,33 @@ mod tests {
         let mut board = b.build();
         resolve_auto_pairs(&mut board);
         assert_eq!(board.auto_pairs.len(), 1);
+    }
+
+    #[test]
+    fn halves_with_their_own_terminations_are_paired() {
+        use crate::builder::{BoardBuilder, mm, pt10};
+        // PHY → connector, each half with its own termination resistor to a centre tap.
+        let mut b = BoardBuilder::new(mm(45), mm(25), 2);
+        let p = b.net("TD+");
+        let n = b.net("TD-");
+        let ct = b.net("CT");
+        b.header("U1", pt10(40, 80), 0.0, &[p, n]);
+        b.header("J1", pt10(400, 80), 0.0, &[p, n]);
+        b.smd2("R1", pt10(200, 150), 0.0, p, ct);
+        b.smd2("R2", pt10(250, 150), 0.0, n, ct);
+        let mut board = b.build();
+        resolve_auto_pairs(&mut board);
+        assert_eq!(board.auto_pairs.len(), 1, "{:?}", board.auto_pairs);
+        // Only one half terminated: no pair.
+        let mut b = BoardBuilder::new(mm(45), mm(25), 2);
+        let p = b.net("TD+");
+        let n = b.net("TD-");
+        b.header("U1", pt10(40, 80), 0.0, &[p, n]);
+        b.header("J1", pt10(400, 80), 0.0, &[p, n]);
+        b.smd2("R1", pt10(200, 150), 0.0, p, NetId::NONE);
+        let mut board = b.build();
+        resolve_auto_pairs(&mut board);
+        assert!(board.auto_pairs.is_empty(), "{:?}", board.auto_pairs);
     }
 
     #[test]
