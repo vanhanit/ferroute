@@ -77,6 +77,10 @@ pub struct RoutingPolicy {
     pub name_hints: bool,
     /// KiCad netclass pair defaults (read from the project file).
     pub class_pairs: Vec<ClassPairRules>,
+    /// Layers of nets without their own `layers` rule (`--layers`); each net may still
+    /// use every layer that holds one of its own pours, so plane drops stay reachable.
+    #[serde(default)]
+    pub signal_layers: Option<LayerSet>,
 }
 
 impl Default for RoutingPolicy {
@@ -87,6 +91,7 @@ impl Default for RoutingPolicy {
             power_plane: PlanePolicy::Cost,
             name_hints: false,
             class_pairs: Vec::new(),
+            signal_layers: None,
         }
     }
 }
@@ -232,7 +237,17 @@ pub fn allowed_layers(board: &Board, net: NetId) -> LayerSet {
     if let Some(set) = board.nets.get(net.idx()).and_then(|n| n.constraints.layers) {
         return LayerSet(set.0 & routable.0);
     }
-    let mut set = routable;
+    let mut set = match board.policy.signal_layers {
+        Some(sig) => {
+            let own = board
+                .zones
+                .iter()
+                .filter(|z| z.net == net)
+                .fold(sig, |s, z| LayerSet(s.0 | z.layers.0));
+            LayerSet(own.0 & routable.0)
+        }
+        None => routable,
+    };
     for p in plane_layers(board) {
         if p.net != net && plane_policy(board, p.kind) == PlanePolicy::Forbid {
             set = LayerSet(set.0 & !LayerSet::single(p.layer).0);
@@ -596,6 +611,22 @@ mod tests {
         board.copper_layers[1].routable = false;
         assert!(allowed_layers(&board, sig).is_empty());
         assert!(policy_warnings(&board).iter().any(|w| w.contains("no allowed routing layer")));
+    }
+
+    #[test]
+    fn signal_layers_keep_each_net_its_own_pour_layers() {
+        let (mut board, gnd, v33, sig) = planes();
+        // A small pour of SIG on the power layer: SIG may drop into it.
+        board.zones.push(zone(sig, 2, 4, 4));
+        let outer = LayerSet::single(LayerId(0)).with(LayerId(3));
+        board.policy.signal_layers = Some(outer);
+        assert_eq!(allowed_layers(&board, gnd), outer.with(LayerId(1)));
+        assert_eq!(allowed_layers(&board, v33), outer.with(LayerId(2)));
+        assert_eq!(allowed_layers(&board, sig), outer.with(LayerId(2)));
+        assert_eq!(layer_cost_factor(&board, gnd, LayerId(2)), f32::INFINITY);
+        // An explicit per-net list still wins.
+        board.nets[gnd.idx()].constraints.layers = Some(LayerSet::single(LayerId(0)));
+        assert_eq!(allowed_layers(&board, gnd), LayerSet::single(LayerId(0)));
     }
 
     #[test]

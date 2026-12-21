@@ -80,7 +80,8 @@ pub struct RouteArgs {
     /// Routing lattice pitch (default: default-class track width + clearance).
     #[arg(long, value_parser = parse_length)]
     pub pitch: Option<Coord>,
-    /// Restrict routing to these copper layers (e.g. F.Cu,B.Cu).
+    /// Restrict signal routing to these copper layers (e.g. F.Cu,B.Cu); a net with a pour
+    /// on another layer may still drop vias into it.
     #[arg(long, value_delimiter = ',')]
     pub layers: Vec<String>,
     /// Clearance-field accelerator.
@@ -447,7 +448,8 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
             "warning: ripped copper is deleted from the output file; completion is reported against the ripped board",
         );
     }
-    let layers = if a.layers.is_empty() {
+    // `--layers` restricts signals; nets keep the layers of their own pours (plane drops).
+    board.policy.signal_layers = if a.layers.is_empty() {
         None
     } else {
         let mut s = LayerSet::EMPTY;
@@ -480,7 +482,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
         seed: a.seed,
         router: RouterConfig {
             pitch: a.pitch,
-            layers,
+            layers: None,
             max_iterations: a.iterations,
             lns: ferroute_router::lns::LnsConfig {
                 window_rounds: a.window_rounds,

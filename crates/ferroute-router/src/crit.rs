@@ -32,7 +32,8 @@ pub fn cong_scale(tier: u8) -> f32 {
 pub fn track_layer_factor(board: &Board, net: NetId, layer: LayerId) -> f32 {
     let f = policy::layer_cost_factor(board, net, layer);
     let outer = layer.0 == 0 || usize::from(layer.0) + 1 == board.layer_count().into();
-    let explicit = board.nets.get(net.idx()).is_some_and(|n| n.constraints.layers.is_some());
+    let explicit = board.policy.signal_layers.is_some()
+        || board.nets.get(net.idx()).is_some_and(|n| n.constraints.layers.is_some());
     if f.is_infinite() && outer && !explicit {
         return 1.0;
     }

@@ -124,6 +124,26 @@ fn smd_gnd_pad_connects_through_a_nearby_plane_via() {
 }
 
 #[test]
+fn signal_layers_keep_plane_drops_reachable() {
+    let mut b = BoardBuilder::new(mm(30), mm(20), 4);
+    let (gnd, s) = (b.net("GND"), b.net("S"));
+    b.smd2("R1", pt10(150, 100), 0.0, s, gnd);
+    b.smd2("R2", pt10(150, 40), 0.0, s, gnd);
+    let mut board = b.build();
+    board.zones.push(zone(gnd, 1, 30, 20, true));
+    board.policy.signal_layers = Some(LayerSet::single(LayerId(0)));
+    assert!(!crate::crit::track_layer_allowed(&board, s, LayerId(3)), "outer layer re-allowed");
+    assert!(crate::crit::track_layer_allowed(&board, gnd, LayerId(1)));
+    let (after, out) = routed(&board, &cfg());
+    assert_eq!(out.stats.nets_failed, 0);
+    assert!(out.edit.new_vias.iter().any(|v| v.net == gnd), "no plane via");
+    for t in &out.edit.new_tracks {
+        assert_eq!(t.layer, LayerId(0), "track left the signal layers: {t:?}");
+    }
+    assert_eq!(check(&after, &DrcConfig::default()).introduced().count(), 0);
+}
+
+#[test]
 fn via_in_pad_is_a_last_resort_for_failing_nets_only() {
     // Net A is walled in (needs via-in-pad), net B routes freely.
     let mut b = BoardBuilder::new(mm(30), mm(20), 2);
