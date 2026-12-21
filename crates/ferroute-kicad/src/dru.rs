@@ -304,12 +304,24 @@ impl Parser {
                     "B" => RuleSide::B,
                     _ => return None,
                 };
-                f.eq_ignore_ascii_case("memberOfFootprint").then_some(side)
+                let f = if f.eq_ignore_ascii_case("memberOfFootprint") {
+                    Fn::MemberOfFootprint
+                } else if f.eq_ignore_ascii_case("inDiffPair") {
+                    Fn::InDiffPair
+                } else {
+                    return None;
+                };
+                Some((side, f))
             })
             && matches!(self.t.get(start + 4), None | Some(Tok::And | Tok::Or | Tok::RParen))
         {
             self.i = start + 4;
-            return Cond::MemberOfFootprint { side, pattern: v.clone() };
+            let (side, f) = side;
+            let pattern = v.clone();
+            return match f {
+                Fn::MemberOfFootprint => Cond::MemberOfFootprint { side, pattern },
+                Fn::InDiffPair => Cond::InDiffPair { side, pattern },
+            };
         }
         if let (Some(Tok::Ident(id)), Some(op), Some(Tok::Str(v))) =
             (self.t.get(start), self.t.get(start + 1), self.t.get(start + 2))
@@ -347,6 +359,12 @@ fn tok_text(t: &Tok) -> String {
 }
 
 /// Parses a condition; the second value lists the unsupported terms.
+/// Condition functions taking one string argument.
+enum Fn {
+    MemberOfFootprint,
+    InDiffPair,
+}
+
 fn parse_condition(s: &str) -> (Cond, Vec<String>) {
     if s.trim().is_empty() {
         return (Cond::True, Vec::new());
@@ -427,6 +445,22 @@ mod tests {
             Cond::And(vec![fp(RuleSide::A, "USB1"), fp(RuleSide::B, "USB1")])
         );
         assert_eq!(d.rules[0].limits(ConstraintKind::HoleClearance).unwrap().min, Some(0));
+    }
+
+    #[test]
+    fn in_diff_pair_conditions_parse() {
+        let d = parse_dru(
+            r#"(version 1)
+(rule "uplink matched"
+	(condition "A.inDiffPair('ETH_UPLINK_?D')")
+	(constraint skew (max 0.5mm)))"#,
+        )
+        .unwrap();
+        assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+        assert_eq!(
+            d.rules[0].condition,
+            Cond::InDiffPair { side: RuleSide::A, pattern: "ETH_UPLINK_?D".into() }
+        );
     }
 
     #[test]

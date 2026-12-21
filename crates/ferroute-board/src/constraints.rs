@@ -121,6 +121,24 @@ pub fn match_groups(board: &Board) -> Vec<MatchGroup> {
             add(g, skew, MatchBy::Length, &mut std::iter::once(id));
         }
     }
+    // A `.kicad_dru` skew rule matches every net it definitely selects (KiCad checks the
+    // skew over all of them, e.g. both pairs of an Ethernet port).
+    for r in &board.rules.custom {
+        let Some(max) = r.limits(crate::custom::ConstraintKind::Skew).and_then(|l| l.max) else {
+            continue;
+        };
+        let nets = (1..board.nets.len()).filter_map(|i| {
+            let id = NetId(u32::try_from(i).ok()?);
+            let a = crate::custom::ItemCtx::new(id, crate::custom::ItemType::Track);
+            (r.matches(board, &a, None) == crate::custom::Tri::True).then_some(id)
+        });
+        add(
+            &format!("dru:{}", r.name),
+            max,
+            MatchBy::Length,
+            &mut nets.collect::<Vec<_>>().into_iter(),
+        );
+    }
     // Every differential pair matches its halves within its skew, wherever it came from
     // (rules file, `.kicad_dru`, netclass auto-pairing): the same `diffpair:` group the rules
     // file declares, so a stub laid after the pair stage is tuned and checked like the rest.
@@ -1238,6 +1256,30 @@ mod tests {
         assert_eq!(match_groups(&b), vec![group("g", mm(1) / 2, &[n[0], n[1]])]);
         b.match_groups = vec![group("g", mm(1) / 4, &[n[2], n[1]]), group("solo", 1, &[n[0]])];
         assert_eq!(match_groups(&b), vec![group("g", mm(1) / 4, &n)], "union, smaller skew");
+    }
+
+    #[test]
+    fn dru_skew_rules_match_every_net_they_select() {
+        use crate::custom::{Cond, ConstraintKind, CustomRule, Limits, RuleSide, Severity};
+        let (mut b, n) = match_board(&["U_RD+", "U_RD-", "U_TD+", "U_TD-", "SIG"]);
+        let rule = |name: &str, cond| CustomRule {
+            name: name.into(),
+            condition: cond,
+            layer: None,
+            constraints: vec![(
+                ConstraintKind::Skew,
+                Limits { max: Some(mm(1) / 2), ..Limits::default() },
+            )],
+            severity: Severity::Error,
+        };
+        b.rules
+            .custom
+            .push(rule("uplink", Cond::InDiffPair { side: RuleSide::A, pattern: "U_?D".into() }));
+        // A rule we cannot decide for a net forms no group (it may not apply).
+        b.rules.custom.push(rule("maybe", Cond::Unsupported("A.insideArea('X')".into())));
+        let dru: Vec<_> =
+            match_groups(&b).into_iter().filter(|g| g.name.starts_with("dru:")).collect();
+        assert_eq!(dru, vec![group("dru:uplink", mm(1) / 2, &n[..4])]);
     }
 
     // ---- transmission-line models (task #20) ------------------------------------------

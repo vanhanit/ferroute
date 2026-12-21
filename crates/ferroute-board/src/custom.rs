@@ -177,6 +177,13 @@ pub enum Cond {
         side: RuleSide,
         pattern: String,
     },
+    /// `A.inDiffPair('ETH_?D')`: the item's net is one half of a differential pair (its
+    /// complement net exists) whose base name matches the wildcard `pattern` (see
+    /// [`dp_base_name`]).
+    InDiffPair {
+        side: RuleSide,
+        pattern: String,
+    },
     /// An expression we cannot evaluate (kept for diagnostics); maybe-matches.
     Unsupported(String),
 }
@@ -297,6 +304,24 @@ fn layer_is_outer(board: &Board, l: LayerId) -> bool {
     l.0 == 0 || usize::from(l.0) + 1 == board.copper_layers.len()
 }
 
+/// KiCad's differential-pair naming: the last character that is not a digit or `_` is the
+/// polarity (`+`/`P` or `-`/`N`); the base name is what precedes it. Returns the base
+/// name and the complement net's name (`D+_2` → `D`, `D-_2`).
+#[must_use]
+pub fn dp_base_name(name: &str) -> Option<(String, String)> {
+    let cut = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '_');
+    let pol = cut.chars().last()?;
+    let other = match pol {
+        '+' => '-',
+        '-' => '+',
+        'P' => 'N',
+        'N' => 'P',
+        _ => return None,
+    };
+    let base = &cut[..cut.len() - 1];
+    Some((base.to_owned(), format!("{base}{other}{}", &name[cut.len()..])))
+}
+
 impl Cond {
     /// `memberOfFootprint(pattern)` for an item of `kind` whose owning footprint reference
     /// is `owner` (`None` = unknown). KiCad matches with `wxString::Matches` (case-sensitive
@@ -360,6 +385,24 @@ impl Cond {
                         .and_then(|f| board.footprints.get(f.idx()))
                         .map(|f| f.reference.as_str());
                     Self::member_of_footprint(pattern, c.kind, owner)
+                })
+            }
+            Self::InDiffPair { side, pattern } => {
+                let ctx = match side {
+                    RuleSide::A => Some(a),
+                    RuleSide::B => b,
+                };
+                ctx.map_or(Tri::False, |c| match c.net {
+                    None => Tri::Maybe,
+                    Some(n) => Tri::from(
+                        board
+                            .nets
+                            .get(n.idx())
+                            .and_then(|net| dp_base_name(&net.name))
+                            .is_some_and(|(base, other)| {
+                                glob(pattern, &base) && board.nets.iter().any(|x| x.name == other)
+                            }),
+                    ),
                 })
             }
             Self::Cmp { side, field, op, value } => {
@@ -738,6 +781,33 @@ mod tests {
         let track = ItemCtx { kind: Some(ItemType::Track), ..ItemCtx::UNKNOWN };
         assert_eq!(c.eval(&board, &track, None), Tri::False);
         assert_eq!(c.eval(&board, &ItemCtx::UNKNOWN, None), Tri::Maybe);
+    }
+
+    #[test]
+    fn in_diff_pair_matches_the_base_name_of_complete_pairs() {
+        let mut b = BoardBuilder::new(mm(10), mm(10), 2);
+        let names = ["ETH_UPLINK_RD+", "ETH_UPLINK_RD-", "ETH_UPLINK_TDP", "ETH_UPLINK_TDN"];
+        let ids: Vec<NetId> = names.iter().map(|n| b.net(n)).collect();
+        let lone = b.net("LONE+");
+        let sig = b.net("SIG");
+        let d2 = b.net("D+_2");
+        let d2n = b.net("D-_2");
+        let board = b.build();
+        let c = |p: &str| Cond::InDiffPair { side: RuleSide::A, pattern: p.into() };
+        let on = |n: NetId| ItemCtx { net: Some(n), ..ItemCtx::UNKNOWN };
+        for &n in &ids {
+            assert_eq!(c("ETH_UPLINK_?D").eval(&board, &on(n), None), Tri::True, "{n:?}");
+        }
+        assert_eq!(c("ETH_UPLINK_R*").eval(&board, &on(ids[2]), None), Tri::False);
+        assert_eq!(c("*").eval(&board, &on(lone), None), Tri::False, "no complement");
+        assert_eq!(c("*").eval(&board, &on(sig), None), Tri::False);
+        assert_eq!(c("D").eval(&board, &on(d2), None), Tri::True);
+        assert_eq!(c("D").eval(&board, &on(d2n), None), Tri::True);
+        assert_eq!(c("*").eval(&board, &ItemCtx::UNKNOWN, None), Tri::Maybe);
+        assert_eq!(c("*").eval(&board, &on(sig), None).not(), Tri::True);
+        // The separator stays in the base name, as in KiCad.
+        assert_eq!(dp_base_name("X_DP"), Some(("X_D".into(), "X_DN".into())));
+        assert_eq!(dp_base_name("CLK"), None);
     }
 
     fn eq(side: RuleSide, field: Field, v: &str) -> Cond {
