@@ -690,7 +690,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
             "ferroute {} — {} (seed {})",
             env!("CARGO_PKG_VERSION"),
             a.input.display(),
-            a.seed
+            used_seed
         );
         ferroute_render::write_svg(
             p,
