@@ -249,7 +249,8 @@ pub(crate) fn via_node(
     // A via inside an SMD pad must be filled and capped (IPC-4761 type VII). The per-via
     // `(capping …)` / `(filling …)` attributes exist in the KiCad 10 format (the
     // padstack drill flags `is_capped` / `is_filled`); older dialects have no such token.
-    if version >= KICAD10_VERSION && board.via_in_pad(v).is_some() {
+    // A test pad is only probed or hand-soldered: its via stays open.
+    if version >= KICAD10_VERSION && board.via_in_pad(v).is_some_and(|p| !board.is_test_pad(p)) {
         items.push(kv("capping", "yes"));
         items.push(kv("filling", "yes"));
     }

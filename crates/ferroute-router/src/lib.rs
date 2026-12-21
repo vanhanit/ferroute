@@ -164,6 +164,11 @@ pub struct RouterConfig {
     /// more connections complete.
     #[serde(default = "default_true")]
     pub via_in_exposed_pads: bool,
+    /// Allow a via inside a test pad ([`Board::is_test_pad`]). On by default: a test pad is
+    /// only probed or hand-soldered, so the via needs no filling or capping (no extra
+    /// fabrication cost) and is priced like any via.
+    #[serde(default = "default_true")]
+    pub via_in_test_pads: bool,
     /// Internal: the exposed pad the current window re-route may put a via into.
     #[serde(skip)]
     pub exposed_via_pad: Option<PadId>,
@@ -229,11 +234,18 @@ const fn default_true() -> bool {
 }
 
 /// May `pad` of `net` hold a via? Any SMD pad with [`RouterConfig::via_in_pad`] (only for
-/// the nets of [`RouterConfig::via_in_pad_nets`] when that is set), and the exposed pad a
-/// window re-route repairs ([`RouterConfig::exposed_via_pad`]).
-pub(crate) fn via_in_pad_allowed(cfg: &RouterConfig, net: NetId, pad: PadId) -> bool {
+/// the nets of [`RouterConfig::via_in_pad_nets`] when that is set), the exposed pad a
+/// window re-route repairs ([`RouterConfig::exposed_via_pad`]) and test pads
+/// ([`RouterConfig::via_in_test_pads`]).
+pub(crate) fn via_in_pad_allowed(
+    board: &Board,
+    cfg: &RouterConfig,
+    net: NetId,
+    pad: PadId,
+) -> bool {
     (cfg.via_in_pad && cfg.via_in_pad_nets.as_ref().is_none_or(|v| v.contains(&net)))
         || cfg.exposed_via_pad == Some(pad)
+        || (cfg.via_in_test_pads && board.is_test_pad(pad))
 }
 
 const fn default_order_rounds() -> u32 {
@@ -276,6 +288,7 @@ impl Default for RouterConfig {
             via_in_pad_nets: None,
             via_in_exposed_pads: true,
             exposed_via_pad: None,
+            via_in_test_pads: true,
             via_policy: ferroute_board::ViaPolicy::default(),
             micro_via_factor: vspan::MICRO_FACTOR,
             span_via_factor: vspan::SPAN_FACTOR,
@@ -763,7 +776,11 @@ pub(crate) fn measure(original: &Board, edit: &BoardEdit) -> Measured {
         near_pad_bends: ferroute_drc::quality::near_pad_bends(&after).len(),
         slivers: ferroute_drc::quality::slivers(&after).len(),
         via_jogs: ferroute_drc::quality::via_jogs(&after).len(),
-        via_in_pad: edit.new_vias.iter().filter(|v| after.via_in_pad(v).is_some()).count(),
+        via_in_pad: edit
+            .new_vias
+            .iter()
+            .filter(|v| after.via_in_pad(v).is_some_and(|p| !after.is_test_pad(p)))
+            .count(),
         topo: topology::audit(&after),
     }
 }
@@ -1053,7 +1070,7 @@ pub(crate) fn route_prepared_if(
                         (sid as usize) < first || !taken.contains(&(pad, stubs[sid as usize].dir))
                     })
                 });
-                if via_in_pad_allowed(cfg, net, pad) {
+                if via_in_pad_allowed(board, cfg, net, pad) {
                     ts.extend(access::via_terminals(
                         board,
                         grid,

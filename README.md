@@ -215,6 +215,7 @@ lattice and never ends at a higher weighted quality cost than a lattice run, whi
 200 connections run that lattice pipeline alone, with topological window re-routes; also
 `[routing] core = "lattice"` in `--rules`, the flag wins),
 `--allow-via-in-pad`, `--no-via-in-exposed-pads` (also `[routing] via_in_exposed_pads = false`),
+`--no-via-in-test-pads` (test pads take unfilled vias by default; also `[routing] via_in_test_pads = false`),
 `--teardrops`, `--no-refill-zones`.
 
 ## Benchmarks

@@ -712,7 +712,7 @@ fn round(
                         core,
                     });
                 }
-                if crate::via_in_pad_allowed(cfg, net, pad) && work.pad(pad).drill.is_none() {
+                if crate::via_in_pad_allowed(work, cfg, net, pad) && work.pad(pad).drill.is_none() {
                     let other = LayerSet(routable.0 & !work.pad(pad).layers.0);
                     if !other.is_empty() {
                         ts.push(id(&terms));

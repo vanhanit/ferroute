@@ -141,6 +141,11 @@ pub struct RouteArgs {
     /// `[routing] via_in_exposed_pads = false` in --rules).
     #[arg(long)]
     pub no_via_in_exposed_pads: bool,
+    /// Never place a via inside a test pad (a single-pad TP footprint). By default a test
+    /// pad may take one: it is only probed or hand-soldered, so the via stays unfilled and
+    /// costs nothing extra (also `[routing] via_in_test_pads = false` in --rules).
+    #[arg(long)]
+    pub no_via_in_test_pads: bool,
     /// Via kinds the router may create, comma separated: through, blind, buried, micro
     /// (default through; also `[routing] via_types` in --rules). Blind, buried and micro
     /// vias need HDI fabrication: an extra cost.
@@ -373,6 +378,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
     let mut via_in_pad = a.allow_via_in_pad;
     let mut via_in_pad_budget: Option<u32> = None;
     let mut via_in_exposed_pads = !a.no_via_in_exposed_pads;
+    let mut via_in_test_pads = !a.no_via_in_test_pads;
     let mut teardrops = a.teardrops;
     let mut rules_ripup = RipupScope::None;
     let mut rules_pour_nets: Option<bool> = None;
@@ -390,6 +396,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
         via_in_pad |= rules.via_in_pad();
         via_in_pad_budget = rules.via_in_pad_budget();
         via_in_exposed_pads &= rules.via_in_exposed_pads();
+        via_in_test_pads &= rules.via_in_test_pads();
         if a.via_types.is_empty()
             && let Some(p) = rules.via_policy()
         {
@@ -484,6 +491,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
             via_in_pad,
             via_in_pad_budget,
             via_in_exposed_pads,
+            via_in_test_pads,
             via_policy,
             core,
             batch: a.batch.map(|size| ferroute_router::batch::BatchConfig {

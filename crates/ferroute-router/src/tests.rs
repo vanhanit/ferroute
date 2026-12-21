@@ -908,6 +908,43 @@ fn via_in_pad_escapes_a_walled_pad_when_enabled() {
     assert_eq!(out.edit, again.edit, "deterministic");
 }
 
+/// Like [`walled_pad_board`], but the boxed-in pad is test pad TP1 (net A).
+fn walled_test_pad_board() -> Board {
+    let mut b = BoardBuilder::new(mm(30), mm(20), 2);
+    let a = b.net("A");
+    let g = b.net("G");
+    let pad = ferroute_board::builder::PadSpec {
+        number: "1".into(),
+        local_pos: Point::ORIGIN,
+        shape: ferroute_board::PadShape::Circle { diameter: mm(1) },
+        drill: None,
+        net: a,
+    };
+    b.footprint("TP1", Point::new(9_200_000, mm(10)), 0.0, ferroute_board::Side::Front, &[pad]);
+    b.smd2("R2", pt10(200, 100), 0.0, a, NetId(0));
+    let (x0, x1, y0, y1) = (8_300_000, 10_100_000, 9_100_000, 10_900_000);
+    let w = 200_000;
+    let o = ferroute_board::Origin::Existing;
+    b.track(Point::new(x0, y0), Point::new(x1, y0), w, 0, g, o);
+    b.track(Point::new(x1, y0), Point::new(x1, y1), w, 0, g, o);
+    b.track(Point::new(x1, y1), Point::new(x0, y1), w, 0, g, o);
+    b.track(Point::new(x0, y1), Point::new(x0, y0), w, 0, g, o);
+    b.build()
+}
+
+#[test]
+fn a_test_pad_takes_a_via_without_the_via_in_pad_option() {
+    let board = walled_test_pad_board();
+    let out = route(&board, &exact_cfg()).expect("route");
+    assert_eq!(out.stats.nets_failed, 0, "{:?}", out.stats);
+    assert_eq!(out.stats.via_in_pad, 0, "a test-pad via needs no filling: {:?}", out.stats);
+    assert_clean_and_complete(&board, &out, true);
+    let via = out.edit.new_vias.iter().find(|v| board.via_in_pad(v).is_some()).expect("via");
+    assert!(board.is_test_pad(board.via_in_pad(via).expect("pad")));
+    let off = RouterConfig { via_in_test_pads: false, ..exact_cfg() };
+    assert_eq!(route(&board, &off).expect("route").stats.nets_failed, 1);
+}
+
 #[test]
 fn via_in_pad_is_never_used_on_through_hole_pads() {
     let mut b = BoardBuilder::new(mm(30), mm(20), 2);

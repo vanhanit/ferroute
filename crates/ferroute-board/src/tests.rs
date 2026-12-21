@@ -206,3 +206,30 @@ fn bga_balls_are_never_exposed_pads() {
     let board = b.build();
     assert!(board.pad_ids().all(|p| !board.is_exposed_pad(p)));
 }
+
+#[test]
+fn test_pads_are_single_net_pads_named_tp_or_from_a_test_point_library() {
+    use crate::builder::{BoardBuilder, PadSpec, mm, pt10};
+    let mut b = BoardBuilder::new(mm(30), mm(20), 2);
+    let n = b.net("N");
+    let tp = |number: &str, net| PadSpec {
+        number: number.into(),
+        local_pos: Point::ORIGIN,
+        shape: PadShape::Circle { diameter: mm(1) },
+        drill: None,
+        net,
+    };
+    let a = b.footprint("TP1", pt10(50, 50), 0.0, Side::Back, &[tp("1", n)]);
+    let c = b.footprint("X9", pt10(100, 50), 0.0, Side::Front, &[tp("1", n)]);
+    let d = b.footprint("FID1", pt10(150, 50), 0.0, Side::Front, &[tp("1", NetId::NONE)]);
+    let e = b.footprint("TP2", pt10(200, 50), 0.0, Side::Front, &[tp("1", n), tp("2", n)]);
+    let r = b.smd2("R1", pt10(100, 150), 0.0, n, n);
+    let mut board = b.build();
+    board.footprints[c.idx()].lib_id = "TestPoint:TestPoint_Pad_D1.0mm".into();
+    let first = |f: FootprintId| board.footprint(f).pads[0];
+    assert!(board.is_test_pad(first(a)), "TP reference");
+    assert!(board.is_test_pad(first(c)), "test-point library");
+    assert!(!board.is_test_pad(first(d)), "no net (fiducial)");
+    assert!(!board.is_test_pad(first(e)), "two pads");
+    assert!(!board.is_test_pad(first(r)), "resistor");
+}

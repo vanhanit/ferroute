@@ -42,6 +42,9 @@ pub struct RoutingSpec {
     /// Allow a via inside an exposed pad (a QFN's centre pad, see
     /// [`crate::Board::is_exposed_pad`]): its only break-out. Default `true`.
     pub via_in_exposed_pads: Option<bool>,
+    /// Allow a via inside a test pad ([`crate::Board::is_test_pad`]): probed or
+    /// hand-soldered only, so the via stays unfilled. Default `true`.
+    pub via_in_test_pads: Option<bool>,
     /// Via kinds the router may create: any of `"through"`, `"blind"`, `"buried"`,
     /// `"micro"` (default: `["through"]`). The non-through kinds need HDI fabrication.
     pub via_types: Option<Vec<String>>,
@@ -386,6 +389,12 @@ impl RuleSet {
     #[must_use]
     pub fn via_in_pad(&self) -> bool {
         self.routing.as_ref().and_then(|r| r.via_in_pad).unwrap_or(false)
+    }
+
+    /// `[routing] via_in_test_pads` (`true` when absent).
+    #[must_use]
+    pub fn via_in_test_pads(&self) -> bool {
+        self.routing.as_ref().and_then(|r| r.via_in_test_pads).unwrap_or(true)
     }
 
     /// `[routing] via_in_exposed_pads` (`true` when absent).
@@ -758,6 +767,16 @@ mod tests {
 
     fn c<'a>(b: &'a Board, n: &str) -> &'a NetConstraints {
         &b.nets[b.net_by_name(n).expect("net").idx()].constraints
+    }
+
+    #[test]
+    fn via_in_test_pads_defaults_on_and_can_be_turned_off() {
+        assert!(RuleSet::default().via_in_test_pads());
+        let off = RuleSet {
+            routing: Some(RoutingSpec { via_in_test_pads: Some(false), ..RoutingSpec::default() }),
+            ..RuleSet::default()
+        };
+        assert!(!off.via_in_test_pads());
     }
 
     #[test]

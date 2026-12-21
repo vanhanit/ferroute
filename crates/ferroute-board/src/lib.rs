@@ -992,6 +992,26 @@ impl Board {
         })
     }
 
+    /// Is `id` a test pad? The only pad of its footprint, SMD, on a net, in a footprint
+    /// whose reference starts with `TP` or whose library name says test point/pad. It is
+    /// probed or hand-soldered, never reflowed, so a via inside it needs no filling.
+    #[must_use]
+    pub fn is_test_pad(&self, id: PadId) -> bool {
+        let p = self.pad(id);
+        let fp = self.footprint(p.footprint);
+        let lib = fp.lib_id.to_ascii_lowercase();
+        let named = fp.reference.get(..2).is_some_and(|r| r.eq_ignore_ascii_case("tp"))
+            && fp.reference[2..].chars().all(|c| c.is_ascii_digit() || c == '_');
+        p.drill.is_none()
+            && !p.layers.is_empty()
+            && p.net != NetId::NONE
+            && fp.pads.len() == 1
+            && (named
+                || lib.contains("testpoint")
+                || lib.contains("test_point")
+                || lib.contains("testpad"))
+    }
+
     /// Is `id` an exposed (thermal) pad? That is an SMD pad of a net, at least
     /// [`EXPOSED_PAD_AREA_RATIO`] times the area of every other pad of its footprint, with
     /// pads of that footprint on all four sides (the pin rows around a QFN's centre pad).

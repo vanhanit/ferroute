@@ -482,6 +482,24 @@ fn via_in_pad_is_written_filled_and_capped_in_kicad10() {
 }
 
 #[test]
+fn a_via_in_a_test_pad_is_written_neither_filled_nor_capped() {
+    let kb = load("demo_2layer.kicad_pcb");
+    let mut board = kb.board.clone();
+    let edit = via_in_pad_edit(&board);
+    // Make the pad that holds the via a test pad: the only pad of footprint TP1.
+    let pad = board.via_in_pad(&edit.new_vias[0]).expect("pad");
+    let fp = board.pad(pad).footprint;
+    board.footprints[fp.idx()].reference = "TP1".into();
+    board.footprints[fp.idx()].pads = vec![pad];
+    assert!(board.is_test_pad(pad));
+    let mut doc = kb.doc;
+    doc.apply_edit(&board, &edit, 7).unwrap();
+    let text = doc.to_kicad_string();
+    assert_eq!(text.matches("(capping yes)").count(), 0, "{text}");
+    assert_eq!(text.matches("(filling yes)").count(), 0);
+}
+
+#[test]
 fn via_in_pad_attributes_are_not_written_for_older_dialects() {
     let kb = load("legacy_v9_numeric.kicad_pcb");
     let board = kb.board.clone();
