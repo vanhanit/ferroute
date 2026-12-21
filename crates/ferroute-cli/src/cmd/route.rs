@@ -279,6 +279,16 @@ fn resolve_pour_policy(keep: bool, from_rules: Option<bool>) -> PourNetPolicy {
 }
 
 /// Number of new vias per [`ViaKind`] (in `ViaKind::ALL` order).
+/// New vias in pads: `(filled & capped via-in-pad, in test pads)`.
+fn via_in_pad_counts(
+    board: &ferroute_board::Board,
+    vias: &[ferroute_board::Via],
+) -> (usize, usize) {
+    vias.iter()
+        .filter_map(|v| board.via_in_pad(v))
+        .fold((0, 0), |(n, t), p| if board.is_test_pad(p) { (n, t + 1) } else { (n + 1, t) })
+}
+
 fn via_kind_counts(vias: &[ferroute_board::Via]) -> [usize; 4] {
     let mut c = [0usize; 4];
     for v in vias {
@@ -621,12 +631,14 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
             out(&if t.seed == used_seed { format!("{line}  <- best") } else { line });
         }
     }
-    let via_in_pad_count =
-        res.edit.new_vias.iter().filter(|v| res.board_after.via_in_pad(v).is_some()).count();
+    let (via_in_pad_count, test_pad_vias) = via_in_pad_counts(&res.board_after, &res.edit.new_vias);
     if via_in_pad_count > 0 {
         out(&format!(
             "via-in-pad: {via_in_pad_count} via(s) — require filled & capped vias (extra fabrication cost)"
         ));
+    }
+    if test_pad_vias > 0 {
+        out(&format!("test pads: {test_pad_vias} via(s) in test pads (left open, not capped)"));
     }
     let kinds = via_kind_counts(&res.edit.new_vias);
     let hdi: usize = kinds[1..].iter().sum();
@@ -664,7 +676,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
             "open_nets": failed, "seeds": seed_table, "best_seed": used_seed,
             "timed_out": res.timed_out,
             "open_by_tier": tiers.iter().map(|(t, n, nets)| json!({"tier": t, "connections_missing": n, "nets": nets})).collect::<Vec<_>>(),
-            "lns_rounds_run": res.rounds, "via_in_pad": via_in_pad_count,
+            "lns_rounds_run": res.rounds, "via_in_pad": via_in_pad_count, "test_pad_vias": test_pad_vias,
             "via_kinds": via_kinds_json(&kinds),
             "rule_notes": res.rule_notes, "rule_issues": issues, "quality": quality,
             "teardrops": teardrops.then_some(teardrop_nodes), "dfm_issues": dfm,
@@ -779,6 +791,36 @@ mod tests {
         assert_eq!(pick(false, &[]), rules, "rules file applies without flags");
         assert_eq!(pick(true, &[]), RipupScope::All);
         assert_eq!(pick(false, &["B, C"]), RipupScope::Nets(vec!["B".into(), "C".into()]));
+    }
+
+    #[test]
+    fn vias_in_test_pads_are_counted_apart() {
+        use ferroute_board::builder::{BoardBuilder, PadSpec, mm};
+        use ferroute_board::{LayerSet, Origin, PadShape, Side, Via, ViaKind};
+        use ferroute_geom::Point;
+        let mut b = BoardBuilder::new(mm(20), mm(20), 2);
+        let n = b.net("N");
+        let pad = |number: &str| PadSpec {
+            number: number.into(),
+            local_pos: Point::ORIGIN,
+            shape: PadShape::Circle { diameter: mm(1) },
+            drill: None,
+            net: n,
+        };
+        b.footprint("TP1", Point::new(mm(5), mm(5)), 0.0, Side::Front, &[pad("1")]);
+        b.footprint("U1", Point::new(mm(12), mm(5)), 0.0, Side::Front, &[pad("1")]);
+        let board = b.build();
+        let via = |x| Via {
+            pos: Point::new(mm(x), mm(5)),
+            diameter: 600_000,
+            drill: 300_000,
+            layers: LayerSet::all(2),
+            kind: ViaKind::Through,
+            net: n,
+            locked: false,
+            origin: Origin::Routed,
+        };
+        assert_eq!(super::via_in_pad_counts(&board, &[via(5), via(12), via(17)]), (1, 1));
     }
 
     #[test]
