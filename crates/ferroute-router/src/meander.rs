@@ -79,7 +79,7 @@ impl MeanderSpec {
             return None;
         }
         let spacing = spacing + spacing % 2;
-        let r0 = spacing / 2;
+        let r0 = mid_radius(spacing / 2, min_radius);
         if r0 < min_radius.max(1) || max_amplitude < 2 * r0 {
             return None;
         }
@@ -186,20 +186,19 @@ impl MeanderSpec {
                 let t2 = back(kp, dout, r);
                 let c = back(t1, dout, r);
                 let (kr, cr) = (at(kp), at(c));
-                // An integer point exactly on the circle where one exists: the arc's centre
-                // and end tangents are then exact, so its DRC cover adds nothing outward at
-                // the feet (a foot at exactly the clearance beside a partner stays legal).
-                // Otherwise the rounded true midpoint.
+                // The halfway point, as KiCad reads an arc's mid: exact for a radius that is a
+                // multiple of 169 (119² + 120² = 169², 0.24° from 45°), so the centre and end
+                // tangents are exact and the DRC cover adds nothing outward at the feet (a
+                // foot at exactly the clearance beside a partner stays legal); else rounded.
                 #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
-                let mid = exact_mid(r).map_or_else(
-                    || {
-                        let f = |k: Coord, c: Coord| {
-                            (c as f64 + (k - c) as f64 * FRAC_1_SQRT_2).round()
-                        };
-                        Point::new(f(kr.x, cr.x) as Coord, f(kr.y, cr.y) as Coord)
-                    },
-                    |(along_in, against_out)| at(back(back(c, din, along_in), dout, -against_out)),
-                );
+                let mid = if r % MID_C == 0 {
+                    let m = r / MID_C;
+                    at(back(back(c, din, MID_A * m), dout, -MID_B * m))
+                } else {
+                    let f =
+                        |k: Coord, c: Coord| (c as f64 + (k - c) as f64 * FRAC_1_SQRT_2).round();
+                    Point::new(f(kr.x, cr.x) as Coord, f(kr.y, cr.y) as Coord)
+                };
                 line_to(&mut out, &mut cur, at(t1));
                 out.push(Piece::Arc(Arc::new(at(t1), mid, at(t2))));
                 cur = at(t2);
@@ -210,22 +209,19 @@ impl MeanderSpec {
     }
 }
 
-/// An integer offset `(x, y)`, both > 0, with `x² + y² = r²` and the angle closest to 45°
-/// among those from a prime factor `p ≡ 1 (mod 4)` of `r` below 100 (`p = a² + b²` gives
-/// `(a² − b², 2ab)·r/p`); `None` without such a factor.
-fn exact_mid(r: Coord) -> Option<(Coord, Coord)> {
-    const PRIMES: [Coord; 11] = [5, 13, 17, 29, 37, 41, 53, 61, 73, 89, 97];
-    PRIMES
-        .iter()
-        .filter(|&&p| r % p == 0)
-        .filter_map(|&p| {
-            let (a, b) = (1..10)
-                .flat_map(|a| (1..a).map(move |b| (a, b)))
-                .find(|&(a, b)| a * a + b * b == p)?;
-            let m = r / p;
-            Some(((a * a - b * b) * m, 2 * a * b * m))
-        })
-        .min_by_key(|&(x, y)| ((x - y).abs(), x))
+/// The Pythagorean triple `(119, 120, 169)`: the integer point of a circle of radius
+/// `169·m` nearest to 45° (0.24° off). KiCad reads an arc's mid point as the halfway point
+/// (a mid 8° off, a 3-4-5 point, made its zone refill cut 2 µm too close; within about 3°
+/// it does not).
+const MID_A: Coord = 119;
+const MID_B: Coord = 120;
+const MID_C: Coord = 169;
+
+/// The fillet radius `r` rounded down to a multiple of [`MID_C`] (at most 168 nm tighter)
+/// so its arcs have an exact halfway point; `r` itself if that would undercut `min_radius`.
+fn mid_radius(r: Coord, min_radius: Coord) -> Coord {
+    let snapped = r - r.rem_euclid(MID_C);
+    if snapped >= min_radius.max(1) { snapped } else { r }
 }
 
 /// Local length of an octilinear run and the real length of one local unit: axis-aligned
@@ -304,7 +300,7 @@ mod tests {
         let spec = MeanderSpec::plan(20_000_000, 9_000_000.0, S, 3 * S, S, RMIN, 1).expect("fits");
         assert_eq!(spec.bumps, 3, "a full 2.25 mm bump gains ~3.86 mm: {spec:?}");
         assert!(spec.amplitude <= 3 * S && spec.amplitude >= 2 * spec.radius);
-        assert_eq!(spec.radius, S / 2);
+        assert_eq!(spec.radius, S / 2 - (S / 2) % MID_C, "the largest multiple of 169 ≤ s/2");
         assert!((spec.extra_length() - 9_000_000.0).abs() < 3.0 * 2.0, "{}", spec.extra_length());
         assert!(spec.extent() + 2 * S <= 20_000_000);
     }
@@ -430,13 +426,24 @@ mod tests {
     }
 
     #[test]
-    fn exact_mid_is_on_the_circle_near_45_degrees() {
-        for r in [325_000, 125_000, 13_000, 1_105] {
-            let (x, y) = exact_mid(r).expect("has a factor 1 mod 4");
-            assert!(x > 0 && y > 0 && x * x + y * y == r * r, "{r}: {x} {y}");
+    fn arc_mids_sit_halfway_and_on_the_circle() {
+        // KiCad's zone refill reads an arc's mid point as the halfway point: a mid 8° off
+        // (a 3-4-5 point) cut the pour 2 µm too close to the corner.
+        let spec = MeanderSpec::plan(20_000_000, 9_000_000.0, S, 3 * S, S, RMIN, 1).expect("fits");
+        for (a, b) in runs() {
+            let Some(pieces) = spec.pieces(a, b) else { continue };
+            for p in &pieces {
+                let Piece::Arc(arc) = p else { continue };
+                let (s0, m, e) =
+                    (radial(arc, arc.start), radial(arc, arc.mid), radial(arc, arc.end));
+                let (first, second) = (cos(s0, m).acos(), cos(m, e).acos());
+                assert!((first - second).abs() < 1f64.to_radians(), "{arc:?}: {first} vs {second}");
+                let c = arc.circle().expect("circle");
+                #[allow(clippy::cast_possible_truncation)]
+                let (cx, cy) = (c.cx.round() as i128, c.cy.round() as i128);
+                let d2 = |q: Point| (i128::from(q.x) - cx).pow(2) + (i128::from(q.y) - cy).pow(2);
+                assert_eq!(d2(arc.mid), d2(arc.start), "mid exactly on the circle: {arc:?}");
+            }
         }
-        // 1105 = 5·13·17: (3, 4)·221, (5, 12)·85, (8, 15)·65; the first is closest to 45°.
-        assert_eq!(exact_mid(1_105), Some((663, 884)));
-        assert_eq!(exact_mid(300_007 * 3), None, "no prime factor 1 mod 4 below 100");
     }
 }
