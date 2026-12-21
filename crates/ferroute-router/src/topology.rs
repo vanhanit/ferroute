@@ -427,29 +427,8 @@ pub fn trim_dangling(base: &Board, edit: &BoardEdit) -> (BoardEdit, f64, usize) 
         after.apply(&out);
         let n_tracks = after.tracks.len() - out.new_tracks.len();
         let n_arcs = after.arcs.len() - out.new_arcs.len();
-        // Does `p` on `layer` touch copper of `net` other than track/arc `me`?
         let touches = |net: NetId, layer: LayerId, p: Point, me: (bool, usize)| {
-            after.pad_ids().any(|id| {
-                let pad = after.pad(id);
-                pad.net == net
-                    && pad.layers.contains(layer)
-                    && after.pad_hull(id).contains_disk(p, 0)
-            }) || after.vias.iter().any(|v| {
-                v.net == net && v.layers.contains(layer) && v.pos.dist(p) * 2.0 <= v.diameter as f64
-            }) || after.tracks.iter().enumerate().any(|(i, t)| {
-                me != (true, i)
-                    && t.net == net
-                    && t.layer == layer
-                    && (t.start == p
-                        || t.end == p
-                        || ferroute_geom::point_segment_dist_lt(
-                            p,
-                            ferroute_geom::Segment::new(t.start, t.end),
-                            2,
-                        ))
-            }) || after.arcs.iter().enumerate().any(|(i, a)| {
-                me != (false, i) && a.net == net && a.layer == layer && (a.start == p || a.end == p)
-            })
+            anchored_at(&after, net, layer, p) || !copper_at(&after, net, layer, p, me).is_empty()
         };
         let dead_t: BTreeSet<usize> = out
             .new_tracks
@@ -495,6 +474,7 @@ pub fn trim_dangling(base: &Board, edit: &BoardEdit) -> (BoardEdit, f64, usize) 
             .map(|(_, a)| a.clone())
             .collect();
     }
+    removed_nm += trim_pour_tails(base, &mut out, &pours);
     // Vias the trim left touching nothing of their net.
     let mut after = base.clone();
     after.apply(&out);
@@ -509,6 +489,124 @@ pub fn trim_dangling(base: &Board, edit: &BoardEdit) -> (BoardEdit, f64, usize) 
     });
     let vias_removed = n_vias - out.new_vias.len();
     (out, removed_nm, vias_removed)
+}
+
+/// A pad or via of `net` on `layer` covers `p`.
+fn anchored_at(b: &Board, net: NetId, layer: LayerId, p: Point) -> bool {
+    b.pad_ids().any(|id| {
+        let pad = b.pad(id);
+        pad.net == net && pad.layers.contains(layer) && b.pad_hull(id).contains_disk(p, 0)
+    }) || b.vias.iter().any(|v| {
+        v.net == net && v.layers.contains(layer) && v.pos.dist(p) * 2.0 <= v.diameter as f64
+    })
+}
+
+/// Tracks (`(true, i)`) and arcs (`(false, i)`) of `net` on `layer` other than `me` that
+/// touch `p` (an end there, or `p` on a track's centre line).
+fn copper_at(
+    b: &Board,
+    net: NetId,
+    layer: LayerId,
+    p: Point,
+    me: (bool, usize),
+) -> Vec<(bool, usize)> {
+    let tracks = b.tracks.iter().enumerate().filter(|&(i, t)| {
+        me != (true, i)
+            && t.net == net
+            && t.layer == layer
+            && (t.start == p
+                || t.end == p
+                || ferroute_geom::point_segment_dist_lt(
+                    p,
+                    ferroute_geom::Segment::new(t.start, t.end),
+                    2,
+                ))
+    });
+    let arcs = b.arcs.iter().enumerate().filter(|&(i, a)| {
+        me != (false, i) && a.net == net && a.layer == layer && (a.start == p || a.end == p)
+    });
+    tracks.map(|(i, _)| (true, i)).chain(arcs.map(|(i, _)| (false, i))).collect()
+}
+
+/// Pour nets: removes new track chains with a free end that add no connection. The chain
+/// runs from its free end through plain bends to a via of its net; it goes when every fill
+/// island of the net on its layer that it touches is the island the via already sits in
+/// (or it touches none), e.g. a stub that runs on from a plane via into the same plane.
+/// Returns the removed length (nm).
+fn trim_pour_tails(base: &Board, out: &mut BoardEdit, pours: &BTreeSet<NetId>) -> f64 {
+    let mut removed_nm = 0.0;
+    loop {
+        let mut after = base.clone();
+        after.apply(out);
+        let n0 = after.tracks.len() - out.new_tracks.len();
+        let dead: BTreeSet<usize> = (0..out.new_tracks.len())
+            .filter_map(|k| {
+                let t = &out.new_tracks[k];
+                if !pours.contains(&t.net) {
+                    return None;
+                }
+                [(t.start, t.end), (t.end, t.start)].into_iter().find_map(|(free, other)| {
+                    (!anchored_at(&after, t.net, t.layer, free)
+                        && copper_at(&after, t.net, t.layer, free, (true, n0 + k)).is_empty())
+                    .then(|| pour_tail(&after, n0, k, other))
+                    .flatten()
+                })
+            })
+            .flatten()
+            .collect();
+        if dead.is_empty() {
+            break;
+        }
+        removed_nm +=
+            dead.iter().map(|&k| out.new_tracks[k].start.dist(out.new_tracks[k].end)).sum::<f64>();
+        let mut k = 0;
+        out.new_tracks.retain(|_| {
+            k += 1;
+            !dead.contains(&(k - 1))
+        });
+    }
+    removed_nm
+}
+
+/// The new-track chain (indices into the edit's new tracks; `n0` = index of the first new
+/// track on `after`) from track `k` on through `cur` to a via, when removing it adds no
+/// connection (see [`trim_pour_tails`]).
+fn pour_tail(after: &Board, n0: usize, k: usize, mut cur: Point) -> Option<Vec<usize>> {
+    let first = &after.tracks[n0 + k];
+    let (net, layer) = (first.net, first.layer);
+    let mut chain = vec![k];
+    let via = loop {
+        if let Some(v) =
+            after.vias.iter().find(|v| v.net == net && v.layers.contains(layer) && v.pos == cur)
+        {
+            break v;
+        }
+        if anchored_at(after, net, layer, cur) {
+            return None;
+        }
+        let last = *chain.last()?;
+        let next = copper_at(after, net, layer, cur, (true, n0 + last));
+        let [(true, i)] = next[..] else { return None };
+        let j = i.checked_sub(n0)?;
+        let t = &after.tracks[i];
+        if chain.contains(&j) || (t.start != cur && t.end != cur) {
+            return None;
+        }
+        cur = if t.start == cur { t.end } else { t.start };
+        chain.push(j);
+    };
+    let islands: Vec<&ferroute_geom::Polygon> = after
+        .zones
+        .iter()
+        .filter(|z| z.net == net)
+        .flat_map(|z| z.fills.iter().filter(|f| f.layer == layer).flat_map(|f| &f.polys))
+        .collect();
+    let home = islands.iter().position(|poly| poly.contains(via.pos));
+    let touched = islands.iter().enumerate().any(|(i, poly)| {
+        Some(i) != home
+            && chain.iter().any(|&j| poly.hull_violates(&after.tracks[n0 + j].hull(), 1))
+    });
+    (!touched).then_some(chain)
 }
 
 /// Counts topology defects of the routed copper of `board`.
@@ -666,6 +764,68 @@ mod tests {
         assert!(removed > 2_000_000.0, "{removed}");
         assert_eq!(vias, 0);
         // Idempotent.
+        assert_eq!(trim_dangling(&board, &out).0, out);
+    }
+
+    #[test]
+    fn pour_net_tails_whose_anchor_sits_in_the_same_fill_are_trimmed() {
+        use ferroute_board::{IslandRemoval, LayerSet, PadConnection, Via, Zone, ZoneFill};
+        use ferroute_geom::{Polygon, Rect};
+        let mut b = BoardBuilder::new(mm(30), mm(20), 2);
+        let g = b.net("G");
+        b.smd2("R1", p(10.0, 10.0), 0.0, g, NetId::NONE);
+        let mut board = b.build();
+        let rect = |x0: f64, x1: f64| Polygon::from_rect(Rect::new(p(x0, 5.0), p(x1, 15.0)));
+        board.zones.push(Zone {
+            net: g,
+            layers: LayerSet::single(LayerId(1)),
+            outline: rect(1.0, 29.0),
+            cutouts: Vec::new(),
+            // Two islands: the via's (A) and another one (B).
+            fills: vec![ZoneFill {
+                layer: LayerId(1),
+                polys: vec![rect(5.0, 20.0), rect(22.0, 28.0)],
+            }],
+            clearance: 200_000,
+            min_thickness: 200_000,
+            priority: 0,
+            pad_connection: PadConnection::Solid,
+            islands: IslandRemoval::Always,
+            yields: false,
+            fixed: false,
+            thermal_gap: Zone::DEFAULT_THERMAL_GAP,
+            thermal_bridge_width: Zone::DEFAULT_THERMAL_BRIDGE_WIDTH,
+        });
+        let pad = board.pad_ids().find(|&q| board.pad(q).net == g).expect("pad");
+        let a = board.pad_position(pad);
+        let v = p(13.0, 10.0);
+        let mut tracks = trk(g, 0, &[a, Point::new(v.x - mm(1), a.y), v]);
+        let inside_a = trk(g, 1, &[v, p(13.0, 12.0), p(15.0, 12.0)]);
+        let into_b = trk(g, 1, &[v, p(13.0, 8.0), p(24.0, 8.0)]);
+        let nowhere = trk(g, 0, &[v, p(14.0, 9.0)]);
+        tracks.extend(inside_a.iter().cloned());
+        tracks.extend(into_b.iter().cloned());
+        tracks.extend(nowhere.iter().cloned());
+        let edit = BoardEdit {
+            new_tracks: tracks.clone(),
+            new_vias: vec![Via {
+                pos: v,
+                diameter: 600_000,
+                drill: 300_000,
+                layers: LayerSet::all(2),
+                net: g,
+                locked: false,
+                origin: Origin::Routed,
+                kind: ferroute_board::ViaKind::default(),
+            }],
+            ..BoardEdit::default()
+        };
+        let (out, _, vias) = trim_dangling(&board, &edit);
+        // The tail inside the via's own island and the one into nothing go; the tail that
+        // joins island B (it connects something) stays, and so does the via.
+        let kept: Vec<Track> = tracks[..2].iter().chain(&into_b).cloned().collect();
+        assert_eq!(out.new_tracks, kept);
+        assert_eq!(vias, 0);
         assert_eq!(trim_dangling(&board, &out).0, out);
     }
 
