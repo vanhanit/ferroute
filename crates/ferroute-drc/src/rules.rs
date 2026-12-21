@@ -137,6 +137,13 @@ fn gap_ok(target: Coord, gap: Coord) -> bool {
     (gap - target).abs() <= target / 10 + 2
 }
 
+/// `true` when a coupled section's gaps `lo..=hi` break the pair: off the target's
+/// tolerance, or below the clearance by more than the 2 nm KiCad's whole-nanometre
+/// diagonals round away.
+fn gap_bad(clearance: Coord, target: Coord, lo: Coord, hi: Coord) -> bool {
+    lo + 2 < clearance || !gap_ok(target, lo) || !gap_ok(target, hi)
+}
+
 /// Coupling constraints of one pair: constant gap on coupled sections (never below the
 /// clearance) and the uncoupled-length limit. Unrouted pairs have nothing to report.
 fn check_pair(board: &Board, pair: &ferroute_board::DiffPair) -> Vec<ConstraintIssue> {
@@ -149,7 +156,7 @@ fn check_pair(board: &Board, pair: &ferroute_board::DiffPair) -> Vec<ConstraintI
     }
     if let (Some(lo), Some(hi)) = (m.min_gap, m.max_gap) {
         let clearance = board.rules.class_of(board, pair.p).clearance;
-        if lo < clearance || !gap_ok(pair.gap, lo) || !gap_ok(pair.gap, hi) {
+        if gap_bad(clearance, pair.gap, lo, hi) {
             out.push(ConstraintIssue {
                 net: pair.p,
                 kind: IssueKind::PairGap {
@@ -245,6 +252,15 @@ pub fn check_constraints(board: &Board) -> Vec<ConstraintIssue> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pair_gaps_allow_rounding_of_imported_diagonals() {
+        // KiCad rounds diagonal copper to whole nanometres: a 0.2 mm gap reads 0.199999 mm.
+        assert!(!super::gap_bad(200_000, 200_000, 199_999, 200_001));
+        assert!(super::gap_bad(200_000, 200_000, 199_990, 200_000));
+        assert!(super::gap_bad(200_000, 150_000, 150_000, 150_000));
+        assert!(super::gap_bad(200_000, 200_000, 200_000, 230_000));
+    }
+
     use super::*;
     use ferroute_board::Via;
     use ferroute_board::builder::{BoardBuilder, mm, pt10};
