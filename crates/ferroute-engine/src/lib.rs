@@ -1502,8 +1502,21 @@ fn finish(staged: Staged) -> Result<PipelineResult, RouteError> {
         let critical_missing = |m: &std::collections::BTreeMap<NetId, usize>| -> usize {
             m.iter().filter(|(n, _)| critical(**n)).map(|(_, c)| c).sum()
         };
+        // Pour nets with open pads go to the stitch jobs too (an island of an outer pour cut
+        // off from the start gets a via into the net's plane), but only the nets the refill
+        // disconnected may rip other copper or decide the obstacle-mode fallback.
+        let poured: std::collections::BTreeSet<NetId> =
+            policy_board.zones.iter().filter(|z| !z.is_unfilled()).map(|z| z.net).collect();
         for round in 0..RESTITCH_ROUNDS {
-            if disconnected_nets.is_empty() || router.deadline.expired() {
+            let mut stitch: Vec<NetId> = after
+                .iter()
+                .filter(|&(n, &c)| c > 0 && poured.contains(n) && !critical(*n))
+                .map(|(&n, _)| n)
+                .chain(disconnected_nets.iter().copied())
+                .collect();
+            stitch.sort_unstable();
+            stitch.dedup();
+            if stitch.is_empty() || router.deadline.expired() {
                 break;
             }
             let splits: Vec<_> = if round == 0 {
@@ -1563,13 +1576,13 @@ fn finish(staged: Staged) -> Result<PipelineResult, RouteError> {
             for z in &mut b.zones {
                 z.yields = !z.is_unfilled() && !obstacle_nets.contains(&z.net);
             }
-            let mut nets = disconnected_nets.clone();
+            let mut nets = stitch.clone();
             nets.extend(rip.iter().copied());
             let rc = RouterConfig {
                 seed: cfg.seed.wrapping_add(0x5717 + u64::from(round)),
                 nets: Some(nets),
-                first: disconnected_nets.clone(),
-                stitch_nets: disconnected_nets.clone(),
+                first: stitch.clone(),
+                stitch_nets: stitch.clone(),
                 ..router.clone()
             };
             let t_stitch = Instant::now();

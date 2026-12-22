@@ -97,3 +97,24 @@ fn restitching_is_deterministic() {
     assert_eq!(a.edit.new_vias, b.edit.new_vias);
     assert_eq!(a.edit.new_tracks, b.edit.new_tracks);
 }
+
+/// As [`ripped_stitching`], but the stored F.Cu fill is already split by the track: the pads
+/// sit in islands from the start, so the refill disconnects nothing new.
+fn split_from_the_start() -> Board {
+    let mut board = ripped_stitching();
+    let half = |x0: i64, x1: i64| {
+        Polygon::from_rect(Rect::new(Point::new(x0, mm(1)), Point::new(x1, mm(29))))
+    };
+    board.zones[0].fills = vec![ZoneFill {
+        layer: LayerId(0),
+        polys: vec![half(mm(1), 14_600_000), half(15_400_000, mm(29))],
+    }];
+    board
+}
+
+#[test]
+fn islands_split_from_the_start_are_stitched_too() {
+    let r = run(&split_from_the_start(), &cfg()).expect("run");
+    assert!(r.metrics.drc_clean, "{:?}", r.drc.introduced().collect::<Vec<_>>());
+    assert_eq!(r.metrics.connections_missing, 0, "{:?}", r.drc.connectivity.unconnected);
+}
