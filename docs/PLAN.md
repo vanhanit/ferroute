@@ -1,0 +1,83 @@
+# Plan: electrical quality first, then speed
+
+Order of work for the next experiments. The task board in `CLAUDE.md` stays the record of
+status; this file says what is worth trying, why, and how it is judged. Gains are
+hypotheses until measured.
+
+## Where we stand
+
+Enforced today: clearances, widths from current and impedance, length, skew and delay
+matching, via limits, pair gap and uncoupled length, pour continuity, starved thermals.
+
+Not looked at today, although an expert would check them on every board:
+
+* whether a fast trace has an unbroken reference plane under it, and a ground via beside it
+  where it changes layer;
+* crosstalk between long parallel traces;
+* voltage drop and necks in the power pours (only stitching vias near a part are counted);
+* the loop from a decoupling capacitor to its IC pin.
+
+## How an experiment is judged
+
+1. Red test first, then the code. The exact oracle still gates every result.
+2. Measured on the ci suite (seeds 1–9), the dense suite and real boards.
+3. Merged only if no count gets worse: open connections, then rule issues, then electrical
+   issues, then weighted cost. A rule the user has set is a hard limit; a default heuristic
+   is only a cost.
+4. Losses are written down in `TOPO.md`, as before.
+
+## Track A: electrical quality
+
+| # | Step | Method | Result to look for |
+|---|---|---|---|
+| A1 | **Electrical audit** (report only) | Exact clipping of each trace against the plane fill next to it; sweep line over parallel traces, coupling ≈ length / (1 + (s/h)²); nearest ground via at each layer change; capacitor–via–pin loop area | A list per net and one score per board. Everything below is judged by it, so it comes first |
+| A2 | **Return paths** | Search cost for leaving the reference plane; missing ground vias placed as a set-cover problem (fewest vias that serve every layer change) | Fast nets cross no plane gaps |
+| A3 | **Wire spreading** | Traces keep their order; free space is shared out by a system of difference constraints (longest paths in a constraint graph, as in VLSI compaction), in exact integers | Less crosstalk and more margin at the same length and via count |
+| A4 | **Pair lead-ins** | Pair trunk that starts where the two halves can meet, with separate leads around far-apart pads and termination parts; reuses the coupled meanders | More coupled length on Ethernet and USB. Passport's TD± cannot couple today |
+| A5 | **Power pours** | Narrowest neck between source and load: widest path on the pour's triangulation. Then voltage drop: resistor mesh over fills and vias, conjugate gradients | Necks widened and vias added where current needs them |
+| A6 | **Decoupling** | Capacitors assigned to power pins by minimum-cost matching; loop area as a cost in the nudger; short via drops first | Smaller loops, only unlocked parts moved |
+| A7 | **Impedance check** | Small 2D field solver for the trace cross-section, compared with the closed formulas in use | Settles the unverified formula coefficients (#20b) |
+
+## Track B: routing completion
+
+| # | Step | Method |
+|---|---|---|
+| B1 | **More re-stitch rounds** (measured: passport 5 → 3 open) | The loop runs while it gains, up to 8 rounds instead of 2. Benchmarks pending |
+| B2 | **Learned blockers** | Remember which nets block a failed connection, and rip exactly those together (conflict learning, as in SAT solvers) instead of choosing neighbours by distance |
+| B3 | **Fine-pitch escape** (#12) | Order and layer of all pins of a part solved at once as a minimum-cost flow, instead of net by net |
+| B4 | **Exact small windows** (#23) | The last open connections solved exactly (SAT or ILP) in a small window. It also proves when a window has no solution, so a part must move |
+| B5 | **Global prices** | Coarse multi-commodity flow over the whole board; its dual prices seed the congestion history, so negotiation starts with the bottlenecks known |
+
+## Track C: speed
+
+Profile first (C1). The order after that follows what the profile shows.
+
+| # | Step | Method |
+|---|---|---|
+| C1 | **Profile** of passport and the dense suite by stage | Timers that already exist, plus call counts of the full oracle |
+| C2 | **Incremental oracle** | Re-check only what a change touches. Tuning and every post-pass run full board checks today. Must equal the full check (property test) |
+| C3 | **Incremental pour fill** | Recompute only the tiles whose copper changed |
+| C4 | **Parallel negotiation** | Nets with disjoint regions routed at once against one snapshot, committed in fixed order. Same output for any thread count |
+| C5 | **GPU wavefront** (#7 stage 2) | WGSL kernel for the batch router. Its CPU version is 3–20× slower than A\*, so the GPU must win that back first |
+| C6 | **GPU for A3 and A5** | Coupling sums and the resistor mesh are regular, data-parallel work and suit a GPU better than path search does. Results stay advisory: legality remains exact on the CPU |
+
+The cloud container has 4 cores and only a software GPU. It can prove a GPU path correct, not
+fast, so C5 and C6 need timing on a machine with a real GPU.
+
+## Order
+
+1. B1: finish and merge.
+2. A1, together with C1 (both only measure).
+3. C2: it makes every later experiment cheaper.
+4. A2, A3, A4.
+5. B2, B3, then B4.
+6. A5, A6, A7, then B5, C3, C4.
+7. C5 and C6 once a GPU is available.
+
+## Not planned
+
+* Learned routers (reinforcement learning, neural nets): no training data, and hard to keep
+  deterministic.
+* Full-wave field simulation: too slow inside a router. A7 covers what is needed.
+* Ideas already measured as losses: segment-drag push-and-shove, late acceptance and adaptive
+  LNS, speculative windows, topological LNS. See `TOPO.md`.

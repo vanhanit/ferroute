@@ -198,6 +198,8 @@ Completion and DRC come first; within that, every result must look hand-tuned:
 
 ## Task board (next steps)
 
+Priorities and the experiments behind them: [`docs/PLAN.md`](docs/PLAN.md).
+
 | # | Task | Owner | Notes |
 |---|---|---|---|
 | 1 | Gridless post-optimiser: extend `router::straighten` (octilinear 1–2-segment chain shortcuts exist) to fine-pitch fan-outs (U1-style jogs) and via repositioning | Lead + worker | M2 |
