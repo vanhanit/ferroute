@@ -2,6 +2,7 @@
 //! Subcommand implementations.
 
 pub mod bench;
+pub mod check;
 pub mod drc;
 pub mod dsn;
 pub mod ipc;

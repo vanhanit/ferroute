@@ -29,6 +29,8 @@ enum Command {
     Route(Box<cmd::route::RouteArgs>),
     /// Run the deterministic DRC oracle on a board.
     Drc(cmd::drc::DrcArgs),
+    /// Check a board without routing it: DRC, net rules and electrical best practice.
+    Check(cmd::check::CheckArgs),
     /// Render a board to SVG.
     Render(cmd::render::RenderArgs),
     /// Generate synthetic benchmark boards (.kicad_pcb + .kicad_pro).
@@ -58,6 +60,7 @@ fn main() -> ExitCode {
     let res = match cli.command {
         Command::Route(a) => cmd::route::run(&a),
         Command::Drc(a) => cmd::drc::run(&a),
+        Command::Check(a) => cmd::check::run(&a),
         Command::Render(a) => cmd::render::run(&a),
         Command::Gen(a) => cmd::bench::gen_run(&a),
         Command::Bench(a) => cmd::bench::run(&a),

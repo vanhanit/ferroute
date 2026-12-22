@@ -192,11 +192,33 @@ meanders (rounded corners as true arcs, uniform, verified by the DRC oracle). Ru
 are reported, and `--strict-rules` turns them into exit code 2.
 See [`testdata/rules/`](testdata/rules) and RFC §4.7.
 
+### Checking a board without routing it
+
+`ferroute check` only reads the board, whoever routed it, and lists what an experienced
+layout engineer would question:
+
+```bash
+ferroute check board.kicad_pcb --rules rules.toml --svg findings.svg --json findings.json
+ferroute check board.kicad_pcb --fail-on warning      # exit status 1, for CI
+```
+
+| Group | What |
+|---|---|
+| **error** | A rule is broken: DRC, `.kicad_dru`, track width for the current, length, skew, via limits |
+| **warning** | Likely a problem: open connections; a fast net without a reference plane or across a plane split, without a way for the return current at a layer change, or with 10 % crosstalk or more; a supply pin whose net has no capacitor; pair gap drift; too few vias for the current of a pour |
+| **note** | Worth a look: the same on nets that are fast only by their name; gaps where the board forbids pours; crosstalk from 5 %; capacitors more than 3 mm from their pin; DFM |
+
+Nets count as fast when they have a frequency (≥ 50 MHz) or impedance rule, belong to a
+differential pair or a length-match group, or are named like a clock, RMII, Ethernet or USB
+signal. The electrical estimates are first-order formulas that find and rank problems; they do
+not replace a field solver. Refill the zones in KiCad first: the stored fills are measured.
+
 ### Command overview
 
 | Command | Purpose |
 |---|---|
 | `ferroute route IN -o OUT` | Nudge (opt-in) → route → LNS → DRC gate → write KiCad file (+ JSON report, SVG) |
+| `ferroute check BOARD` | Judge a board you routed yourself: DRC, net rules and electrical best practice (see [Checking a board](#checking-a-board-without-routing-it)) |
 | `ferroute drc BOARD` | Exact DRC: clearance/shorts, edge, holes, keep-outs, courtyards, sizes, connectivity |
 | `ferroute render BOARD -o SVG` | Deterministic SVG with DRC markers and ratsnest |
 | `ferroute gen --suite ci -o DIR` | Seeded synthetic benchmark boards (.kicad_pcb + .kicad_pro) |
