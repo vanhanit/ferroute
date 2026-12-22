@@ -39,6 +39,34 @@ pub struct MeanderSpec {
     pub side: i8,
 }
 
+/// Where on the run the bumps sit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    Centre,
+    /// Halfway between [`Place::Start`] and the centre.
+    Early,
+    /// Halfway between the centre and [`Place::End`].
+    Late,
+    Start,
+    End,
+}
+
+impl Place {
+    /// All places, in the order they are tried.
+    pub const ALL: [Self; 5] = [Self::Centre, Self::Early, Self::Late, Self::Start, Self::End];
+
+    /// Offset of the first bump when the bumps leave `slack` of the run free.
+    pub(crate) const fn offset(self, slack: Coord) -> Coord {
+        match self {
+            Self::Centre => slack / 2,
+            Self::Early => slack / 4,
+            Self::Late => slack - slack / 4,
+            Self::Start => 0,
+            Self::End => slack,
+        }
+    }
+}
+
 /// Length lost per bump and unit radius by rounding the four corners: `8 − 2π`.
 const FILLET_LOSS: f64 = 8.0 - 2.0 * PI;
 /// Gain per unit radius of a minimum bump (`h = 2r`): `4 − (8 − 2π)`.
@@ -146,67 +174,101 @@ impl MeanderSpec {
     /// octilinear, the spec is inconsistent or the run is too short.
     #[must_use]
     pub fn pieces(&self, a: Point, b: Point) -> Option<Vec<Piece>> {
+        self.pieces_at(a, b, Place::Centre)
+    }
+
+    /// [`MeanderSpec::pieces`] with the bumps at `place`; two spacings of straight run are
+    /// kept before the first and after the last fillet (less only if centring leaves less),
+    /// clear of a pad at the run's end.
+    #[must_use]
+    pub fn pieces_at(&self, a: Point, b: Point, place: Place) -> Option<Vec<Piece>> {
         let (len, _) = run_frame(a, b)?;
         let (s, r, h) = (self.spacing, self.radius, self.amplitude);
         let extent = self.extent();
         if self.bumps == 0 || r <= 0 || 2 * r > s || h < 2 * r || extent > len {
             return None;
         }
-        let x0 = (len - extent) / 2;
-        if x0 < r {
+        let centred = (len - extent) / 2;
+        if centred < r {
             return None;
         }
-        let d = b - a;
-        let u = Point::new(d.x.signum(), d.y.signum());
-        // Left normal of u in y-down screen coordinates is (u.y, −u.x); `side` flips it.
-        let n = Point::new(u.y, -u.x) * Coord::from(self.side);
-        let at = |(x, y): (Coord, Coord)| a + u * x + n * y;
-        let (fwd, up, down) = ((1, 0), (0, 1), (0, -1));
-        let mut out = Vec::new();
-        let mut cur = a;
-        let line_to = |out: &mut Vec<Piece>, cur: &mut Point, p: Point| {
-            if p != *cur {
-                out.push(Piece::Line(*cur, p));
-            }
-            *cur = p;
+        let first = centred.min(2 * s + r);
+        let x0 = match place {
+            Place::Centre => centred,
+            _ => first + place.offset(len - extent - 2 * first),
         };
-        for k in 0..Coord::from(self.bumps) {
-            let x = x0 + 2 * s * k;
-            let corners = [
-                ((x, 0), fwd, up),
-                ((x, h), up, fwd),
-                ((x + s, h), fwd, down),
-                ((x + s, 0), down, fwd),
-            ];
-            for (kp, din, dout) in corners {
-                let back = |(px, py): (Coord, Coord), (dx, dy): (Coord, Coord), m: Coord| {
-                    (px + dx * m, py + dy * m)
-                };
-                let t1 = back(kp, din, -r);
-                let t2 = back(kp, dout, r);
-                let c = back(t1, dout, r);
-                let (kr, cr) = (at(kp), at(c));
-                // The halfway point, as KiCad reads an arc's mid: exact for a radius that is a
-                // multiple of 169 (119² + 120² = 169², 0.24° from 45°), so the centre and end
-                // tangents are exact and the DRC cover adds nothing outward at the feet (a
-                // foot at exactly the clearance beside a partner stays legal); else rounded.
-                #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
-                let mid = if r % MID_C == 0 {
-                    let m = r / MID_C;
-                    at(back(back(c, din, MID_A * m), dout, -MID_B * m))
-                } else {
-                    let f =
-                        |k: Coord, c: Coord| (c as f64 + (k - c) as f64 * FRAC_1_SQRT_2).round();
-                    Point::new(f(kr.x, cr.x) as Coord, f(kr.y, cr.y) as Coord)
-                };
-                line_to(&mut out, &mut cur, at(t1));
-                out.push(Piece::Arc(Arc::new(at(t1), mid, at(t2))));
-                cur = at(t2);
-            }
-        }
-        line_to(&mut out, &mut cur, b);
-        Some(out)
+        let bumps: Vec<Bump> = (0..Coord::from(self.bumps))
+            .map(|k| x0 + 2 * s * k)
+            .map(|x| Bump { rise: x, fall: x + s, height: h, base_radius: r, top_radius: r })
+            .collect();
+        Some(bump_chain(a, b, self.side, &bumps))
     }
+}
+
+/// One rounded bump in the local frame of a run ([`run_frame`]): legs at `rise` and `fall`
+/// along the run, `height` above it, fillets of `base_radius` at the feet and `top_radius`
+/// at the top.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Bump {
+    pub rise: Coord,
+    pub fall: Coord,
+    pub height: Coord,
+    pub base_radius: Coord,
+    pub top_radius: Coord,
+}
+
+/// Centre line from `a` to `b` (an octilinear run) with `bumps` on its `side` (+1 = left of
+/// `a → b`), joined only through tangent arcs. The caller guarantees that the fillets fit.
+pub(crate) fn bump_chain(a: Point, b: Point, side: i8, bumps: &[Bump]) -> Vec<Piece> {
+    let d = b - a;
+    let u = Point::new(d.x.signum(), d.y.signum());
+    // Left normal of u in y-down screen coordinates is (u.y, −u.x); `side` flips it.
+    let n = Point::new(u.y, -u.x) * Coord::from(side);
+    let at = |(x, y): (Coord, Coord)| a + u * x + n * y;
+    let (fwd, up, down) = ((1, 0), (0, 1), (0, -1));
+    let mut out = Vec::new();
+    let mut cur = a;
+    let line_to = |out: &mut Vec<Piece>, cur: &mut Point, p: Point| {
+        if p != *cur {
+            out.push(Piece::Line(*cur, p));
+        }
+        *cur = p;
+    };
+    for bump in bumps {
+        let (h, foot, top) = (bump.height, bump.base_radius, bump.top_radius);
+        let corners = [
+            ((bump.rise, 0), fwd, up, foot),
+            ((bump.rise, h), up, fwd, top),
+            ((bump.fall, h), fwd, down, top),
+            ((bump.fall, 0), down, fwd, foot),
+        ];
+        for (kp, din, dout, r) in corners {
+            let back = |(px, py): (Coord, Coord), (dx, dy): (Coord, Coord), m: Coord| {
+                (px + dx * m, py + dy * m)
+            };
+            let t1 = back(kp, din, -r);
+            let t2 = back(kp, dout, r);
+            let c = back(t1, dout, r);
+            let (kr, cr) = (at(kp), at(c));
+            // The halfway point, as KiCad reads an arc's mid: exact for a radius that is a
+            // multiple of 169 (119² + 120² = 169², 0.24° from 45°), so the centre and end
+            // tangents are exact and the DRC cover adds nothing outward at the feet (a
+            // foot at exactly the clearance beside a partner stays legal); else rounded.
+            #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+            let mid = if r % MID_C == 0 {
+                let m = r / MID_C;
+                at(back(back(c, din, MID_A * m), dout, -MID_B * m))
+            } else {
+                let f = |k: Coord, c: Coord| (c as f64 + (k - c) as f64 * FRAC_1_SQRT_2).round();
+                Point::new(f(kr.x, cr.x) as Coord, f(kr.y, cr.y) as Coord)
+            };
+            line_to(&mut out, &mut cur, at(t1));
+            out.push(Piece::Arc(Arc::new(at(t1), mid, at(t2))));
+            cur = at(t2);
+        }
+    }
+    line_to(&mut out, &mut cur, b);
+    out
 }
 
 /// The Pythagorean triple `(119, 120, 169)`: the integer point of a circle of radius
@@ -219,7 +281,7 @@ const MID_C: Coord = 169;
 
 /// The fillet radius `r` rounded down to a multiple of [`MID_C`] (at most 168 nm tighter)
 /// so its arcs have an exact halfway point; `r` itself if that would undercut `min_radius`.
-fn mid_radius(r: Coord, min_radius: Coord) -> Coord {
+pub(crate) fn mid_radius(r: Coord, min_radius: Coord) -> Coord {
     let snapped = r - r.rem_euclid(MID_C);
     if snapped >= min_radius.max(1) { snapped } else { r }
 }

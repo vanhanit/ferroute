@@ -15,17 +15,22 @@
 //! layer and width (`layer_delay_ps_per_mm`), so a net on a slower inner layer needs less
 //! copper. Nets in both kinds of groups get the larger of the two needs, re-evaluated over
 //! several rounds until both hold.
+//! When both halves of a differential pair are short they are lengthened together first
+//! ([`crate::pairmeander`]), which keeps the pair coupled; only the rest is tuned per half.
 //! Rules still unmet afterwards are reported by `ferroute_drc::rules`.
 
-use crate::meander::{MeanderSpec, Piece, pieces_length, run_frame};
+use crate::meander::{MeanderSpec, Piece, Place, pieces_length, run_frame};
+use crate::pairmeander::{CoupledLimits, CoupledRun, cover_slack};
 use ferroute_board::constraints::{
     MatchGroup, layer_delay_ps_per_mm, match_delay_targets, match_groups, match_targets,
     net_delays_fs,
 };
-use ferroute_board::{ArcTrack, Board, BoardEdit, NetId, Origin, Track};
+use ferroute_board::{ArcTrack, Board, BoardEdit, DiffPair, NetId, Origin, Track, autopair};
+use ferroute_drc::pairs::COUPLING_REACH;
 use ferroute_drc::rules::net_lengths;
 use ferroute_drc::{DrcConfig, quality};
-use ferroute_geom::{Coord, Hull, units::nm_to_mm};
+use ferroute_geom::{Coord, Hull, Point, units::nm_to_mm};
+use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Length targets (nm) of nets that must grow, in net order: the board's
@@ -146,63 +151,316 @@ fn runs(edit: &BoardEdit, net: NetId) -> Vec<usize> {
     v.into_iter().map(|(_, i)| i).collect()
 }
 
+/// `true` if `t` is not part of a trace in `original`: a leg or top of a meander.
+fn on_a_leg(original: &[Track], t: &Track) -> bool {
+    let within = |v: Coord, a: Coord, b: Coord| a.min(b) <= v && v <= a.max(b);
+    !original.iter().any(|o| {
+        let on = |p: Point| {
+            (p - o.start).cross(o.end - o.start) == 0
+                && within(p.x, o.start.x, o.end.x)
+                && within(p.y, o.start.y, o.end.y)
+        };
+        o.net == t.net && o.layer == t.layer && on(t.start) && on(t.end)
+    })
+}
+
 /// Runs tried per net and round: meanders create new candidate runs (their own straight
 /// legs), so the per-net loop needs an explicit bound besides "each run once".
 const MAX_RUN_STEPS: usize = 32;
 
+/// `true` if the bumps overlap copper of a net that is not in `own`: a cheap, certain refusal
+/// before the full oracle check of a candidate.
+fn shorts(board: &Board, tracks: &[Track], arcs: &[ArcTrack], own: &[NetId]) -> bool {
+    let first = tracks.first().map(|t| t.layer).or_else(|| arcs.first().map(|a| a.layer));
+    let Some(layer) = first else { return false };
+    let bumps: Vec<Hull> =
+        tracks.iter().map(Track::hull).chain(arcs.iter().flat_map(ArcTrack::hulls)).collect();
+    let hit = |h: &Hull| bumps.iter().any(|b| b.clearance_violated(h, 1));
+    board.tracks.iter().any(|t| !own.contains(&t.net) && t.layer == layer && hit(&t.hull()))
+        || board
+            .vias
+            .iter()
+            .any(|v| !own.contains(&v.net) && v.layers.contains(layer) && hit(&v.hull()))
+        || board.pad_ids().any(|p| {
+            let pad = board.pad(p);
+            !own.contains(&pad.net) && pad.layers.contains(layer) && hit(&board.pad_hull(p))
+        })
+}
+
+/// The tracks and arcs of a meander that replaces `seg`.
+fn copper_of(seg: &Track, pieces: &[Piece]) -> (Vec<Track>, Vec<ArcTrack>) {
+    let (mut tracks, mut arcs) = (Vec::new(), Vec::new());
+    for p in pieces {
+        match *p {
+            Piece::Line(a, b) => tracks.push(Track { start: a, end: b, ..seg.clone() }),
+            Piece::Arc(arc) => arcs.push(ArcTrack {
+                start: arc.start,
+                mid: arc.mid,
+                end: arc.end,
+                width: seg.width,
+                layer: seg.layer,
+                net: seg.net,
+                locked: seg.locked,
+                origin: seg.origin,
+            }),
+        }
+    }
+    (tracks, arcs)
+}
+
+/// The tracks of a meander that do not lie on the run `seg` it replaces.
+fn off_run(seg: &Track, meander: &[Track]) -> Vec<Track> {
+    let d = seg.end - seg.start;
+    let on = |p: Point| (p - seg.start).cross(d) == 0;
+    meander.iter().filter(|t| !(on(t.start) && on(t.end))).cloned().collect()
+}
+
+/// Bump heights tried, in leg spacings: low ones first when the whole need must be met.
+fn amplitudes(spacing: Coord) -> [Coord; 7] {
+    [spacing, spacing * 3 / 2, 2 * spacing, 3 * spacing, 4 * spacing, 6 * spacing, 8 * spacing]
+}
+
+/// Coupled runs of `pair` in `edit`: indices of a P and an N run, routed, on one layer, of one
+/// width and side by side as the DRC measures coupling ([`COUPLING_REACH`]): a run at the pin
+/// pitch counts too, its meander keeps that pitch. Longest overlap first, ties by index.
+fn coupled_runs(edit: &BoardEdit, pair: &DiffPair) -> Vec<(usize, usize)> {
+    let (ps, ns) = (runs(edit, pair.p), runs(edit, pair.n));
+    let mut v: Vec<(Coord, usize, usize)> = Vec::new();
+    for &i in &ps {
+        for &j in &ns {
+            let (p, n) = (&edit.new_tracks[i], &edit.new_tracks[j]);
+            if p.layer != n.layer || p.width != n.width {
+                continue;
+            }
+            let run = coupled_run(p, n);
+            let overlap = run.overlap();
+            let d = p.end - p.start;
+            #[allow(clippy::cast_precision_loss)]
+            let pitch = d.cross(n.start - p.start).unsigned_abs() as f64 / p.start.dist(p.end);
+            #[allow(clippy::cast_precision_loss)]
+            let coupled = pitch - p.width as f64 <= (COUPLING_REACH * pair.gap) as f64;
+            if overlap > 0.0 && coupled {
+                #[allow(clippy::cast_possible_truncation)]
+                v.push((overlap.round() as Coord, i, j));
+            }
+        }
+    }
+    v.sort_by_key(|&(l, i, j)| (std::cmp::Reverse(l), i, j));
+    v.into_iter().map(|(_, i, j)| (i, j)).collect()
+}
+
+/// `p` (upper) and `n` (lower), `n` turned to run the way `p` does.
+fn coupled_run(p: &Track, n: &Track) -> CoupledRun {
+    let same = (p.end - p.start).dot(n.end - n.start) > 0;
+    CoupledRun {
+        upper: (p.start, p.end),
+        lower: if same { (n.start, n.end) } else { (n.end, n.start) },
+    }
+}
+
+/// Tries to replace the coupled runs `i` (P) and `j` (N) by one coupled meander gaining up to
+/// `need` on each half; returns the gain per half.
+fn tune_coupled(
+    base: &Board,
+    edit: &mut BoardEdit,
+    (i, j): (usize, usize),
+    need: f64,
+    gate: &Gate,
+) -> f64 {
+    let (p, n) = (edit.new_tracks[i].clone(), edit.new_tracks[j].clone());
+    let current = after(base, edit);
+    let cl = [p.net, n.net]
+        .map(|net| current.rules.class_of(&current, net).clearance)
+        .into_iter()
+        .fold(0, Coord::max);
+    let spacing = p.width + cl.max(2 * p.width);
+    let along = coupled_run(&p, &n);
+    let corner_slack = cover_slack(spacing / 2 + p.width + cl);
+    let flipped = CoupledRun { upper: along.lower, lower: along.upper };
+    // The bump height is measured from each half's own line; the corners need the pitch on top.
+    let amps = amplitudes(spacing).map(|a| a + p.width + cl);
+    let full = amps.iter().map(|&a| (a, true));
+    let partial = amps.iter().rev().map(|&a| (a, false));
+    for (amplitude, must_be_full) in full.chain(partial) {
+        let lim = CoupledLimits {
+            spacing,
+            amplitude,
+            margin: spacing,
+            min_radius: p.width / 2 + 1,
+            corner_slack,
+        };
+        for (run, p_is_upper) in [(along, true), (flipped, false)] {
+            for place in Place::ALL {
+                let Some((upper, lower)) = run.meander(need, &lim, place) else { continue };
+                let gain = pieces_length(&upper) - run.upper.0.dist(run.upper.1);
+                if must_be_full && gain < need - 1_000.0 {
+                    continue;
+                }
+                let (pp, np) = if p_is_upper { (upper, lower) } else { (lower, upper) };
+                let halves = [(i, &p, copper_of(&p, &pp)), (j, &n, copper_of(&n, &np))];
+                if halves.iter().any(|(_, seg, (t, arcs))| {
+                    shorts(&current, &off_run(seg, t), arcs, &[p.net, n.net])
+                }) {
+                    continue;
+                }
+                let mut cand = edit.clone();
+                cand.new_tracks = Vec::with_capacity(edit.new_tracks.len() + 32);
+                for (k, t) in edit.new_tracks.iter().enumerate() {
+                    match halves.iter().find(|h| h.0 == k) {
+                        Some((_, _, (tracks, _))) => cand.new_tracks.extend_from_slice(tracks),
+                        None => cand.new_tracks.push(t.clone()),
+                    }
+                }
+                for (_, _, (_, arcs)) in &halves {
+                    cand.new_arcs.extend_from_slice(arcs);
+                }
+                let board = after(base, &cand);
+                let crowded = halves.iter().any(|(_, seg, (tracks, arcs))| {
+                    crowds_own_copper(&board, &off_run(seg, tracks), arcs, tracks, arcs)
+                });
+                if crowded || !gate.admits(&board) {
+                    continue;
+                }
+                *edit = cand;
+                return gain;
+            }
+        }
+    }
+    0.0
+}
+
+/// How far each net falls short of its length and delay targets, in length.
+struct Shortfall {
+    lengths: BTreeMap<NetId, Coord>,
+    delays: BTreeMap<NetId, i64>,
+}
+
+impl Shortfall {
+    fn of(board: &Board) -> Self {
+        Self { lengths: length_targets(board), delays: delay_targets(board) }
+    }
+
+    fn nets(&self) -> BTreeSet<NetId> {
+        self.lengths.keys().chain(self.delays.keys()).copied().collect()
+    }
+
+    /// Number of short nets and their total shortfall (nm plus fs) on `board`.
+    fn size(&self, board: &Board) -> (usize, i64) {
+        let (lengths, delays) = (net_lengths(board), net_delays_fs(board));
+        let l: Coord = self.lengths.iter().map(|(n, &t)| t - lengths[n.idx()]).sum();
+        let d: i64 = self.delays.iter().map(|(n, &t)| t - delays[n.idx()]).sum();
+        (self.nets().len(), l + d)
+    }
+
+    /// Extra length (nm) `net` needs on a run like `t`, at length `have` and delay `have_d`.
+    fn need(&self, base: &Board, net: NetId, t: &Track, (have, have_d): (Coord, i64)) -> f64 {
+        // fs ÷ (ps/mm × 1e-3 fs/nm) = nm of extra length on this run's layer.
+        let rate = layer_delay_ps_per_mm(base, t.layer, t.width);
+        #[allow(clippy::cast_precision_loss)]
+        let (l, d) = (
+            self.lengths.get(&net).map_or(0.0, |&l| (l - have) as f64),
+            self.delays.get(&net).map_or(0.0, |&d| (d - have_d) as f64 * 1000.0 / rate),
+        );
+        l.max(d)
+    }
+}
+
+/// Length and delay of `net`.
+fn measure(board: &Board, net: NetId) -> (Coord, i64) {
+    (net_lengths(board)[net.idx()], net_delays_fs(board)[net.idx()])
+}
+
+/// Lengthens pairs whose halves are *both* short with coupled meanders, by what the less short
+/// half needs.
+fn tune_pairs(base: &Board, edit: &mut BoardEdit, gained: &mut BTreeMap<NetId, (f64, u32)>) {
+    let current = after(base, edit);
+    let short = Shortfall::of(&current);
+    let nets = short.nets();
+    let pairs: Vec<DiffPair> = autopair::all_pairs(base)
+        .filter(|d| nets.contains(&d.p) && nets.contains(&d.n))
+        .cloned()
+        .collect();
+    if pairs.is_empty() {
+        return;
+    }
+    let gate = Gate::of(&current);
+    for pair in pairs {
+        let mut have = [pair.p, pair.n].map(|net| measure(&current, net));
+        let mut tried: Vec<[Point; 4]> = Vec::new();
+        let key = |edit: &BoardEdit, (i, j): (usize, usize)| {
+            let (p, n) = (&edit.new_tracks[i], &edit.new_tracks[j]);
+            [p.start, p.end, n.start, n.end]
+        };
+        while tried.len() < MAX_RUN_STEPS
+            && let Some((i, j)) =
+                coupled_runs(edit, &pair).into_iter().find(|&r| !tried.contains(&key(edit, r)))
+        {
+            let need = short.need(base, pair.p, &edit.new_tracks[i], have[0]).min(short.need(
+                base,
+                pair.n,
+                &edit.new_tracks[j],
+                have[1],
+            ));
+            if need < 1_000.0 {
+                break;
+            }
+            tried.push(key(edit, (i, j)));
+            let gain = tune_coupled(base, edit, (i, j), need, &gate);
+            if gain > 0.0 {
+                let board = after(base, edit);
+                have = [pair.p, pair.n].map(|net| measure(&board, net));
+                for net in [pair.p, pair.n] {
+                    let e = gained.entry(net).or_insert((0.0, 0));
+                    e.0 += gain;
+                    e.1 += 1;
+                }
+            }
+        }
+    }
+}
+
 /// Tries to replace run `i` by a meander gaining up to `need`; returns the gain.
-fn tune_run(base: &Board, edit: &mut BoardEdit, i: usize, need: f64, gate: &Gate) -> f64 {
+fn tune_run(
+    base: &Board,
+    edit: &mut BoardEdit,
+    i: usize,
+    need: f64,
+    gate: &Gate,
+    policy: Policy,
+) -> f64 {
     let seg = edit.new_tracks[i].clone();
     let current = after(base, edit);
     let cl = current.rules.class_of(&current, seg.net).clearance;
     let spacing = seg.width + cl.max(2 * seg.width);
     // Lowest amplitude that meets the whole need on this run first (a long, low accordion
     // looks hand-made); only then taller bumps for a partial gain on a short run.
-    // Taller bumps (up to 6 spacings) only when lower ones cannot carry the need; the gate
+    // Taller bumps (up to 8 spacings) only when lower ones cannot carry the need; the gate
     // still verifies every candidate against all copper.
-    let amps = [spacing, spacing * 3 / 2, 2 * spacing, 3 * spacing, 4 * spacing, 6 * spacing];
+    let amps = policy.order(amplitudes(spacing));
     let full = amps.iter().map(|&a| (a, true));
-    let partial = amps.iter().rev().map(|&a| (a, false));
+    let tallest_first = amplitudes(spacing);
+    let partial = tallest_first.iter().rev().map(|&a| (a, false));
     // Fillets keep the copper's inner edge at a positive radius.
     let min_radius = seg.width / 2 + 1;
+    let sides = if policy.flip_side { [-1i8, 1] } else { [1, -1] };
+    let places = Place::ALL;
     for (amp, must_be_full) in full.chain(partial) {
-        for side in [1i8, -1] {
+        for (place, side) in places.iter().flat_map(|&p| sides.map(|s| (p, s))) {
             let Some(spec) = MeanderSpec::plan_run(
                 seg.start, seg.end, need, spacing, amp, spacing, min_radius, side,
             ) else {
                 continue;
             };
-            let Some(pieces) = spec.pieces(seg.start, seg.end) else { continue };
+            let Some(pieces) = spec.pieces_at(seg.start, seg.end, place) else { continue };
             let gain = pieces_length(&pieces) - seg.start.dist(seg.end);
             if must_be_full && gain < need - 1_000.0 {
                 continue;
             }
-            let mut meander: Vec<Track> = Vec::new();
-            let mut meander_arcs: Vec<ArcTrack> = Vec::new();
-            for p in &pieces {
-                match *p {
-                    Piece::Line(a, b) => meander.push(Track { start: a, end: b, ..seg.clone() }),
-                    Piece::Arc(arc) => meander_arcs.push(ArcTrack {
-                        start: arc.start,
-                        mid: arc.mid,
-                        end: arc.end,
-                        width: seg.width,
-                        layer: seg.layer,
-                        net: seg.net,
-                        locked: seg.locked,
-                        origin: seg.origin,
-                    }),
-                }
+            let (meander, meander_arcs) = copper_of(&seg, &pieces);
+            let bumps = off_run(&seg, &meander);
+            if shorts(&current, &bumps, &meander_arcs, &[seg.net]) {
+                continue;
             }
-            let on_base = |t: &Track| {
-                let d = seg.end - seg.start;
-                let cross = |p: ferroute_geom::Point| {
-                    let q = p - seg.start;
-                    i128::from(q.x) * i128::from(d.y) - i128::from(q.y) * i128::from(d.x)
-                };
-                cross(t.start) == 0 && cross(t.end) == 0
-            };
-            let bumps: Vec<Track> = meander.iter().filter(|t| !on_base(t)).cloned().collect();
             let mut cand = edit.clone();
             cand.new_tracks.splice(i..=i, meander.iter().cloned());
             cand.new_arcs.extend(meander_arcs.iter().cloned());
@@ -219,9 +477,72 @@ fn tune_run(base: &Board, edit: &mut BoardEdit, i: usize, need: f64, gate: &Gate
     0.0
 }
 
+/// Order in which one tuning pass tries things. Nets are tuned one after another, so the first
+/// one's meander can take the only room of the next: the passes differ in who goes first and
+/// where its bumps go.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Policy {
+    reverse_nets: bool,
+    /// Right side of a run first.
+    flip_side: bool,
+    /// A few tall bumps instead of a long low accordion.
+    tall_first: bool,
+}
+
+impl Policy {
+    /// The default pass first.
+    fn all() -> impl Iterator<Item = Self> {
+        (0..8u8).map(|k| Self {
+            reverse_nets: k & 1 != 0,
+            flip_side: k & 2 != 0,
+            tall_first: k & 4 != 0,
+        })
+    }
+
+    fn order(self, mut amps: [Coord; 7]) -> [Coord; 7] {
+        if self.tall_first {
+            amps.reverse();
+        }
+        amps
+    }
+}
+
 /// Lengthens nets in `edit` (relative to `base`) towards their length targets. Returns one
-/// note per tuned net.
+/// note per tuned net. Where the default pass leaves a routed net short, passes with other
+/// orders ([`Policy`]) are tried and the one with the fewest short nets, then the least
+/// total shortfall, is kept (the earliest on ties).
 pub fn tune_lengths(base: &Board, edit: &mut BoardEdit) -> Vec<String> {
+    let run = |policy: Policy| {
+        let mut e = edit.clone();
+        let notes = tune_pass(base, &mut e, policy);
+        (e, notes)
+    };
+    let left = |e: &BoardEdit| Shortfall::of(&after(base, e));
+    let mut best = run(Policy::default());
+    let short = left(&best.0);
+    if short.nets().into_iter().any(|net| !runs(edit, net).is_empty()) {
+        let others: Vec<_> = Policy::all()
+            .skip(1)
+            .collect::<Vec<_>>()
+            .into_par_iter()
+            .map(|p| {
+                let r = run(p);
+                (left(&r.0).size(&after(base, &r.0)), r)
+            })
+            .collect();
+        let mut least = short.size(&after(base, &best.0));
+        for (size, r) in others {
+            if size < least {
+                (least, best) = (size, r);
+            }
+        }
+    }
+    *edit = best.0;
+    best.1
+}
+
+/// One tuning pass of [`tune_lengths`].
+fn tune_pass(base: &Board, edit: &mut BoardEdit, policy: Policy) -> Vec<String> {
     let mut notes = Vec::new();
     let mut gained: BTreeMap<NetId, (f64, u32)> = BTreeMap::new();
     let start = net_lengths(&after(base, edit));
@@ -230,44 +551,46 @@ pub fn tune_lengths(base: &Board, edit: &mut BoardEdit) -> Vec<String> {
     // (or, via the other unit, of a group it shares with a differently-measured one).
     for _ in 0..8 {
         let before = edit.clone();
+        tune_pairs(base, edit, &mut gained);
         let current = after(base, edit);
-        let targets = length_targets(&current);
-        let dtargets = delay_targets(&current);
-        let nets: BTreeSet<NetId> = targets.keys().chain(dtargets.keys()).copied().collect();
+        let short = Shortfall::of(&current);
+        let nets = short.nets();
         if nets.is_empty() {
             break;
         }
         let gate = Gate::of(&current);
-        for net in nets {
-            let (lt, dt) = (targets.get(&net).copied(), dtargets.get(&net).copied());
-            let measure = |b: &Board| (net_lengths(b)[net.idx()], net_delays_fs(b)[net.idx()]);
-            let (mut have, mut have_d) = measure(&current);
-            let mut tried: Vec<(ferroute_geom::Point, ferroute_geom::Point)> = Vec::new();
+        let ordered: Vec<NetId> = if policy.reverse_nets {
+            nets.into_iter().rev().collect()
+        } else {
+            nets.into_iter().collect()
+        };
+        for net in ordered {
+            let mut have = measure(&current, net);
+            let mut tried: Vec<(Point, Point)> = Vec::new();
             // Every meander creates new straight legs that are candidate runs again, so
             // `tried` alone does not bound the loop; each step also clones the board.
             while tried.len() < MAX_RUN_STEPS
-                && let Some(i) = runs(edit, net).into_iter().find(|&i| {
-                    let t = &edit.new_tracks[i];
-                    !tried.contains(&(t.start, t.end))
-                })
+                && let Some(i) = runs(edit, net)
+                    .into_iter()
+                    .filter(|&i| {
+                        let t = &edit.new_tracks[i];
+                        !tried.contains(&(t.start, t.end))
+                    })
+                    // A bump on a leg of a meander looks improvised: plain runs go first.
+                    .min_by_key(|&i| on_a_leg(original.new_tracks.as_slice(), &edit.new_tracks[i]))
             {
                 let t = &edit.new_tracks[i];
-                // fs ÷ (ps/mm × 1e-3 fs/nm) = nm of extra length on this run's layer.
-                let rate = layer_delay_ps_per_mm(base, t.layer, t.width);
-                #[allow(clippy::cast_precision_loss)]
-                let need = lt
-                    .map_or(0.0, |l| (l - have) as f64)
-                    .max(dt.map_or(0.0, |d| (d - have_d) as f64 * 1000.0 / rate));
+                let need = short.need(base, net, t, have);
                 if need < 1_000.0 {
                     break;
                 }
                 tried.push((t.start, t.end));
-                let g = tune_run(base, edit, i, need, &gate);
+                let g = tune_run(base, edit, i, need, &gate, policy);
                 if g > 0.0 {
                     let e = gained.entry(net).or_insert((0.0, 0));
                     e.0 += g;
                     e.1 += 1;
-                    (have, have_d) = measure(&after(base, edit));
+                    have = measure(&after(base, edit), net);
                 }
             }
         }
@@ -276,7 +599,19 @@ pub fn tune_lengths(base: &Board, edit: &mut BoardEdit) -> Vec<String> {
         }
     }
     notes.extend(revert_futile(base, edit, &original, &mut gained));
-    let end = net_lengths(&after(base, edit));
+    let done = after(base, edit);
+    let end = net_lengths(&done);
+    for (net, target) in length_targets(&done) {
+        // Copper that was on the board before is never changed (INV-EDIT-1).
+        if base.tracks.iter().any(|t| t.net == net) && runs(edit, net).is_empty() {
+            let name = &base.nets[net.idx()].name;
+            notes.push(format!(
+                "net {name}: {:.2} mm too short for its length rules, but its traces are existing \
+                 copper, which is not tuned; --ripup-nets '{name}' lets the router redo them",
+                nm_to_mm(target - end[net.idx()]),
+            ));
+        }
+    }
     for (net, (_, meanders)) in gained {
         notes.push(format!(
             "net {}: length tuned {:.2} mm → {:.2} mm ({meanders} meander run(s))",
@@ -288,40 +623,71 @@ pub fn tune_lengths(base: &Board, edit: &mut BoardEdit) -> Vec<String> {
     notes
 }
 
-/// Removes the meanders of every tuned net whose match groups are *all* still unmet (and
-/// that has no `length_min` it now satisfies): such copper meets no rule. Reverting a net
-/// cannot break a satisfied group (it belongs to none); each revert is still gated.
+/// Removes the meanders of every tuned net that met no rule by them: a match group of it is
+/// still unmet, the met ones were met without the meanders, and no `length_min` holds now.
+/// A revert that would break a met group is refused; each one is still gated.
 fn revert_futile(
     base: &Board,
     edit: &mut BoardEdit,
     original: &BoardEdit,
     gained: &mut BTreeMap<NetId, (f64, u32)>,
 ) -> Vec<String> {
+    let met = |board: &Board| -> Vec<bool> {
+        let (lengths, delays) = (net_lengths(board), net_delays_fs(board));
+        match_groups(board).iter().map(|g| g.spread(&lengths, &delays) <= g.skew_max).collect()
+    };
     let board = after(base, edit);
     let lengths = net_lengths(&board);
-    let delays = net_delays_fs(&board);
     let groups = match_groups(&board);
-    let unmet: Vec<&MatchGroup> =
-        groups.iter().filter(|g| g.spread(&lengths, &delays) > g.skew_max).collect();
+    let mut met_now = met(&board);
+    let met_before = met(&after(base, original));
     let gate = Gate::of(&board);
     let mut notes = Vec::new();
-    let nets: Vec<NetId> = gained.keys().copied().collect();
-    for net in nets {
-        let mine: Vec<&MatchGroup> = groups.iter().filter(|g| g.nets.contains(&net)).collect();
+    let groups_of = |net: NetId| -> Vec<(usize, &MatchGroup)> {
+        groups.iter().enumerate().filter(|(_, g)| g.nets.contains(&net)).collect()
+    };
+    let futile = |net: NetId| {
         let min_met =
             base.nets[net.idx()].constraints.length_min.is_some_and(|m| lengths[net.idx()] >= m);
-        if mine.is_empty() || min_met || !mine.iter().all(|g| unmet.contains(g)) {
+        let mine = groups_of(net);
+        mine.iter().any(|&(i, _)| !met_now[i])
+            && !min_met
+            && mine.iter().all(|&(i, _)| !met_now[i] || met_before[i])
+    };
+    // Halves with coupled meanders interlock, so a pair goes back as one.
+    let mut units: Vec<Vec<NetId>> = Vec::new();
+    for net in gained.keys().copied().filter(|&n| futile(n)) {
+        if units.iter().any(|u| u.contains(&net)) {
             continue;
         }
+        let other = autopair::all_pairs(base)
+            .find(|d| d.contains(net))
+            .map(|d| if d.p == net { d.n } else { d.p })
+            .filter(|&o| gained.contains_key(&o) && futile(o));
+        units.push(std::iter::once(net).chain(other).collect());
+    }
+    for unit in units {
         let mut cand = edit.clone();
-        cand.new_tracks.retain(|t| t.net != net);
-        cand.new_tracks.extend(original.new_tracks.iter().filter(|t| t.net == net).cloned());
-        cand.new_arcs.retain(|a| a.net != net);
-        cand.new_arcs.extend(original.new_arcs.iter().filter(|a| a.net == net).cloned());
-        if gate.admits(&after(base, &cand)) {
-            *edit = cand;
+        cand.new_tracks.retain(|t| !unit.contains(&t.net));
+        cand.new_tracks
+            .extend(original.new_tracks.iter().filter(|t| unit.contains(&t.net)).cloned());
+        cand.new_arcs.retain(|a| !unit.contains(&a.net));
+        cand.new_arcs.extend(original.new_arcs.iter().filter(|a| unit.contains(&a.net)).cloned());
+        let back = after(base, &cand);
+        let met_back = met(&back);
+        let breaks = met_now.iter().zip(&met_back).any(|(now, back)| *now && !back);
+        if breaks || !gate.admits(&back) {
+            continue;
+        }
+        met_now = met_back;
+        *edit = cand;
+        for net in unit {
             gained.remove(&net);
-            let names: Vec<&str> = mine.iter().map(|g| g.name.as_str()).collect();
+            let names: Vec<&str> = groups_of(net)
+                .into_iter()
+                .filter(|&(i, _)| !met_now[i])
+                .map(|(_, g)| g.name.as_str())
+                .collect();
             notes.push(format!(
                 "net {}: meanders removed — match group(s) {} cannot be met",
                 base.nets[net.idx()].name,
@@ -339,7 +705,7 @@ mod tests {
     use ferroute_board::constraints::MatchBy;
     use ferroute_board::{LayerId, Track};
     use ferroute_drc::rules::{IssueKind, check_constraints};
-    use ferroute_geom::{Point, Rect};
+    use ferroute_geom::Rect;
 
     /// Two nets routed as straight F.Cu runs between facing inner pads:
     /// P 28.4 mm long (y = 5 mm), N 18.4 mm (y = 12 mm).
@@ -564,6 +930,189 @@ mod tests {
             assert_rounded_corners(&out, net, 250_000);
         }
     }
+    /// Pair A 30 mm long, pair B two coupled 24 mm halves 0.45 mm apart (gap 0.2 mm); all four
+    /// nets in one group with 0.5 mm skew.
+    fn long_and_short_pair() -> (Board, BoardEdit, [NetId; 4]) {
+        let mut b = BoardBuilder::new(mm(44), mm(30), 2);
+        let ids = ["A_P", "A_N", "B_P", "B_N"].map(|n| b.net(n));
+        let mut board = b.build();
+        board.diff_pairs = [(ids[0], ids[1]), (ids[2], ids[3])]
+            .map(|(p, n)| DiffPair {
+                p,
+                n,
+                gap: 200_000,
+                width: None,
+                max_uncoupled: None,
+                skew_max: Some(100_000),
+                route_uncoupled: false,
+            })
+            .to_vec();
+        board.match_groups = vec![group("eth", MatchBy::Length, mm(1) / 2, &ids)];
+        let line = |net, y: Coord, x1: Coord| Track {
+            start: Point::new(mm(5), y),
+            end: Point::new(x1, y),
+            width: 250_000,
+            layer: LayerId(0),
+            net,
+            locked: false,
+            origin: Origin::Routed,
+        };
+        let new_tracks = vec![
+            line(ids[0], mm(5), mm(35)),
+            line(ids[1], mm(5) + 450_000, mm(35)),
+            line(ids[2], mm(18), mm(29)),
+            line(ids[3], mm(18) + 450_000, mm(29)),
+        ];
+        (board, BoardEdit { new_tracks, ..BoardEdit::default() }, ids)
+    }
+
+    #[test]
+    fn a_short_pair_is_lengthened_as_one_coupled_unit() {
+        let (board, mut edit, ids) = long_and_short_pair();
+        let notes = tune_lengths(&board, &mut edit);
+        assert_eq!(notes.len(), 2, "both halves of B: {notes:?}");
+        let out = after(&board, &edit);
+        assert!(check_constraints(&out).is_empty(), "{:?}", check_constraints(&out));
+        let l = net_lengths(&out);
+        assert!((l[ids[2].idx()] - l[ids[3].idx()]).abs() < 1_000, "equal halves: {l:?}");
+        let m = ferroute_drc::pairs::pair_metrics(&out, &board.diff_pairs[1]).expect("routed");
+        assert!(m.min_gap >= Some(200_000) && m.max_gap <= Some(200_002), "gap kept: {m:?}");
+        assert!(m.uncoupled() < 400_000, "coupled but for the corner slack: {m:?}");
+        let drc = ferroute_drc::check(&out, &DrcConfig::default());
+        assert_eq!(drc.introduced().count(), 0, "{:?}", drc.violations);
+        assert!(quality::acute_angles(&out).is_empty());
+        for net in [ids[2], ids[3]] {
+            assert_rounded_corners(&out, net, 250_000);
+        }
+    }
+
+    /// A keep-out for tracks.
+    fn wall(board: &mut Board, (x0, y0): (Coord, Coord), (x1, y1): (Coord, Coord)) {
+        board.keepouts.push(ferroute_board::Keepout {
+            area: ferroute_geom::Polygon::from_rect(Rect::new(
+                Point::new(x0, y0),
+                Point::new(x1, y1),
+            )),
+            layers: board.all_layers(),
+            no_tracks: true,
+            no_vias: true,
+            no_pads: false,
+            no_footprints: false,
+            no_pours: false,
+            owner: None,
+        });
+    }
+
+    #[test]
+    fn bumps_move_to_the_free_end_of_a_run() {
+        let (mut board, mut edit, _, n) = pair(mm(1) / 2);
+        // N (5.8 → 24.2 mm at y = 12) is walled in but for its last 7 mm.
+        wall(&mut board, (mm(6), mm(8)), (mm(17), 11_700_000));
+        wall(&mut board, (mm(6), 12_300_000), (mm(17), mm(16)));
+        tune_lengths(&board, &mut edit);
+        let out = after(&board, &edit);
+        assert!(check_constraints(&out).is_empty(), "{:?}", check_constraints(&out));
+        assert!(edit.new_arcs.iter().all(|a| a.net == n && a.start.x > mm(17)));
+    }
+
+    #[test]
+    fn a_net_that_takes_the_others_room_is_tuned_differently() {
+        // A sets the length. B (first in order) and C face each other over a 3 mm strip and
+        // are walled in outside; B also has room on its other side, C has not. Both need
+        // 5 mm: B's bumps must go outward to leave the strip to C.
+        let mut b = BoardBuilder::new(mm(40), mm(30), 2);
+        let ids = ["A", "B", "C"].map(|n| b.net(n));
+        let mut board = b.build();
+        board.match_groups = vec![group("bus", MatchBy::Length, mm(1) / 2, &ids)];
+        let line = |net, y, x1| Track {
+            start: Point::new(mm(5), y),
+            end: Point::new(x1, y),
+            width: 250_000,
+            layer: LayerId(0),
+            net,
+            locked: false,
+            origin: Origin::Routed,
+        };
+        let mut worst = Vec::new();
+        for flip in [1, -1] {
+            let at = |dy: Coord| mm(16) + flip * dy;
+            let new_tracks = vec![
+                line(ids[0], mm(2), mm(16)),
+                line(ids[1], at(0), mm(11)),
+                line(ids[2], at(mm(2)), mm(11)),
+            ];
+            let mut b2 = board.clone();
+            let (y0, y1) = (at(2_300_000), at(mm(8)));
+            wall(&mut b2, (mm(4), y0.min(y1)), (mm(13), y0.max(y1)));
+            let mut edit = BoardEdit { new_tracks, ..BoardEdit::default() };
+            tune_lengths(&b2, &mut edit);
+            let out = after(&b2, &edit);
+            worst.extend(check_constraints(&out));
+            let drc = ferroute_drc::check(&out, &DrcConfig::default());
+            assert_eq!(drc.introduced().count(), 0, "{:?}", drc.violations);
+        }
+        assert!(worst.is_empty(), "{worst:?}");
+    }
+
+    #[test]
+    fn legs_of_a_meander_are_told_from_plain_runs() {
+        let (_, edit, p, _) = pair(mm(1));
+        let on = |a, b| {
+            on_a_leg(&edit.new_tracks, &Track { start: a, end: b, ..edit.new_tracks[0].clone() })
+        };
+        assert!(!on(pt10(100, 50), pt10(200, 50)), "rest of the run");
+        assert!(on(pt10(100, 50), pt10(100, 60)), "a leg");
+        assert!(on(pt10(100, 60), pt10(200, 60)), "a top");
+        assert_eq!(edit.new_tracks[0].net, p);
+    }
+
+    #[test]
+    fn a_pair_at_its_pin_pitch_is_meandered_at_that_pitch() {
+        let (board, mut edit, ids) = long_and_short_pair();
+        // Pair B runs 0.7 mm apart (gap 0.45 mm), as between fine-pitch pins.
+        for t in edit.new_tracks.iter_mut().filter(|t| t.net == ids[3]) {
+            t.start.y += 250_000;
+            t.end.y += 250_000;
+        }
+        tune_lengths(&board, &mut edit);
+        let out = after(&board, &edit);
+        let l = net_lengths(&out);
+        assert!((l[ids[0].idx()] - l[ids[2].idx()]).abs() <= mm(1) / 2);
+        let m = ferroute_drc::pairs::pair_metrics(&out, &board.diff_pairs[1]).expect("routed");
+        assert_eq!((m.min_gap, m.max_gap), (Some(450_000), Some(450_000)));
+        assert!(m.uncoupled() < 400_000, "{m:?}");
+    }
+
+    #[test]
+    fn futile_coupled_meanders_are_removed_from_both_halves() {
+        let (mut board, mut edit, ids) = long_and_short_pair();
+        for net in [ids[2], ids[3]] {
+            board.nets[net.idx()].constraints.length_max = Some(mm(27));
+        }
+        let original = edit.clone();
+        let notes = tune_lengths(&board, &mut edit);
+        assert!(notes.iter().any(|n| n.contains("meanders removed")), "{notes:?}");
+        assert_eq!(edit.new_arcs, original.new_arcs);
+        assert_eq!(net_lengths(&after(&board, &edit)), net_lengths(&after(&board, &original)));
+    }
+
+    #[test]
+    fn existing_copper_that_is_too_short_is_named_not_tuned() {
+        let (mut board, mut edit, ids) = long_and_short_pair();
+        let (new, old): (Vec<Track>, Vec<Track>) =
+            edit.new_tracks.drain(..).partition(|t| t.net == ids[0] || t.net == ids[1]);
+        board.tracks = old.into_iter().map(|t| Track { origin: Origin::Existing, ..t }).collect();
+        edit.new_tracks = new;
+        let before = edit.clone();
+        let notes = tune_lengths(&board, &mut edit);
+        assert_eq!(edit, before);
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(
+            notes[0].contains("--ripup-nets 'B_P'") && notes[0].contains("5.75 mm"),
+            "{notes:?}"
+        );
+    }
+
     /// 4-layer board, two nets of equal physical length (20 mm): P is all on F.Cu, N runs
     /// 10 mm on In1.Cu between two through vias (slower stripline + 2 barrels).
     fn inner_layer_pair() -> (Board, BoardEdit, NetId, NetId) {

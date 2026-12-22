@@ -31,6 +31,7 @@ pub mod lns;
 pub mod meander;
 pub mod negotiate;
 pub mod pairgeom;
+pub mod pairmeander;
 pub mod pairsec;
 pub mod pairskew;
 pub mod pairstub;
