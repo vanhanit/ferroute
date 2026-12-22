@@ -1103,8 +1103,9 @@ fn missing_per_net(c: &ferroute_drc::Connectivity) -> std::collections::BTreeMap
     m
 }
 
-/// Re-stitch rounds after a refill that disconnects pour pads.
-const RESTITCH_ROUNDS: u32 = 2;
+/// Re-stitch rounds after a refill that disconnects pour pads. Only a cap: a round is kept
+/// only if it connects more pads, and the first one that does not ends the loop.
+const RESTITCH_ROUNDS: u32 = 8;
 
 /// Nets whose unconnected-pad count grew from `before` to `after`, sorted.
 fn grown_nets(

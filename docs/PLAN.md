@@ -42,7 +42,7 @@ Not looked at today, although an expert would check them on every board:
 
 | # | Step | Method |
 |---|---|---|
-| B1 | **More re-stitch rounds** (measured: passport 5 → 3 open) | The loop runs while it gains, up to 8 rounds instead of 2. Benchmarks pending |
+| B1 | ✅ **More re-stitch rounds** (measured: passport 5 → 3 open) | The loop runs while it gains, up to 8 rounds instead of 2; ci unchanged |
 | B2 | **Learned blockers** | Remember which nets block a failed connection, and rip exactly those together (conflict learning, as in SAT solvers) instead of choosing neighbours by distance |
 | B3 | **Fine-pitch escape** (#12) | Order and layer of all pins of a part solved at once as a minimum-cost flow, instead of net by net |
 | B4 | **Exact small windows** (#23) | The last open connections solved exactly (SAT or ILP) in a small window. It also proves when a window has no solution, so a part must move |
@@ -66,7 +66,7 @@ fast, so C5 and C6 need timing on a machine with a real GPU.
 
 ## Order
 
-1. B1: finish and merge.
+1. ✅ B1: merged.
 2. A1, together with C1 (both only measure).
 3. C2: it makes every later experiment cheaper.
 4. A2, A3, A4.
