@@ -40,7 +40,8 @@ when moving one resistor half a millimetre would open a channel. ferroute combin
   apply conservatively and are reported.
 * **Copper pours:** zones are exact obstacles; other-net pours are refilled around the
   routed copper (`--no-refill-zones` to keep them as obstacles); a **ground via beside each layer change
-  of a fast net** for its return current (`--no-return-vias` turns it off); dog-bone **plane fan-out**
+  of a fast net** for its return current (`--no-return-vias` turns it off); **fast nets go round gaps and
+  splits in their reference plane** where the way round is short; dog-bone **plane fan-out**
   vias inside the net's own fill.
 * **BGA escape planning** and optional **blind / buried / micro vias** (`--via-types`);
   **via-in-pad** (`--allow-via-in-pad`, filled and capped) and `--micro-in-pad` are opt-in,
