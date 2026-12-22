@@ -111,7 +111,7 @@ fn pads_holding(board: &Board, net: NetId, diameter: Coord, fs: &[Point]) -> Vec
 /// clearance on shared layers, hole-to-hole, copper-to-hole both ways, board edge and
 /// no-via keep-outs; additionally it may neither touch nor sit within the clearance of
 /// same-net copper outside `own` (the segments being rebuilt), and never covers a pad.
-fn via_legal(
+pub(crate) fn via_legal(
     st: &Statics<'_>,
     dynamic: &Dynamic,
     via: &Via,

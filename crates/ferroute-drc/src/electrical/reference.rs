@@ -91,7 +91,7 @@ pub fn check(board: &Board, planes: &Planes<'_>, cfg: &AuditConfig) -> Vec<Findi
             });
         }
     }
-    out.extend(layer_changes(board, planes, cfg));
+    out.extend(unserved(board, planes, cfg));
     out
 }
 
@@ -177,9 +177,27 @@ fn reference_at(planes: &Planes<'_>, layer: LayerId, p: Point) -> Option<(LayerI
     })
 }
 
-fn layer_changes(board: &Board, planes: &Planes<'_>, cfg: &AuditConfig) -> Vec<Finding> {
+/// A layer change of a fast net between two reference planes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LayerChange {
+    pub net: NetId,
+    pub level: Level,
+    /// Index into `Board::vias`.
+    pub via: usize,
+    /// Outermost signal layers that meet at the via.
+    pub layers: (LayerId, LayerId),
+    /// Reference plane of each: layer and net.
+    pub planes: ((LayerId, NetId), (LayerId, NetId)),
+    /// A via between the two planes (of one net), or a capacitor (of two nets), is close
+    /// enough to carry the return current.
+    pub served: bool,
+}
+
+/// Every layer change of a fast net at which the return current changes planes.
+#[must_use]
+pub fn layer_changes(board: &Board, planes: &Planes<'_>, cfg: &AuditConfig) -> Vec<LayerChange> {
     let mut out = Vec::new();
-    for v in &board.vias {
+    for (via, v) in board.vias.iter().enumerate() {
         let Some(level) = fast(board, v.net) else { continue };
         let mut layers: Vec<LayerId> = board
             .tracks
@@ -193,52 +211,71 @@ fn layer_changes(board: &Board, planes: &Planes<'_>, cfg: &AuditConfig) -> Vec<F
         if top == bottom {
             continue;
         }
-        let (Some((la, na)), Some((lb, nb))) =
+        let (Some(a), Some(b)) =
             (reference_at(planes, top, v.pos), reference_at(planes, bottom, v.pos))
         else {
             continue; // no plane at all: reported as a reference gap
         };
-        if (la, na) == (lb, nb) {
+        if a == b {
             continue;
         }
-        let (check_ok, limit, what) = if na == nb {
+        let served = if a.1 == b.1 {
             let near = |p: Point| p.dist(v.pos) <= coord(cfg.return_via);
-            let joined = board.vias.iter().any(|w| {
-                w.net == na && w.layers.contains(la) && w.layers.contains(lb) && near(w.pos)
+            board.vias.iter().any(|w| {
+                w.net == a.1 && w.layers.contains(a.0) && w.layers.contains(b.0) && near(w.pos)
             }) || board.pad_ids().any(|p| {
                 let pad = board.pad(p);
-                pad.net == na
-                    && pad.layers.contains(la)
-                    && pad.layers.contains(lb)
+                pad.net == a.1
+                    && pad.layers.contains(a.0)
+                    && pad.layers.contains(b.0)
                     && near(board.pad_position(p))
-            });
-            (joined, cfg.return_via, format!("no {} via", name(board, na)))
+            })
         } else {
-            let joined = bridging_cap(board, na, nb, v.pos, cfg.return_cap);
-            let (a, b) = (name(board, na), name(board, nb));
-            (joined, cfg.return_cap, format!("no capacitor between {a} and {b}"))
+            bridging_cap(board, a.1, b.1, v.pos, cfg.return_cap)
         };
-        if !check_ok {
-            out.push(Finding {
-                level,
-                check: Check::ReturnVia,
-                net: v.net,
-                at: v.pos,
-                layer: None,
-                value: 0.0,
-                limit: mm(coord(limit)),
-                message: format!(
-                    "net {} changes from {} to {} with {what} within {:.1} mm for the return \
-                     current",
-                    name(board, v.net),
-                    layer_name(board, top),
-                    layer_name(board, bottom),
-                    mm(coord(limit))
-                ),
-            });
-        }
+        out.push(LayerChange {
+            net: v.net,
+            level,
+            via,
+            layers: (top, bottom),
+            planes: (a, b),
+            served,
+        });
     }
     out
+}
+
+fn unserved(board: &Board, planes: &Planes<'_>, cfg: &AuditConfig) -> Vec<Finding> {
+    layer_changes(board, planes, cfg)
+        .into_iter()
+        .filter(|c| !c.served)
+        .map(|c| {
+            let (na, nb) = (c.planes.0.1, c.planes.1.1);
+            let (limit, what) = if na == nb {
+                (cfg.return_via, format!("no {} via", name(board, na)))
+            } else {
+                let (a, b) = (name(board, na), name(board, nb));
+                (cfg.return_cap, format!("no capacitor between {a} and {b}"))
+            };
+            let limit = mm(coord(limit));
+            Finding {
+                level: c.level,
+                check: Check::ReturnVia,
+                net: c.net,
+                at: board.vias[c.via].pos,
+                layer: None,
+                value: 0.0,
+                limit,
+                message: format!(
+                    "net {} changes from {} to {} with {what} within {limit:.1} mm for the \
+                     return current",
+                    name(board, c.net),
+                    layer_name(board, c.layers.0),
+                    layer_name(board, c.layers.1),
+                ),
+            }
+        })
+        .collect()
 }
 
 /// `true` if a two-pad part joins nets `a` and `b` within `reach` of `p`.

@@ -39,7 +39,8 @@ when moving one resistor half a millimetre would open a channel. ferroute combin
   and diff-pair gap rules, `max` limits, `hole_to_hole`, severities; unsupported conditions
   apply conservatively and are reported.
 * **Copper pours:** zones are exact obstacles; other-net pours are refilled around the
-  routed copper (`--no-refill-zones` to keep them as obstacles); dog-bone **plane fan-out**
+  routed copper (`--no-refill-zones` to keep them as obstacles); a **ground via beside each layer change
+  of a fast net** for its return current (`--no-return-vias` turns it off); dog-bone **plane fan-out**
   vias inside the net's own fill.
 * **BGA escape planning** and optional **blind / buried / micro vias** (`--via-types`);
   **via-in-pad** (`--allow-via-in-pad`, filled and capped) and `--micro-in-pad` are opt-in,
@@ -238,7 +239,8 @@ lattice and never ends at a higher weighted quality cost than a lattice run, whi
 `[routing] core = "lattice"` in `--rules`, the flag wins),
 `--allow-via-in-pad`, `--no-via-in-exposed-pads` (also `[routing] via_in_exposed_pads = false`),
 `--no-via-in-test-pads` (test pads take unfilled vias by default; also `[routing] via_in_test_pads = false`),
-`--teardrops`, `--no-refill-zones`.
+`--teardrops`, `--no-refill-zones`,
+`--no-return-vias`.
 
 ## Benchmarks
 

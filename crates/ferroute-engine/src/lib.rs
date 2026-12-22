@@ -47,6 +47,11 @@ pub struct PipelineConfig {
     /// How pours are recomputed when `refill_zones` is on.
     #[serde(default)]
     pub fill: FillMode,
+    /// Adds a via of the plane net beside each new layer change of a fast net whose return
+    /// current would otherwise have no short way between the planes
+    /// (`ferroute_router::returnvia`).
+    #[serde(default = "default_true")]
+    pub return_vias: bool,
     /// Builds a deadline when a [`run`] starts (e.g. "15 minutes from now" for one seed of
     /// a portfolio); it is combined with `router.deadline`. The clock lives with the
     /// caller. Never by default.
@@ -101,6 +106,7 @@ impl Default for PipelineConfig {
             failed_net_weight: 6.0,
             refill_zones: true,
             fill: FillMode::Refill,
+            return_vias: true,
             run_deadline: RunDeadline::default(),
         }
     }
@@ -388,6 +394,9 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
     } else {
         run_passes(board, cfg)?
     };
+    if cfg.return_vias {
+        add_return_vias(&mut res);
+    }
     res.timed_out = deadline.expired();
     if res.timed_out {
         tracing::warn!("deadline reached: returning the best result so far");
@@ -404,6 +413,64 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
         "pipeline done"
     );
     Ok(res)
+}
+
+/// Gives the finished board's fast layer changes a return via each
+/// ([`ferroute_router::returnvia`]): all of them, or else those that the oracle accepts one
+/// by one. A via is kept only if the board has no new violation and no more open
+/// connections with its pours cut back around it.
+fn add_return_vias(res: &mut PipelineResult) {
+    let mut refilled = vec![false; res.board_after.zones.len()];
+    for (zi, _) in &res.edit.zone_fills {
+        refilled[*zi as usize] = true;
+    }
+    let audit = ferroute_drc::electrical::AuditConfig::default();
+    let vias = ferroute_router::returnvia::return_vias(&res.board_after, &refilled, &audit);
+    if vias.is_empty() {
+        return;
+    }
+    let mut kept = 0;
+    if try_vias(res, &refilled, &vias) {
+        kept = vias.len();
+    } else if vias.len() > 1 {
+        kept = vias.iter().filter(|v| try_vias(res, &refilled, std::slice::from_ref(v))).count();
+    }
+    if kept > 0 {
+        res.metrics.vias += kept;
+        res.route.vias += kept;
+        res.rule_notes.push(format!(
+            "{kept} via(s) added beside layer changes of fast nets for the return current"
+        ));
+    }
+}
+
+/// Adds `vias` to the result if its board stays as legal and as connected as it is.
+fn try_vias(res: &mut PipelineResult, refilled: &[bool], vias: &[ferroute_board::Via]) -> bool {
+    let mut b = res.board_after.clone();
+    b.vias.extend_from_slice(vias);
+    for (z, &r) in b.zones.iter_mut().zip(refilled) {
+        z.yields = r;
+    }
+    // Only cuts the finished fills, so repairs of starved reliefs stay as they are.
+    let mut fills = ferroute_drc::refill::refill_zones(&b).fills;
+    fills.retain(|(zi, _)| refilled[*zi as usize]);
+    b.apply(&BoardEdit { zone_fills: fills.clone(), ..BoardEdit::default() });
+    for z in &mut b.zones {
+        z.yields = false;
+    }
+    let drc = ferroute_drc::check(&b, &DrcConfig::default());
+    let issues = ferroute_drc::rules::check_constraints(&b);
+    if drc.introduced().count() > res.metrics.introduced_violations
+        || drc.violations.len() > res.metrics.total_violations
+        || drc.connectivity.connections_missing > res.metrics.connections_missing
+        || issues.len() > res.constraint_issues.len()
+    {
+        return false;
+    }
+    res.edit.new_vias.extend_from_slice(vias);
+    merge_fills(&mut res.edit.zone_fills, &fills);
+    (res.board_after, res.drc, res.constraint_issues) = (b, drc, issues);
+    true
 }
 
 /// Selection key of a finished pass, smaller is better: open connections of critical

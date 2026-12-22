@@ -31,7 +31,7 @@ Not looked at today, although an expert would check them on every board:
 | # | Step | Method | Result to look for |
 |---|---|---|---|
 | A1 | ✅ **Electrical audit** (report only, `ferroute check`) | Exact clipping of each trace against the plane fill next to it; sweep line over parallel traces, coupling ≈ length / (1 + (s/h)²); nearest ground via at each layer change; capacitor distance to each supply pin (loop area: A6) | A list per finding with error, warning and note counts per board. Everything below is judged by it, so it comes first |
-| A2 | **Return paths** | Search cost for leaving the reference plane; missing ground vias placed as a set-cover problem (fewest vias that serve every layer change) | Fast nets cross no plane gaps |
+| A2 | **Return paths** | ✅ Missing ground vias placed as a set-cover problem (fewest vias that serve every layer change, `router::returnvia`). Open: search cost for leaving the reference plane | Fast nets cross no plane gaps |
 | A3 | **Wire spreading** | Traces keep their order; free space is shared out by a system of difference constraints (longest paths in a constraint graph, as in VLSI compaction), in exact integers | Less crosstalk and more margin at the same length and via count |
 | A4 | **Pair lead-ins** | Pair trunk that starts where the two halves can meet, with separate leads around far-apart pads and termination parts; reuses the coupled meanders | More coupled length on Ethernet and USB. Passport's TD± cannot couple today |
 | A5 | **Power pours** | Narrowest neck between source and load: widest path on the pour's triangulation. Then voltage drop: resistor mesh over fills and vias, conjugate gradients | Necks widened and vias added where current needs them |

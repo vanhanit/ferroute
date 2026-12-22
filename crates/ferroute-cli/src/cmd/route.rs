@@ -170,6 +170,10 @@ pub struct RouteArgs {
     /// to routed copper and their stored fill is recomputed around it).
     #[arg(long)]
     pub no_refill_zones: bool,
+    /// Do not add ground vias beside the layer changes of fast nets (default: one is added
+    /// where the return current has no way between two planes within 2 mm).
+    #[arg(long)]
+    pub no_return_vias: bool,
     /// How pours are recomputed: `generate` (default) builds the fill from the board alone
     /// so removed copper heals; `refill` cuts the stored fill around new copper.
     #[arg(long, value_enum, default_value = "generate")]
@@ -524,6 +528,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
         }),
         lns_rounds: a.lns_rounds,
         refill_zones: !a.no_refill_zones,
+        return_vias: !a.no_return_vias,
         fill: match a.fill {
             FillArg::Refill => ferroute_engine::FillMode::Refill,
             FillArg::Generate => ferroute_engine::FillMode::Generate,

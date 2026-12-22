@@ -183,6 +183,7 @@ pub fn run(c: &IpcCommand) -> Result<ExitCode> {
                 micro_in_pad: false,
                 teardrops: *teardrops,
                 no_refill_zones: false,
+                no_return_vias: false,
                 fill: super::route::FillArg::Generate,
                 ripup_all: *ripup_all,
                 ripup_nets: ripup_nets.clone(),
