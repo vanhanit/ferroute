@@ -4,7 +4,7 @@
 //! Negotiated A\* paths can contain stair-steps and jogs. This pass replaces a sub-path
 //! between two of its nodes by a *straight* or *two-segment octilinear* lattice
 //! connection (one 45° run + one 0°/90° run) whenever that connection is legal for the
-//! net and strictly cheaper (length + bend penalties). The result stays on the lattice
+//! net and strictly cheaper (length + bend penalties, gaps in a fast net's plane priced as in the search). The result stays on the lattice
 //! (every vertex is a lattice node, every segment is 0°/45°/90°), so the separation
 //! theorem keeps applying; the caller re-reserves the route and keeps it only if it
 //! creates no conflict (INV-ROUTE-1).
@@ -14,6 +14,7 @@
 use crate::grid::{Grid, NodeIdx, forward_slot};
 use crate::junction::step_dir;
 use crate::legality::{ClassLegality, allows};
+use crate::pour::PourView;
 use crate::search::{Costs, turn_cost};
 use ferroute_board::NetId;
 use ferroute_geom::Dir8;
@@ -29,12 +30,14 @@ fn cost(
     prev: Option<Dir8>,
     next: Option<Dir8>,
     c: &Costs,
+    pour: Option<PourView<'_>>,
 ) -> Option<f32> {
     let mut total = 0.0f32;
     let mut last = prev;
     for w in nodes.windows(2) {
         let d = step_dir(grid, w[0], w[1])?;
-        total += if d.is_diagonal() { std::f32::consts::SQRT_2 } else { 1.0 };
+        let len = if d.is_diagonal() { std::f32::consts::SQRT_2 } else { 1.0 };
+        total += len * (1.0 + pour.map_or(0.0, |p| p.bare_pen(w[1])));
         total += turn_cost(c, last, d)?;
         last = Some(d);
     }
@@ -161,6 +164,7 @@ pub fn smooth_path(
     costs: &Costs,
     start: Option<Dir8>,
     end: Option<Dir8>,
+    pour: Option<PourView<'_>>,
 ) -> Vec<NodeIdx> {
     if path.len() < 3 {
         return path.to_vec();
@@ -186,13 +190,13 @@ pub fn smooth_path(
                 continue;
             }
             let next = heading_after(grid, path, j, end);
-            let Some(old) = cost(grid, &path[i..=j], prev, next, costs) else { continue };
+            let Some(old) = cost(grid, &path[i..=j], prev, next, costs, pour) else { continue };
             let mut best: Option<(f32, Vec<NodeIdx>)> = None;
             for cand in candidates(grid, leg, net, path[i], path[j]) {
                 let mut seq = Vec::with_capacity(cand.len() + 1);
                 seq.push(path[i]);
                 seq.extend_from_slice(&cand);
-                if let Some(c) = cost(grid, &seq, prev, next, costs)
+                if let Some(c) = cost(grid, &seq, prev, next, costs, pour)
                     && c + 1e-4 < old
                     && best.as_ref().is_none_or(|b| c < b.0)
                 {

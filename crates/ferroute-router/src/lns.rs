@@ -20,6 +20,7 @@ use crate::detour;
 use crate::plan::default_pitch;
 use crate::{RouteError, RouteOutcome, RouterConfig, prepare, route_prepared_if, splitmix64};
 use ferroute_board::{ArcTrack, Board, BoardEdit, LayerSet, NetId, Origin, PadId, Track, Via};
+use ferroute_drc::electrical::reference::plane_gap_um;
 use ferroute_drc::{DrcConfig, check, quality};
 use ferroute_geom::rng::Rng;
 use ferroute_geom::{Coord, Hull, Point, Rect};
@@ -109,11 +110,13 @@ pub struct Metrics {
     pub near_pad_bends: usize,
     pub excess_um: u64,
     pub wire_um: u64,
+    /// Fast nets' copper without a reference plane.
+    pub gap_um: u64,
 }
 
 impl Metrics {
     #[allow(clippy::cast_possible_truncation)]
-    fn arr(&self) -> [u64; 8] {
+    fn arr(&self) -> [u64; 9] {
         [
             self.failed as u64,
             self.vias as u64,
@@ -123,6 +126,7 @@ impl Metrics {
             self.near_pad_bends as u64,
             self.excess_um,
             self.wire_um,
+            self.gap_um,
         ]
     }
 
@@ -151,6 +155,7 @@ pub fn measure(board: &Board, edit: &BoardEdit, failed: &[NetId]) -> Metrics {
         near_pad_bends: quality::near_pad_bends(&after).len(),
         excess_um: detour::excess_um(&detour::net_detours(board, edit), failed),
         wire_um,
+        gap_um: plane_gap_um(&after),
     }
 }
 
@@ -759,7 +764,7 @@ pub fn improve(
 /// lower is better: failed nets, vias, slivers, right angles, via jogs, near-pad bends,
 /// s-jogs, self-overlaps and wirelength (µm).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Figures(pub [u64; 9]);
+pub struct Figures(pub [u64; 10]);
 
 impl Figures {
     /// The figures of a result's statistics.
@@ -776,6 +781,7 @@ impl Figures {
             s.s_jogs as u64,
             s.self_overlaps as u64,
             (s.wirelength_nm / 1e3).round() as u64,
+            s.plane_gap_um,
         ])
     }
 
@@ -795,18 +801,19 @@ impl Figures {
             audit.s_jogs as u64,
             audit.self_overlaps as u64,
             m.wire_um,
+            m.gap_um,
         ])
     }
 
     /// By how much each figure exceeds `rival`'s.
-    fn excess(&self, rival: &Self) -> [u64; 9] {
+    fn excess(&self, rival: &Self) -> [u64; 10] {
         std::array::from_fn(|i| self.0[i].saturating_sub(rival.0[i]))
     }
 
     /// Whether `self` is within `rival` on every figure (no worse anywhere).
     #[must_use]
     pub fn within(&self, rival: &Self) -> bool {
-        self.excess(rival) == [0; 9]
+        self.excess(rival) == [0; 10]
     }
 
     /// Is `self` closer to `rival` than `current` is? Its excess over the rival is a Pareto
@@ -964,7 +971,7 @@ pub fn cross_toward(
     };
     // Every count but connectivity belongs to one net: each net's change is measured once.
     let used: Vec<usize> = parts.iter().flatten().copied().collect();
-    let measured: Vec<[i64; 9]> = used
+    let measured: Vec<[i64; 10]> = used
         .par_iter()
         .map(|&i| {
             let (edit, failed) = take(&[diff[i]]);
@@ -973,12 +980,12 @@ pub fn cross_toward(
             std::array::from_fn(|k| f.0[k] as i64 - base.0[k] as i64)
         })
         .collect();
-    let mut delta = vec![[0i64; 9]; diff.len()];
+    let mut delta = vec![[0i64; 10]; diff.len()];
     for (&i, d) in used.iter().zip(measured) {
         delta[i] = d;
     }
-    let sum = |nets: &[usize]| -> [i64; 9] {
-        let mut f = [0i64; 9];
+    let sum = |nets: &[usize]| -> [i64; 10] {
+        let mut f = [0i64; 10];
         for &i in nets {
             for (a, b) in f.iter_mut().zip(&delta[i]) {
                 *a += b;
@@ -988,8 +995,8 @@ pub fn cross_toward(
     };
     // Each part's options: the sets of its nets that may come from `donor` (closed under
     // `needs`), the whole part when it is too large to enumerate; dominated ones dropped.
-    let options_of = |p: &[usize], whole: bool| -> Vec<(Vec<usize>, [i64; 9])> {
-        let mut opts: Vec<(Vec<usize>, [i64; 9])> = vec![(Vec::new(), [0; 9])];
+    let options_of = |p: &[usize], whole: bool| -> Vec<(Vec<usize>, [i64; 10])> {
+        let mut opts: Vec<(Vec<usize>, [i64; 10])> = vec![(Vec::new(), [0; 10])];
         if whole || p.len() > CROSS_MAX_PART_NETS {
             opts.push((p.to_vec(), sum(p)));
         } else {
@@ -1002,8 +1009,8 @@ pub fn cross_toward(
                 }
             }
         }
-        let dominated = |a: &[i64; 9], b: &[i64; 9]| a.iter().zip(b).all(|(x, y)| x >= y);
-        let mut keep: Vec<(Vec<usize>, [i64; 9])> = Vec::new();
+        let dominated = |a: &[i64; 10], b: &[i64; 10]| a.iter().zip(b).all(|(x, y)| x >= y);
+        let mut keep: Vec<(Vec<usize>, [i64; 10])> = Vec::new();
         for (set, d) in opts {
             if !keep.iter().any(|(_, e)| dominated(&d, e)) {
                 keep.retain(|(_, e)| !dominated(e, &d));
@@ -1012,9 +1019,9 @@ pub fn cross_toward(
         }
         keep
     };
-    let mut options: Vec<Vec<(Vec<usize>, [i64; 9])>> =
+    let mut options: Vec<Vec<(Vec<usize>, [i64; 10])>> =
         parts.iter().map(|p| options_of(p, false)).collect();
-    let combos = |o: &[Vec<(Vec<usize>, [i64; 9])>]| {
+    let combos = |o: &[Vec<(Vec<usize>, [i64; 10])>]| {
         o.iter().try_fold(1usize, |n, v| n.checked_mul(v.len()).filter(|&n| n <= CROSS_MAX_MIXES))
     };
     if combos(&options).is_none() {
@@ -1024,16 +1031,17 @@ pub fn cross_toward(
         return out;
     }
     #[allow(clippy::cast_possible_wrap)]
-    let cost = |f: &[i64; 9]| {
-        f[0] * 1_000_000_000 + f[1] * 4000 + f[2..8].iter().sum::<i64>() * 2000 + f[8]
+    let cost = |f: &[i64; 10]| {
+        let gap = crate::PLANE_GAP_WEIGHT as i64;
+        f[0] * 1_000_000_000 + f[1] * 4000 + f[2..8].iter().sum::<i64>() * 2000 + f[8] + f[9] * gap
     };
     #[allow(clippy::cast_possible_wrap)]
-    let r: [i64; 9] = std::array::from_fn(|k| rival.0[k] as i64);
+    let r: [i64; 10] = std::array::from_fn(|k| rival.0[k] as i64);
     let mut pick = vec![0usize; options.len()];
     let mut best: Option<(i64, Vec<usize>)> = None;
     loop {
         #[allow(clippy::cast_possible_wrap)]
-        let mut f: [i64; 9] = std::array::from_fn(|k| base.0[k] as i64);
+        let mut f: [i64; 10] = std::array::from_fn(|k| base.0[k] as i64);
         for (o, &k) in options.iter().zip(&pick) {
             for (a, b) in f.iter_mut().zip(&o[k].1) {
                 *a += b;
@@ -1101,7 +1109,7 @@ fn same_copper(a: &BoardEdit, b: &BoardEdit, net: NetId) -> bool {
 /// improvement of its own figures (closer to all zeros).
 fn toward(board: &Board, out: &RouteOutcome, m: &Metrics, rival: &Figures) -> Accept {
     let current = Figures::of(board, &out.edit, m);
-    let rival = if current.within(rival) { Figures([0; 9]) } else { *rival };
+    let rival = if current.within(rival) { Figures([0; 10]) } else { *rival };
     Accept::Toward { rival, current }
 }
 
@@ -1210,6 +1218,7 @@ pub(crate) fn refresh_stats(board: &Board, out: &mut RouteOutcome, m: &Metrics) 
     s.near_pad_bends = m.near_pad_bends;
     s.slivers = m.slivers;
     s.via_jogs = m.via_jogs;
+    s.plane_gap_um = m.gap_um;
     s.wirelength_nm = out.edit.new_tracks.iter().map(|t| t.start.dist(t.end)).sum::<f64>() + 0.0;
     s.detour_excess_mm = m.excess_um as f64 / 1000.0;
 }
@@ -1270,15 +1279,15 @@ mod tests {
         got.sort_by_key(key);
         assert_eq!(got, want);
         // No mix can reach all-zero figures: `out` comes back as it was.
-        let none = super::cross_toward(&board, out.clone(), &Figures([0; 9]), &donor);
+        let none = super::cross_toward(&board, out.clone(), &Figures([0; 10]), &donor);
         assert_eq!(none.edit, out.edit);
         assert_eq!(none.stats.lns_accepted, 0);
     }
 
     /// Figures in the guard's order: failed, vias, slivers, right angles, via jogs,
-    /// near-pad bends, s-jogs, self-overlaps, wirelength (µm).
+    /// near-pad bends, s-jogs, self-overlaps, wirelength and plane gaps (µm).
     fn f(vias: u64, s_jogs: u64, wire_um: u64) -> Figures {
-        Figures([0, vias, 0, 0, 0, 0, s_jogs, 0, wire_um])
+        Figures([0, vias, 0, 0, 0, 0, s_jogs, 0, wire_um, 0])
     }
 
     #[test]
@@ -1362,8 +1371,9 @@ mod tests {
             s_jogs: 7,
             self_overlaps: 8,
             wirelength_nm: 1_234_567.0,
+            plane_gap_um: 9,
             ..crate::RouteStats::default()
         };
-        assert_eq!(Figures::of_stats(&s), Figures([1, 2, 3, 4, 5, 6, 7, 8, 1235]));
+        assert_eq!(Figures::of_stats(&s), Figures([1, 2, 3, 4, 5, 6, 7, 8, 1235, 9]));
     }
 }

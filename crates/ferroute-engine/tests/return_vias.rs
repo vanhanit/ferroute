@@ -9,8 +9,8 @@ use ferroute_drc::electrical::{AuditConfig, Check, audit};
 use ferroute_engine::{PipelineConfig, run};
 use ferroute_geom::{Point, Polygon, Rect};
 
-/// A fast net from the front to the back of a 4-layer board with ground on both inner layers.
-fn board() -> Board {
+/// A fast net from the front to `far` of a 4-layer board with ground on both inner layers.
+fn board(far: Side) -> Board {
     let mut b = BoardBuilder::new(mm(30), mm(20), 4);
     let (gnd, fast) = (b.net("GND"), b.net("FAST"));
     let pad = |net| {
@@ -23,7 +23,7 @@ fn board() -> Board {
         }]
     };
     b.footprint("R1", pt10(60, 100), 0.0, Side::Front, &pad(fast));
-    b.footprint("R2", pt10(240, 100), 0.0, Side::Back, &pad(fast));
+    b.footprint("R2", pt10(240, 100), 0.0, far, &pad(fast));
     let mut board = b.build();
     board.nets[fast.idx()].constraints.frequency_hz = Some(100_000_000);
     for l in [1, 2] {
@@ -49,13 +49,27 @@ fn board() -> Board {
     board
 }
 
+/// The default pipeline sends a fast net round a slot in its only plane.
+#[test]
+fn a_fast_net_keeps_to_its_plane() {
+    let mut board = board(Side::Front);
+    board.zones.truncate(1);
+    let slot = [(5, 5), (140, 5), (140, 140), (165, 140), (165, 5), (295, 5), (295, 195), (5, 195)];
+    board.zones[0].fills[0].polys = vec![Polygon::new(slot.map(|(x, y)| pt10(x, y)).to_vec())];
+    let r = run(&board, &PipelineConfig::default()).expect("routes");
+    assert!(r.metrics.drc_clean && r.metrics.connections_missing == 0);
+    assert_eq!(r.route.plane_gap_um, 0);
+    let found = audit(&r.board_after, &AuditConfig::default());
+    assert!(found.iter().all(|f| f.check != Check::ReferenceGap), "{found:?}");
+}
+
 fn returns_missing(b: &Board) -> usize {
     audit(b, &AuditConfig::default()).iter().filter(|f| f.check == Check::ReturnVia).count()
 }
 
 #[test]
 fn a_fast_layer_change_gets_its_return_via() {
-    let board = board();
+    let board = board(Side::Back);
     let off = run(&board, &PipelineConfig { return_vias: false, ..PipelineConfig::default() })
         .expect("routes");
     assert_eq!((off.metrics.connections_missing, returns_missing(&off.board_after)), (0, 1));

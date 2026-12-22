@@ -540,7 +540,7 @@ const COMPLETION_COPPER_PCT: u32 = 10;
 /// - completes more connections with no more per-net rule issues and at most
 ///   [`COMPLETION_COPPER_PCT`] more copper (vias and defects may grow), or
 /// - is no worse on any count the flip rule checks (`docs/TOPO.md`: open connections,
-///   per-net rule issues, wirelength, vias and every defect count) and strictly better on
+///   per-net rule issues, wirelength, vias, plane gaps of fast nets and every defect count) and strictly better on
 ///   at least one.
 ///
 /// Where no candidate wins this way after every refinement, the trade-off with the lowest
@@ -556,11 +556,13 @@ fn topo_wins(topo: &PipelineResult, lat: &PipelineResult) -> bool {
         && t.constraint_issues <= l.constraint_issues
         && t.wirelength_mm <= l.wirelength_mm
         && t.vias <= l.vias
+        && topo.route.plane_gap_um <= lat.route.plane_gap_um
         && td.iter().zip(&ld).all(|(a, b)| a <= b);
     let better = t.connections_missing < l.connections_missing
         || t.constraint_issues < l.constraint_issues
         || t.wirelength_mm < l.wirelength_mm
         || t.vias < l.vias
+        || topo.route.plane_gap_um < lat.route.plane_gap_um
         || td.iter().zip(&ld).any(|(a, b)| a < b);
     t.drc_clean && (more_complete || (no_worse && better))
 }

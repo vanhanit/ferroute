@@ -22,13 +22,8 @@ struct Gap {
     ends: Vec<Point>,
 }
 
-/// Checks the return path of every fast net.
-#[must_use]
-pub fn check(board: &Board, planes: &Planes<'_>, cfg: &AuditConfig) -> Vec<Finding> {
-    let mut out = Vec::new();
-    if planes.is_empty() {
-        return out;
-    }
+/// Straight pieces of every net's tracks and arcs, by net and layer.
+fn runs(board: &Board) -> BTreeMap<(NetId, LayerId), Vec<(Point, Point)>> {
     let mut runs: BTreeMap<(NetId, LayerId), Vec<(Point, Point)>> = BTreeMap::new();
     for t in &board.tracks {
         runs.entry((t.net, t.layer)).or_default().push((t.start, t.end));
@@ -38,7 +33,86 @@ pub fn check(board: &Board, planes: &Planes<'_>, cfg: &AuditConfig) -> Vec<Findi
         let v = runs.entry((a.net, a.layer)).or_default();
         v.extend(pts.windows(2).map(|w| (w[0], w[1])));
     }
-    for ((net, layer), segs) in runs {
+    runs
+}
+
+/// The unintended reference gaps and plane splits of fast nets, for passes that move or
+/// compare copper.
+pub struct Exposure<'a> {
+    board: &'a Board,
+    planes: Planes<'a>,
+    fast: Vec<bool>,
+    max_gap: f64,
+}
+
+impl std::fmt::Debug for Exposure<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Exposure").field("planes", &self.planes).finish_non_exhaustive()
+    }
+}
+
+impl<'a> Exposure<'a> {
+    /// `None` where no net is fast or the board has no plane.
+    #[must_use]
+    pub fn of(board: &'a Board) -> Option<Self> {
+        let nets = 0..u32::try_from(board.nets.len()).unwrap_or(u32::MAX);
+        let fast: Vec<bool> = nets.map(|n| fast(board, NetId(n)).is_some()).collect();
+        if !fast.contains(&true) {
+            return None;
+        }
+        let planes = Planes::of(board);
+        let max_gap = coord(AuditConfig::default().max_gap);
+        (!planes.is_empty()).then_some(Self { board, planes, fast, max_gap })
+    }
+
+    fn gaps(&self, net: NetId, layer: LayerId, segs: &[(Point, Point)]) -> Vec<Gap> {
+        if !self.fast.get(net.idx()).copied().unwrap_or(false) {
+            return Vec::new();
+        }
+        let mut v = gaps(self.board, &self.planes, &self.planes.references(layer), segs);
+        v.retain(|g| !g.intended && (g.nets.len() > 1 || g.length > self.max_gap));
+        v
+    }
+
+    /// What a gap counts for: its length, and a split between two planes at least as much as
+    /// the longest gap that is let pass, however narrow the slit.
+    fn weight(&self, g: &Gap) -> f64 {
+        if g.nets.len() > 1 { g.length.max(self.max_gap) } else { g.length }
+    }
+
+    /// Length (nm) of the polyline `pts` that has no reference plane.
+    #[must_use]
+    pub fn bare(&self, net: NetId, layer: LayerId, pts: &[Point]) -> f64 {
+        let segs: Vec<(Point, Point)> = pts.windows(2).map(|w| (w[0], w[1])).collect();
+        self.gaps(net, layer, &segs).iter().map(|g| self.weight(g)).sum()
+    }
+
+    /// Length (nm) of all fast nets' copper on the board that has no reference plane.
+    #[must_use]
+    pub fn total(&self) -> f64 {
+        let runs = runs(self.board);
+        runs.iter()
+            .flat_map(|((n, l), segs)| self.gaps(*n, *l, segs))
+            .map(|g| self.weight(&g))
+            .sum()
+    }
+}
+
+/// Length (µm) of `board`'s fast nets without a reference plane ([`Exposure::total`]).
+#[must_use]
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+pub fn plane_gap_um(board: &Board) -> u64 {
+    Exposure::of(board).map_or(0, |x| (x.total() / 1e3).round() as u64)
+}
+
+/// Checks the return path of every fast net.
+#[must_use]
+pub fn check(board: &Board, planes: &Planes<'_>, cfg: &AuditConfig) -> Vec<Finding> {
+    let mut out = Vec::new();
+    if planes.is_empty() {
+        return out;
+    }
+    for ((net, layer), segs) in runs(board) {
         let Some(level) = fast(board, net) else { continue };
         let refs = planes.references(layer);
         // Total length, places and longest stretch, by whether the gap is intended.

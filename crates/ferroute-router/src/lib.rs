@@ -199,6 +199,10 @@ pub struct RouterConfig {
     /// another net ([`pour`]); `0` disables the term.
     #[serde(default = "default_pour_cost")]
     pub pour_track_cost: f32,
+    /// Extra cost factor of a fast net's track where it has no ground or supply plane beside
+    /// it ([`pour`]); `0` disables the term.
+    #[serde(default = "default_plane_gap_cost")]
+    pub plane_gap_cost: f32,
     /// Regions of pour layers to avoid (from a diagnosed pour split, see [`pour`]).
     #[serde(default)]
     pub pour_avoid: Vec<pour::PourAvoid>,
@@ -217,6 +221,10 @@ pub struct RouterConfig {
     /// state so far is finished (gate, post-passes) and returned. Never by default.
     #[serde(skip)]
     pub deadline: deadline::Deadline,
+}
+
+const fn default_plane_gap_cost() -> f32 {
+    4.0
 }
 
 const fn default_pour_cost() -> f32 {
@@ -298,6 +306,7 @@ impl Default for RouterConfig {
             escape: default_escape(),
             escape_rings: default_escape_rings(),
             pour_track_cost: default_pour_cost(),
+            plane_gap_cost: default_plane_gap_cost(),
             pour_avoid: Vec::new(),
             stitch_nets: Vec::new(),
             batch: None,
@@ -351,6 +360,9 @@ pub struct RouteStats {
     pub slivers: usize,
     /// Vias at which traces jog (bend next to the via or a bent layer change).
     pub via_jogs: usize,
+    /// Copper of fast nets without a ground or supply plane beside it (µm).
+    #[serde(default)]
+    pub plane_gap_um: u64,
     pub wirelength_nm: f64,
     pub negotiation: NegotiationStats,
     pub accel_backend: String,
@@ -396,18 +408,23 @@ pub struct RouteStats {
 pub const VIA_COST_UM: u64 = 4_000;
 /// Weight of one routing-quality defect (sliver, right angle, via jog, pad-edge bend).
 pub const DEFECT_COST_UM: u64 = 2_000;
+/// Weight of a fast net's copper without a reference plane, on top of its length.
+pub const PLANE_GAP_WEIGHT: u64 = 4;
 
 impl RouteStats {
     /// One weighted cost an expert would use (µm, lower is better): wire length plus a few
     /// millimetres per via and per quality defect (sliver, right angle, via jog, pad-edge
-    /// bend). Vias and defects are not worth any amount of extra wire.
+    /// bend), and [`PLANE_GAP_WEIGHT`] times the length of fast nets over gaps in their
+    /// reference plane. Vias and defects are not worth any amount of extra wire.
     #[must_use]
     pub fn quality_cost_um(&self) -> u64 {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let wl = (self.wirelength_nm / 1e3) as u64;
         let defects =
             (self.slivers + self.right_angle_bends + self.via_jogs + self.near_pad_bends) as u64;
-        wl + self.vias as u64 * VIA_COST_UM + defects * DEFECT_COST_UM
+        wl + self.vias as u64 * VIA_COST_UM
+            + defects * DEFECT_COST_UM
+            + self.plane_gap_um * PLANE_GAP_WEIGHT
     }
 }
 
@@ -766,6 +783,7 @@ pub(crate) struct Measured {
     pub(crate) near_pad_bends: usize,
     pub(crate) slivers: usize,
     pub(crate) via_jogs: usize,
+    pub(crate) plane_gap_um: u64,
     pub(crate) via_in_pad: usize,
     pub(crate) topo: topology::Audit,
 }
@@ -778,6 +796,7 @@ pub(crate) fn measure(original: &Board, edit: &BoardEdit) -> Measured {
         near_pad_bends: ferroute_drc::quality::near_pad_bends(&after).len(),
         slivers: ferroute_drc::quality::slivers(&after).len(),
         via_jogs: ferroute_drc::quality::via_jogs(&after).len(),
+        plane_gap_um: ferroute_drc::electrical::reference::plane_gap_um(&after),
         via_in_pad: edit
             .new_vias
             .iter()
@@ -1318,7 +1337,7 @@ pub(crate) fn route_prepared_if(
         costs: base_costs,
         margin: cfg.margin,
         vm: vm.clone(),
-        pour: pour::build(grid, board, cfg.pour_track_cost, &cfg.pour_avoid),
+        pour: pour::build(grid, board, cfg.pour_track_cost, &cfg.pour_avoid, cfg.plane_gap_cost),
         batch: cfg.batch,
     };
     let t1 = Instant::now();
@@ -1438,8 +1457,15 @@ pub(crate) fn route_prepared_if(
     }
     let polished = polish(original, &routed, cfg, open);
     let gate_ms = t2.elapsed().as_secs_f64() * 1e3;
-    let Measured { right_angle_bends, near_pad_bends, slivers, via_jogs, via_in_pad, topo } =
-        measure(original, &polished);
+    let Measured {
+        right_angle_bends,
+        near_pad_bends,
+        slivers,
+        via_jogs,
+        plane_gap_um,
+        via_in_pad,
+        topo,
+    } = measure(original, &polished);
     // `original` already holds the pair stage's copper.
     let after = {
         let mut b = original.clone();
@@ -1484,6 +1510,7 @@ pub(crate) fn route_prepared_if(
         near_pad_bends,
         slivers,
         via_jogs,
+        plane_gap_um,
         wirelength_nm: edit.new_tracks.iter().map(|t| t.start.dist(t.end)).sum::<f64>() + 0.0,
         negotiation: nstats,
         accel_backend: accel_name.clone(),

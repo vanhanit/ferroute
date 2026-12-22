@@ -1226,6 +1226,7 @@ fn route_own(
             near_pad_bends: m.near_pad_bends,
             slivers: m.slivers,
             via_jogs: m.via_jogs,
+            plane_gap_um: m.plane_gap_um,
             wirelength_nm: edit.new_tracks.iter().map(|t| t.start.dist(t.end)).sum::<f64>(),
             escape_balls: escapes.len(),
             escape_vias: escapes.iter().map(|e| e.vias.len()).sum(),

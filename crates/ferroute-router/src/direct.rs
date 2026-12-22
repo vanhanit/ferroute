@@ -48,6 +48,7 @@ pub fn direct_links(
     // Pads already joined through a stored copper pour need no link.
     let joined = if board.zones.is_empty() { Vec::new() } else { crate::pad_islands(board) };
     let fills = ferroute_drc::zones::fill_polys(board);
+    let exposure = ferroute_drc::electrical::reference::Exposure::of(board);
     let mut out = Vec::new();
     for (n, pads) in pads_by_net.iter().enumerate().skip(1) {
         if pads.len() < 2 {
@@ -80,6 +81,10 @@ pub fn direct_links(
                 let Some(&layer) = layers.iter().find(|l| common & (1 << l.0) != 0) else {
                     continue;
                 };
+                // Over a gap in its plane a fast net is left to the search, which prices it.
+                if exposure.as_ref().is_some_and(|x| x.bare(net, layer, &[ca, cb]) > 0.0) {
+                    continue;
+                }
                 let hull = Hull::capsule(ca, cb, cg.track_radius);
                 if allows(obs.classify_track(&hull, layer, cg), net) {
                     cands.push((v.norm2(), ia, ib, layer, d));

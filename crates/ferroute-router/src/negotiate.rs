@@ -782,6 +782,14 @@ pub fn negotiate(
     let mut attempted: Vec<bool> = vec![false; jobs.len()];
     let mut stats = NegotiationStats::default();
     let rho = plan.max_radius() + 1;
+    // A fast net with a gap in its plane near its straight way sees the way round it too.
+    if let Some(pour) = cfg.pour.as_ref() {
+        for (m, job) in margins.iter_mut().zip(jobs) {
+            if pour.has_gap(grid, job.net, inflate(job.tbox, *m, grid)) {
+                *m = (*m).max(crate::pour::way_round(grid));
+            }
+        }
+    }
     let full_margin = grid.nx.max(grid.ny);
     let mut pres_fac = cfg.pres_fac_first;
     for iter in 0..cfg.max_iterations {
@@ -953,6 +961,7 @@ pub fn negotiate(
                         &job.costs,
                         head_at(p[0]).map(Dir8::opposite),
                         head_at(p[p.len() - 1]),
+                        cfg.pour.as_ref().map(|c| crate::pour::PourView::new(c, job.net)),
                     )
                 })
                 .collect();

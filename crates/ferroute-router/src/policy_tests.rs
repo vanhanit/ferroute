@@ -214,3 +214,80 @@ fn zero_via_pair_stays_on_one_layer_or_is_reported() {
         || !out.failed.is_empty();
     assert!(coupled || reported, "{:?}", out.stats);
 }
+
+/// Ground on In1 with a slot 3 mm wide from the top edge to 24 of 30 mm, and one net whose
+/// straight line crosses it.
+fn slotted_board(fast: bool, slot: (i64, i64)) -> Board {
+    let mut b = BoardBuilder::new(mm(40), mm(30), 4);
+    let (gnd, s) = (b.net("GND"), b.net("S0"));
+    b.smd2("R1", pt10(80, 180), 0.0, NetId::NONE, s);
+    b.smd2("R2", pt10(310, 180), 0.0, s, NetId::NONE);
+    let mut board = b.build();
+    if fast {
+        board.nets[s.idx()].constraints.frequency_hz = Some(100_000_000);
+    }
+    let mut z = zone(gnd, 1, 40, 30, true);
+    let (x0, x1) = slot;
+    let at = |x, y| pt10(x, y);
+    z.fills[0].polys[0] = Polygon::new(vec![
+        at(3, 3),
+        at(x0, 3),
+        at(x0, 240),
+        at(x1, 240),
+        at(x1, 3),
+        at(397, 3),
+        at(397, 297),
+        at(3, 297),
+    ]);
+    board.zones.push(z);
+    board
+}
+
+/// Millimetres of track without a plane beside it, and in total.
+fn bare_and_total(board: &Board, cost: f32) -> (f64, f64) {
+    use ferroute_drc::electrical::planes::Planes;
+    let out = route(board, &RouterConfig { plane_gap_cost: cost, ..cfg() }).expect("routes");
+    assert!(out.failed.is_empty());
+    let planes = Planes::of(board);
+    let (mut bare, mut total) = (0.0, 0.0);
+    for t in &out.edit.new_tracks {
+        let len = t.start.dist(t.end) / 1e6;
+        total += len;
+        for s in planes.stretches(&planes.references(t.layer), t.start, t.end) {
+            if s.net.is_none() {
+                bare += (s.t1 - s.t0) * len;
+            }
+        }
+    }
+    (bare, total)
+}
+
+#[test]
+fn a_fast_net_goes_round_a_gap_in_its_plane() {
+    let slot = (180, 210);
+    let (bare, direct) = bare_and_total(&slotted_board(true, slot), 0.0);
+    assert!((bare - 3.0).abs() < 0.1, "straight across without the cost: {bare}");
+    let (bare, total) = bare_and_total(&slotted_board(true, slot), 4.0);
+    // Less than a lattice step over the slot's corner is no gap.
+    assert!(bare < 0.45 && total < direct + 10.0, "round the slot: {bare} of {total} mm");
+    // A net that is not fast does not pay.
+    let (bare, total) = bare_and_total(&slotted_board(false, slot), 4.0);
+    assert!((bare - 3.0).abs() < 0.1 && (total - direct).abs() < 0.1);
+}
+
+#[test]
+fn a_gap_the_board_asks_for_costs_nothing() {
+    let mut board = slotted_board(true, (180, 210));
+    let direct = bare_and_total(&board, 0.0);
+    board.keepouts.push(ferroute_board::Keepout {
+        area: Polygon::from_rect(Rect::new(pt10(175, 0), pt10(215, 245))),
+        layers: board.all_layers(),
+        no_tracks: false,
+        no_vias: false,
+        no_pads: false,
+        no_footprints: false,
+        no_pours: true,
+        owner: None,
+    });
+    assert_eq!(bare_and_total(&board, 4.0), direct);
+}

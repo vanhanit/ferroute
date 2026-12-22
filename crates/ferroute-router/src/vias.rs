@@ -245,6 +245,7 @@ fn rebuilds(
         for cand in octilinear_paths(a, p) {
             // A bend exactly on a pad centre would enter the pad off its axes.
             if cand[1..cand.len() - 1].iter().any(|q| st.pads_at.contains_key(q))
+                || st.exposes(ch, &ch.pts[i..], &cand)
                 || !st.admissible(dynamic, ch, i, n, &cand)
             {
                 continue;

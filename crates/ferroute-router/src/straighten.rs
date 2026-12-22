@@ -20,6 +20,7 @@
 
 use crate::access::{entry_dirs, octilinear_paths};
 use ferroute_board::{Board, BoardEdit, LayerId, LayerSet, NetId, PadId, Track};
+use ferroute_drc::electrical::reference::Exposure;
 use ferroute_drc::quality::{ViaTrace, avoidable_pad_bend, is_sliver, polylines_jog, wrap_hit};
 use ferroute_drc::{BucketGrid, CopperItem, DrcConfig, ItemRef, check, copper_items};
 use ferroute_geom::{Coord, Hull, Point, Rect, orient};
@@ -209,6 +210,8 @@ pub(crate) struct Statics<'a> {
     pub(crate) relaxed: bool,
     /// Refuse shortcuts that make a via of their chain jog (see [`Opts::via_lines`]).
     pub(crate) via_lines: bool,
+    /// Reference gaps of fast nets: no shortcut may lengthen them.
+    exposure: Option<Exposure<'a>>,
 }
 
 /// The segment window being replaced and what is exempt from the same-net checks.
@@ -344,7 +347,16 @@ impl<'a> Statics<'a> {
             hidden: None,
             relaxed: false,
             via_lines: true,
+            exposure: Exposure::of(base),
         }
+    }
+
+    /// Does `cand` run farther without a reference plane than `old`, which it replaces?
+    pub(crate) fn exposes(&self, ch: &Chain, old: &[Point], cand: &[Point]) -> bool {
+        self.exposure.as_ref().is_some_and(|x| {
+            let bare = x.bare(ch.net, ch.layer, cand);
+            bare > 0.0 && bare > x.bare(ch.net, ch.layer, old)
+        })
     }
 
     /// Hides edit via `k` from all queries: the same answers as a `Statics` built from an
@@ -833,7 +845,9 @@ impl<'a> Statics<'a> {
                         {
                             continue;
                         }
-                        if self.admissible(dynamic, ch, i, j, &cand) {
+                        if !self.exposes(ch, &ch.pts[i..=j], &cand)
+                            && self.admissible(dynamic, ch, i, j, &cand)
+                        {
                             best = Some((k, cand));
                         }
                     }
