@@ -42,6 +42,7 @@ pub mod pour;
 pub mod returnvia;
 pub mod search;
 pub mod smooth;
+pub mod spread;
 pub mod straighten;
 pub mod topo;
 pub mod topology;

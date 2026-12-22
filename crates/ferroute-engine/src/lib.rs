@@ -52,6 +52,10 @@ pub struct PipelineConfig {
     /// (`ferroute_router::returnvia`).
     #[serde(default = "default_true")]
     pub return_vias: bool,
+    /// Move fast traces that run side by side apart where there is room, at the same length
+    /// and via count (`ferroute_router::spread`).
+    #[serde(default = "default_true")]
+    pub spread: bool,
     /// Builds a deadline when a [`run`] starts (e.g. "15 minutes from now" for one seed of
     /// a portfolio); it is combined with `router.deadline`. The clock lives with the
     /// caller. Never by default.
@@ -107,6 +111,7 @@ impl Default for PipelineConfig {
             refill_zones: true,
             fill: FillMode::Refill,
             return_vias: true,
+            spread: true,
             run_deadline: RunDeadline::default(),
         }
     }
@@ -442,6 +447,27 @@ fn add_return_vias(res: &mut PipelineResult) {
             "{kept} via(s) added beside layer changes of fast nets for the return current"
         ));
     }
+}
+
+/// Spreads the edit's fast wires ([`ferroute_router::spread`]) and says what it gained
+/// and by how much (nm) the copper changed.
+fn spread_fast_wires(board: &Board, edit: &mut BoardEdit) -> Option<(String, f64)> {
+    let out = ferroute_router::spread::spread(board, edit);
+    if out.new_tracks == edit.new_tracks {
+        return None;
+    }
+    let coupled = |e: &BoardEdit| {
+        let mut b = board.clone();
+        b.apply(e);
+        #[allow(clippy::cast_precision_loss)]
+        let mm = ferroute_drc::electrical::crosstalk::coupled_um(&b) as f64 / 1e3;
+        mm
+    };
+    let (was, now) = (coupled(edit), coupled(&out));
+    let copper = |e: &BoardEdit| e.new_tracks.iter().map(|t| t.start.dist(t.end)).sum::<f64>();
+    let nm = copper(&out) - copper(edit);
+    *edit = out;
+    Some((format!("fast traces moved apart: coupled length {was:.1} → {now:.1} mm"), nm))
 }
 
 /// Adds `vias` to the result if its board stays as legal and as connected as it is.
@@ -1514,12 +1540,20 @@ fn finish(staged: Staged) -> Result<PipelineResult, RouteError> {
     let mut failed_nets = best.out.failed.clone();
     let (pair_vias, pair_nm) =
         drop_uncoupled_pairs(&policy_board, &mut edit, &mut failed_nets, &mut rule_notes);
+    let mut spread_nm = 0.0;
+    if cfg.spread
+        && let Some((note, nm)) = spread_fast_wires(&policy_board, &mut edit)
+    {
+        rule_notes.push(note);
+        spread_nm = nm;
+    }
     let mut board_after = policy_board.clone();
     board_after.apply(&edit);
     let mut refill_disconnects = false;
     let mut pour_splits: Vec<ferroute_drc::refill::PourSplit> = Vec::new();
     let mut disconnected_nets: Vec<NetId> = Vec::new();
-    let (mut via_delta, mut wl_delta_nm) = (-i64::try_from(pair_vias).unwrap_or(0), -pair_nm);
+    let (mut via_delta, mut wl_delta_nm) =
+        (-i64::try_from(pair_vias).unwrap_or(0), spread_nm - pair_nm);
     let refill_of = |b: &Board| {
         let mut r = match cfg.fill {
             FillMode::Refill => ferroute_drc::refill::refill_zones(b),

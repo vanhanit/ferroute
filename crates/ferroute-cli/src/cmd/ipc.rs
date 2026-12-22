@@ -184,6 +184,7 @@ pub fn run(c: &IpcCommand) -> Result<ExitCode> {
                 teardrops: *teardrops,
                 no_refill_zones: false,
                 no_return_vias: false,
+                no_spread: false,
                 fill: super::route::FillArg::Generate,
                 ripup_all: *ripup_all,
                 ripup_nets: ripup_nets.clone(),

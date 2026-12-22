@@ -359,6 +359,27 @@ impl<'a> Statics<'a> {
         })
     }
 
+    /// Counts a slide must leave alone: slivers, near-pad bends, bends, right angles, pad
+    /// wraps and via jogs with `cand` in place of the vertices `i..=j` of `ch`.
+    pub(crate) fn defects(
+        &self,
+        dynamic: &Dynamic,
+        ch: &Chain,
+        i: usize,
+        j: usize,
+        cand: &[Point],
+    ) -> [u32; 6] {
+        let n = ch.pts.len() - 1;
+        let prev = i.checked_sub(1).map(|k| ch.pts[k]);
+        let next = (j < n).then(|| ch.pts[j + 1]);
+        let sl = self.slivers(dynamic, ch, i, j, cand);
+        let s = score(self.base, ch, prev, cand, next, sl);
+        let ends = [ch.pts[0], ch.pts[n]];
+        let wraps = self.wraps(ch, ends.map(|p| self.end_pad(ch, p)), i, j, cand);
+        let vias = ends.map(|p| self.end_via(dynamic, ch, p));
+        [s.0, s.1, s.2, s.3, wraps, Self::via_jogs(ch, &vias, i, j, cand)]
+    }
+
     /// Hides edit via `k` from all queries: the same answers as a `Statics` built from an
     /// edit without that via (item order inside a query may differ; every consumer is
     /// order-independent).
@@ -650,7 +671,7 @@ impl<'a> Statics<'a> {
     }
 
     /// The pad of `ch`'s net and layer centred on `p`, if any.
-    fn end_pad(&self, ch: &Chain, p: Point) -> Option<PadId> {
+    pub(crate) fn end_pad(&self, ch: &Chain, p: Point) -> Option<PadId> {
         self.pads_at.get(&p)?.iter().copied().find(|&id| {
             let pad = self.base.pad(id);
             pad.net == ch.net && pad.layers.contains(ch.layer)
@@ -658,7 +679,7 @@ impl<'a> Statics<'a> {
     }
 
     /// The diameter of a same-net via of `ch`'s layer centred on `p`.
-    fn via_diameter(&self, ch: &Chain, p: Point) -> Option<Coord> {
+    pub(crate) fn via_diameter(&self, ch: &Chain, p: Point) -> Option<Coord> {
         self.vias_at.get(&p)?.iter().find_map(|&(net, layers, dia)| {
             (net == ch.net && layers.contains(ch.layer)).then_some(dia)
         })
