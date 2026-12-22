@@ -320,6 +320,10 @@ edge.
   violation, connectivity and acid-trap counts do not get worse, and the bumps keep the
   net's clearance to its own other copper. Widths never change. Whatever cannot be
   tuned stays reported.
+  When both halves of a differential pair are short, they are lengthened together first
+  (`router::pairmeander`): the halves follow one rounded square wave a pair pitch apart, so
+  both gain the same length and the gap stays constant. Where a net stays short, the pass is
+  repeated with other orders of nets, sides and bump heights, and the best result is kept.
 * Next (M2): differential pairs (coupled routing, constant gap, symmetric tuning).
 
 ### 4.8 Topological core (`--core topo`, task #25)
