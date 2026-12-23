@@ -20,14 +20,19 @@
 //! * Criticality: windows of critical failures come first; non-critical failures never rip
 //!   critical nets; in a window critical nets route before the others, and the per-tier
 //!   congestion scale of [`crate::crit`] makes low tiers yield.
+//! * Sideways moves (as in local search for satisfiability): a re-route that left as many
+//!   connections open, but other ones, is no gain, yet the new ones may be easier. When no
+//!   window gains, the search goes on from the latest such result, never twice with the
+//!   same connections open, up to `window_sideways` times in a row without a gain. The
+//!   result is the input, or one with more connections complete.
 //! * Budget: `window_rounds` windows at most, stop after `window_patience` consecutive
-//!   connections without a gain (optional wall-clock cap `window_time_ms`, off by default
+//!   connections without a gain, both counted anew after a sideways move (optional wall-clock cap `window_time_ms`, off by default
 //!   because it makes the result machine dependent).
 //! * Deterministic: fixed candidate order, first accepted order in sequence wins.
 
 use crate::lns::{
-    Accept, Gate, centre, copper_boxes, coupled_free, gate, measure, refresh_stats, replan_topo,
-    replan_with,
+    Accept, Accepted, Gate, centre, copper_boxes, coupled_free, gate, measure, refresh_stats,
+    replan_topo, replan_with,
 };
 use crate::plan::default_pitch;
 use crate::{RouteError, RouteOutcome, RouterConfig};
@@ -124,6 +129,14 @@ fn exposed_end(board: &Board, cfg: &RouterConfig, conn: &Unconnected) -> Option<
     })
 }
 
+/// Which connections a result leaves open.
+fn holes(g: &Gate) -> Vec<(NetId, [Coord; 4])> {
+    let ends = |u: &Unconnected| (u.net, [u.a.x, u.a.y, u.b.x, u.b.y]);
+    let mut v: Vec<_> = g.unconnected.iter().map(ends).collect();
+    v.sort_unstable();
+    v
+}
+
 /// Improves `out` (a routing of `board`) by window re-routes of its missing connections;
 /// see the module docs. Never returns anything worse than `out`.
 ///
@@ -132,103 +145,142 @@ fn exposed_end(board: &Board, cfg: &RouterConfig, conn: &Unconnected) -> Option<
 pub fn improve_windows(
     board: &Board,
     cfg: &RouterConfig,
-    mut out: RouteOutcome,
+    out: RouteOutcome,
 ) -> Result<RouteOutcome, RouteError> {
     let lc = cfg.lns;
     if lc.window_rounds == 0 || out.failed.is_empty() {
         return Ok(out);
     }
-    let pitch = if out.stats.pitch > 0 { out.stats.pitch } else { default_pitch(&board.rules) };
-    let Some(mut cur_gate) = gate(board, &out.edit) else { return Ok(out) };
-    let mut cur_m = measure(board, &out.edit, &out.failed);
-    let start = Instant::now();
-    let over_time =
-        || lc.window_time_ms > 0 && start.elapsed().as_millis() as u64 >= lc.window_time_ms;
-    let mut tried: BTreeSet<Vec<NetId>> = BTreeSet::new();
-    let (mut attempts, mut stuck) = (0u32, 0u32);
-    let mut changed = false;
-    'search: loop {
-        let mut gained = false;
-        for conn in queue(board, &cur_gate) {
-            if stuck >= lc.window_patience
-                || attempts >= lc.window_rounds
-                || over_time()
-                || cfg.deadline.expired()
-            {
-                break 'search;
-            }
-            let mut won = false;
-            // A window of the failed net alone re-routes nothing new, unless its exposed pad
-            // may now take a via.
-            let exposed = exposed_end(board, cfg, &conn);
-            let wcfg = &RouterConfig { exposed_via_pad: exposed, ..cfg.clone() };
-            for &k in &GROWTH {
-                let hood =
-                    hood_of(board, &out, &conn, window_of(&conn, k, pitch), lc.window_max_nets);
-                if hood.len() < 2 - usize::from(exposed.is_some()) {
-                    continue;
+    let Some(first) = gate(board, &out.edit) else { return Ok(out) };
+    let metrics = measure(board, &out.edit, &out.failed);
+    let accepted = out.stats.lns_accepted;
+    let mut search = Search { board, cfg, start: Instant::now(), aside: Vec::new() };
+    let mut best = search.run(Accepted { out, metrics, gate: first })?;
+    let mut seen = BTreeSet::from([holes(&best.gate)]);
+    let mut moves = lc.window_sideways;
+    let mut run = best.out.stats.lns_rounds_run;
+    while moves > 0 && best.gate.missing > 0 && !search.over_time() {
+        let Some(mut next) = search.aside.pop() else { break };
+        if next.gate.missing > best.gate.missing || !seen.insert(holes(&next.gate)) {
+            continue;
+        }
+        moves -= 1;
+        next.out.stats.lns_rounds_run = run;
+        let cand = search.run(next)?;
+        run = cand.out.stats.lns_rounds_run;
+        seen.insert(holes(&cand.gate));
+        if cand.gate.missing < best.gate.missing {
+            tracing::info!(
+                missing_before = best.gate.missing,
+                missing_after = cand.gate.missing,
+                "sideways windows gained"
+            );
+            best = cand;
+            moves = lc.window_sideways;
+        }
+    }
+    best.out.stats.lns_rounds_run = run;
+    if best.out.stats.lns_accepted > accepted {
+        refresh_stats(board, &mut best.out, &best.metrics);
+    }
+    Ok(best.out)
+}
+
+/// The window search of one board.
+struct Search<'a> {
+    board: &'a Board,
+    cfg: &'a RouterConfig,
+    start: Instant,
+    /// Refused re-routes that left as many connections open, latest last.
+    aside: Vec<Accepted>,
+}
+
+impl Search<'_> {
+    fn over_time(&self) -> bool {
+        let cap = self.cfg.lns.window_time_ms;
+        self.cfg.deadline.expired() || (cap > 0 && self.start.elapsed().as_millis() as u64 >= cap)
+    }
+
+    /// Windows from `cur` on until none gains any more.
+    fn run(&mut self, mut cur: Accepted) -> Result<Accepted, RouteError> {
+        let lc = self.cfg.lns;
+        let mut tried: BTreeSet<Vec<NetId>> = BTreeSet::new();
+        let (mut attempts, mut stuck) = (0u32, 0u32);
+        'search: loop {
+            for conn in queue(self.board, &cur.gate) {
+                if stuck >= lc.window_patience || attempts >= lc.window_rounds || self.over_time() {
+                    return Ok(cur);
                 }
-                let mut key = hood.clone();
-                key.sort_unstable();
-                if !tried.insert(key) {
-                    continue;
-                }
-                if attempts >= lc.window_rounds || over_time() {
-                    break;
-                }
-                attempts += 1;
-                out.stats.lns_rounds_run += 1;
-                let t_try = Instant::now();
-                let tries = orders(board, conn.net, &coupled_free(board, &out, &hood));
-                let (m, g) = (&cur_m, &cur_gate);
-                let mut acc =
-                    replan_with(board, wcfg, &out, m, g, &hood, &tries, Accept::Completion)?;
-                if acc.is_none() && cfg.topo.windows {
-                    acc =
-                        replan_topo(board, wcfg, &out, m, g, &hood, conn.net, Accept::Completion)?;
-                }
-                if let Some(acc) = acc {
-                    tracing::info!(
-                        net = conn.net.0,
-                        k,
-                        nets = hood.len(),
-                        missing_before = cur_gate.missing,
-                        missing_after = acc.gate.missing,
-                        ms = t_try.elapsed().as_millis() as u64,
-                        "window accepted"
-                    );
-                    let (run, accepted) = (out.stats.lns_rounds_run, out.stats.lns_accepted + 1);
-                    out = acc.out;
-                    out.stats.lns_rounds_run = run;
-                    out.stats.lns_accepted = accepted;
-                    cur_m = acc.metrics;
-                    cur_gate = acc.gate;
+                if self.reroute(&mut cur, &conn, &mut tried, &mut attempts)? {
                     tried.clear();
-                    won = true;
-                    break;
+                    stuck = 0;
+                    continue 'search;
                 }
-                tracing::info!(
-                    net = conn.net.0,
-                    k,
-                    nets = hood.len(),
-                    ms = t_try.elapsed().as_millis() as u64,
-                    "window rejected"
-                );
+                stuck += 1;
             }
-            if won {
-                gained = true;
-                changed = true;
-                stuck = 0;
+            return Ok(cur);
+        }
+    }
+
+    /// The windows of one missing connection, smallest first, until one gains: `cur` is then
+    /// the new result.
+    fn reroute(
+        &mut self,
+        cur: &mut Accepted,
+        conn: &Unconnected,
+        tried: &mut BTreeSet<Vec<NetId>>,
+        attempts: &mut u32,
+    ) -> Result<bool, RouteError> {
+        let (board, cfg, lc) = (self.board, self.cfg, self.cfg.lns);
+        let pitch = match cur.out.stats.pitch {
+            p if p > 0 => p,
+            _ => default_pitch(&board.rules),
+        };
+        // A window of the failed net alone re-routes nothing new, unless its exposed pad
+        // may now take a via.
+        let exposed = exposed_end(board, cfg, conn);
+        let wcfg = &RouterConfig { exposed_via_pad: exposed, ..cfg.clone() };
+        for &k in &GROWTH {
+            let window = window_of(conn, k, pitch);
+            let hood = hood_of(board, &cur.out, conn, window, lc.window_max_nets);
+            if hood.len() < 2 - usize::from(exposed.is_some()) {
+                continue;
+            }
+            let mut key = hood.clone();
+            key.sort_unstable();
+            if !tried.insert(key) {
+                continue;
+            }
+            if *attempts >= lc.window_rounds || self.over_time() {
                 break;
             }
-            stuck += 1;
+            *attempts += 1;
+            cur.out.stats.lns_rounds_run += 1;
+            let t_try = Instant::now();
+            let tries = orders(board, conn.net, &coupled_free(board, &cur.out, &hood));
+            let mut aside = (lc.window_sideways > 0).then_some(&mut self.aside);
+            let side = aside.as_deref_mut();
+            let mut acc = replan_with(board, wcfg, cur, &hood, &tries, Accept::Completion, side)?;
+            if acc.is_none() && cfg.topo.windows {
+                acc = replan_topo(board, wcfg, cur, &hood, conn.net, aside)?;
+            }
+            tracing::info!(
+                net = conn.net.0,
+                k,
+                nets = hood.len(),
+                missing_before = cur.gate.missing,
+                missing_after = acc.as_ref().map(|a| a.gate.missing),
+                ms = t_try.elapsed().as_millis() as u64,
+                "window {}",
+                if acc.is_some() { "accepted" } else { "rejected" }
+            );
+            if let Some(mut acc) = acc {
+                acc.out.stats.lns_accepted = cur.out.stats.lns_accepted + 1;
+                acc.out.stats.lns_rounds_run = cur.out.stats.lns_rounds_run;
+                *cur = acc;
+                return Ok(true);
+            }
         }
-        if !gained {
-            break;
-        }
+        Ok(false)
     }
-    if changed {
-        refresh_stats(board, &mut out, &cur_m);
-    }
-    Ok(out)
 }

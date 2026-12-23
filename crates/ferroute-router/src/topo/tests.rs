@@ -702,3 +702,32 @@ fn topological_windows_close_what_lattice_windows_leave_open() {
     assert_sound(&board, &out);
     assert_eq!(out.edit, again.edit, "deterministic across thread counts");
 }
+
+/// Sideways windows: no single window of this board completes more, but one that leaves
+/// another connection open instead opens the way to all of them.
+#[test]
+fn sideways_windows_complete_what_gaining_windows_alone_cannot() {
+    use crate::{lns, window};
+    let open = |b: &Board, e: &ferroute_board::BoardEdit| {
+        let mut a = b.clone();
+        a.apply(e);
+        check(&a, &DrcConfig::default()).connectivity.connections_missing
+    };
+    let board = random_board(10, 14, 1);
+    let off = lns::LnsConfig { rounds: 0, window_sideways: 0, ..lns::LnsConfig::default() };
+    let base =
+        RouterConfig { accel: Accel::Cpu, max_iterations: 8, lns: off, ..RouterConfig::default() };
+    let start = crate::route(&board, &base).expect("route");
+    let run = |moves: u32, threads: usize| {
+        let lns = lns::LnsConfig { window_sideways: moves, ..off };
+        let cfg = RouterConfig { lns, ..base.clone() };
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().expect("pool");
+        pool.install(|| window::improve_windows(&board, &cfg, start.clone()).expect("windows"))
+    };
+    assert_eq!(open(&board, &run(0, 4).edit), 3);
+    let (out, again) = (run(8, 1), run(8, 4));
+    assert_eq!(open(&board, &out.edit), 0);
+    assert!(out.failed.is_empty(), "{:?}", out.failed);
+    assert_sound(&board, &out);
+    assert_eq!(out.edit, again.edit, "deterministic across thread counts");
+}

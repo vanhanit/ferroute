@@ -50,6 +50,9 @@ pub struct LnsConfig {
     pub window_patience: u32,
     /// Maximum number of already-routed nets ripped per window.
     pub window_max_nets: usize,
+    /// Sideways moves of the window stage: when no window completes more, it goes on from
+    /// re-routes that left as many connections open elsewhere, at most this often.
+    pub window_sideways: u32,
     /// Wall-clock cap of the window stage in ms (0 = off). Off by default: a time cap makes
     /// the result depend on the machine, the window and patience counts do not.
     pub window_time_ms: u64,
@@ -66,6 +69,7 @@ impl Default for LnsConfig {
             window_rounds: 40,
             window_patience: 8,
             window_max_nets: 12,
+            window_sideways: 8,
             window_time_ms: 0,
         }
     }
@@ -360,6 +364,7 @@ pub(crate) fn fixed_board(board: &Board, cur: &BoardEdit, hood: &[NetId]) -> Boa
 }
 
 /// An accepted improvement.
+#[derive(Clone)]
 pub(crate) struct Accepted {
     pub(crate) out: RouteOutcome,
     pub(crate) metrics: Metrics,
@@ -377,6 +382,8 @@ pub(crate) enum Accept {
     /// More connections complete (never fewer, no critical net loses one); on equal
     /// completion the Pareto rule decides.
     Completion,
+    /// As many connections complete, but other ones: not better, a place to go on from.
+    Sideways,
 }
 
 /// `hood` without the nets of coupled pairs (re-routing one net alone would break the
@@ -452,6 +459,7 @@ fn accepts(
             (better && g.acute <= cur_gate.acute && g.critical_missing <= cur_gate.critical_missing)
                 .then_some(g)
         }
+        Accept::Sideways => gate(board, edit).filter(no_worse),
     }
 }
 
@@ -587,7 +595,7 @@ fn can_accept(
     match mode {
         Accept::Pareto => failed.len() <= cur_m.failed,
         Accept::Toward { .. } => true,
-        Accept::Completion => {
+        Accept::Completion | Accept::Sideways => {
             let mut after = board.clone();
             after.apply(edit);
             let items = ferroute_drc::copper_items(&after);
@@ -599,7 +607,8 @@ fn can_accept(
                 .count();
             critical <= cur_gate.critical_missing
                 && (c.connections_missing < cur_gate.missing
-                    || (c.connections_missing == cur_gate.missing && failed.len() <= cur_m.failed))
+                    || (c.connections_missing == cur_gate.missing
+                        && (mode == Accept::Sideways || failed.len() <= cur_m.failed)))
         }
     }
 }
@@ -653,17 +662,15 @@ fn topo_window_nets(pads: &[usize], hood: Vec<NetId>, own: NetId) -> Vec<NetId> 
 ///
 /// # Errors
 /// [`RouteError`] from the router.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn replan_topo(
     board: &Board,
     cfg: &RouterConfig,
-    cur: &RouteOutcome,
-    cur_m: &Metrics,
-    cur_gate: &Gate,
+    now: &Accepted,
     hood: &[NetId],
     own: NetId,
-    mode: Accept,
+    side: Option<&mut Vec<Accepted>>,
 ) -> Result<Option<Accepted>, RouteError> {
+    let Accepted { out: cur, metrics: cur_m, gate: cur_gate } = now;
     let pads: Vec<usize> = board.pads_by_net().iter().map(Vec::len).collect();
     let hood = topo_window_nets(&pads, coupled_free(board, cur, hood), own);
     if hood.is_empty() {
@@ -681,22 +688,43 @@ pub(crate) fn replan_topo(
     sub.topo.windows = false;
     sub.topo.rounds = 1;
     let cand = crate::topo::route(&fixed, &sub)?;
-    Ok(accept_reroute(board, cur, cur_m, cur_gate, &hood, &cand, mode))
+    let Some(side) = side else {
+        return Ok(accept_reroute(board, cur, cur_m, cur_gate, &hood, &cand, Accept::Completion));
+    };
+    let acc = accept_reroute(board, cur, cur_m, cur_gate, &hood, &cand, Accept::Sideways);
+    Ok(acc.and_then(|a| better_or_aside(a, cur_m, cur_gate, side)))
+}
+
+/// `a` if it completes more than the current result (or as much with a Pareto gain),
+/// else it goes to `side`.
+fn better_or_aside(
+    a: Accepted,
+    cur_m: &Metrics,
+    cur_gate: &Gate,
+    side: &mut Vec<Accepted>,
+) -> Option<Accepted> {
+    if a.gate.missing < cur_gate.missing || a.metrics.improves_on(cur_m) {
+        return Some(a);
+    }
+    side.push(a);
+    None
 }
 
 /// Re-routes `hood` in each of the priority orders `tries` (nets not in `hood` are dropped
-/// from them); returns the first result accepted under `mode`, in sequence.
-#[allow(clippy::too_many_arguments)]
+/// from them); returns the first result accepted under `mode`, in sequence. With `side`,
+/// `mode` is [`Accept::Completion`], and refused results with as many connections open go
+/// there.
 pub(crate) fn replan_with(
     board: &Board,
     cfg: &RouterConfig,
-    cur: &RouteOutcome,
-    cur_m: &Metrics,
-    cur_gate: &Gate,
+    now: &Accepted,
     hood: &[NetId],
     tries: &[Vec<NetId>],
     mode: Accept,
+    mut side: Option<&mut Vec<Accepted>>,
 ) -> Result<Option<Accepted>, RouteError> {
+    let Accepted { out: cur, metrics: cur_m, gate: cur_gate } = now;
+    let mode = if side.is_some() { Accept::Sideways } else { mode };
     // Coupled pairs stay as built.
     let hood = coupled_free(board, cur, hood);
     let hood = hood.as_slice();
@@ -728,8 +756,13 @@ pub(crate) fn replan_with(
         let results: Vec<Result<Option<Accepted>, RouteError>> =
             batch.par_iter().map(&eval).collect();
         for r in results {
-            if let Some(acc) = r? {
-                return Ok(Some(acc));
+            let Some(acc) = r? else { continue };
+            let acc = match side.as_deref_mut() {
+                Some(side) => better_or_aside(acc, cur_m, cur_gate, side),
+                None => Some(acc),
+            };
+            if acc.is_some() {
+                return Ok(acc);
             }
         }
     }
@@ -1133,7 +1166,7 @@ enum Grafts<'a> {
 fn rounds(
     board: &Board,
     cfg: &RouterConfig,
-    mut out: RouteOutcome,
+    out: RouteOutcome,
     salt: u64,
     kinds: &[Kind],
     grafts: Grafts<'_>,
@@ -1141,13 +1174,14 @@ fn rounds(
 ) -> Result<(RouteOutcome, Option<Metrics>), RouteError> {
     let lc = cfg.lns;
     let pitch = if out.stats.pitch > 0 { out.stats.pitch } else { default_pitch(&board.rules) };
-    let Some(mut cur_gate) = gate(board, &out.edit) else { return Ok((out, None)) };
-    let mut cur_m = measure(board, &out.edit, &out.failed);
-    let mut accept = mode(&out, &cur_m);
+    let Some(first) = gate(board, &out.edit) else { return Ok((out, None)) };
+    let metrics = measure(board, &out.edit, &out.failed);
+    let mut accept = mode(&out, &metrics);
+    let mut cur = Accepted { out, metrics, gate: first };
     let mut rng = Rng::new(splitmix64(cfg.seed ^ salt));
     let mut tried: BTreeSet<Vec<NetId>> = BTreeSet::new();
     let mut fails = 0u32;
-    let (rounds, patience) = lc.budget(cur_gate.total);
+    let (rounds, patience) = lc.budget(cur.gate.total);
     for round in 0..rounds {
         let Some(rule) = accept else { break };
         if fails >= patience || cfg.deadline.expired() {
@@ -1155,7 +1189,7 @@ fn rounds(
         }
         let kind = kinds[round as usize % kinds.len()];
         let mut seen = BTreeSet::new();
-        let cands: Vec<Vec<NetId>> = candidates(kind, board, &out, pitch, lc.max_neighbourhood)
+        let cands: Vec<Vec<NetId>> = candidates(kind, board, &cur.out, pitch, lc.max_neighbourhood)
             .into_iter()
             .filter(|h| {
                 let mut key = h.clone();
@@ -1172,33 +1206,32 @@ fn rounds(
         let mut key = hood.clone();
         key.sort_unstable();
         tried.insert(key);
-        out.stats.lns_rounds_run += 1;
+        cur.out.stats.lns_rounds_run += 1;
         let replanned = if let Grafts::Only(_) = grafts {
             None
         } else {
-            let tries = orders(board, &out, &coupled_free(board, &out, hood));
-            replan_with(board, cfg, &out, &cur_m, &cur_gate, hood, &tries, rule)?
+            let tries = orders(board, &cur.out, &coupled_free(board, &cur.out, hood));
+            replan_with(board, cfg, &cur, hood, &tries, rule, None)?
         };
         let acc = replanned.or_else(|| match grafts {
             Grafts::None => None,
-            Grafts::Fallback(d) => graft(board, &out, &cur_m, &cur_gate, hood, d, rule, false),
-            Grafts::Only(d) => graft(board, &out, &cur_m, &cur_gate, hood, d, rule, true),
+            Grafts::Fallback(d) => {
+                graft(board, &cur.out, &cur.metrics, &cur.gate, hood, d, rule, false)
+            }
+            Grafts::Only(d) => graft(board, &cur.out, &cur.metrics, &cur.gate, hood, d, rule, true),
         });
-        if let Some(acc) = acc {
-            let (run, accepted) = (out.stats.lns_rounds_run, out.stats.lns_accepted + 1);
-            out = acc.out;
-            out.stats.lns_rounds_run = run;
-            out.stats.lns_accepted = accepted;
-            cur_m = acc.metrics;
-            cur_gate = acc.gate;
-            accept = mode(&out, &cur_m);
+        if let Some(mut acc) = acc {
+            acc.out.stats.lns_rounds_run = cur.out.stats.lns_rounds_run;
+            acc.out.stats.lns_accepted = cur.out.stats.lns_accepted + 1;
+            cur = acc;
+            accept = mode(&cur.out, &cur.metrics);
             tried.clear();
             fails = 0;
         } else {
             fails += 1;
         }
     }
-    Ok((out, Some(cur_m)))
+    Ok((cur.out, Some(cur.metrics)))
 }
 
 /// Re-derives the statistics that depend on the copper from `out.edit` (a routing of

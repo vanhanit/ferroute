@@ -402,6 +402,22 @@ the router's own default stay lattice-only (ci records byte-identical).
   therefore stay fixed unless the open connection is theirs (`TOPO_WINDOW_MAX_PADS`).
   This closes two connections fewer, and costs a quarter of the time per call. With every
   net re-routed, `bga_484_6l` did not finish within 1.5 h.
+- ✅ Sideways windows (`LnsConfig::window_sideways`, 8). A window that connects the failed
+  net but opens another connection was refused, although the new one may be easier to
+  close. Local search for satisfiability (WalkSAT) keeps such equal moves. Now, when no
+  window gains any more, the search goes on from the latest refused result with as many
+  connections open, never twice with the same ones open, and stops after 8 such moves
+  without a gain. Only a result with fewer open connections is returned, so nothing gets
+  worse, and boards without open connections do not run it. Random boards on one layer
+  (`random_board`, 8 lattice iterations, open connections in total):
+
+  | boards | windows | gaining only | sideways too | window time |
+  |---|---|---|---|---|
+  | 14 parts, seeds 0–19 | topological | 34 | 29 (3 boards better, none worse) | +30 % |
+  | 24 parts, seeds 0–5 | lattice | 75 | 67 (3 better, none worse) | +48 % |
+
+  Ten times the window budget instead closed 4 on the second set, not 8, at +65 % time.
+  4, 8 and 16 moves gave the same results on 14 and 18 parts. ci records are unchanged.
 - Window budget (the same lattice pipeline with topological windows; runtimes measured
   next to another job, compare within the table only):
 
