@@ -150,37 +150,43 @@ struct Ends {
     window: Rect,
 }
 
-/// Bridge from lattice node `q` (arrived with heading `u`) to the goal: an optional
-/// diagonal that absorbs the lateral offset, then a straight run of at least `lmin`.
+/// Bridge from lattice node `q` (arrived with heading `u`) to the goal: an optional leg 45°
+/// off the goal's direction that absorbs the lateral offset, then a straight run of at least
+/// `lmin`.
 fn finish(probe: &Probe<'_>, e: &Ends, q: Point, u: Dir8) -> Option<(u32, Vec<Point>)> {
     let (mb, tb) = e.goal;
     let t = vec_of(tb);
-    let n = Point::new(-t.y, t.x);
     let rel = mb - q;
-    let (w, v) = (Coord::try_from(rel.dot(t)).ok()?, Coord::try_from(rel.dot(n)).ok()?);
+    // `rel` = `side` steps of `g` (`tb` or one of its neighbours), then `along` steps of `t`.
+    let (g, side, along) = if tb.is_diagonal() {
+        let (x, y) = (rel.x * t.x, rel.y * t.y);
+        let g = if x >= y { Point::new(t.x, 0) } else { Point::new(0, t.y) };
+        (g, (x - y).abs(), x.min(y))
+    } else {
+        let n = Point::new(-t.y, t.x);
+        let (w, v) = (Coord::try_from(rel.dot(t)).ok()?, Coord::try_from(rel.dot(n)).ok()?);
+        (t + n * v.signum(), v.abs(), w - v.abs())
+    };
+    let lmin = if tb.is_diagonal() { e.lmin * 7072 / 10_000 + 1 } else { e.lmin };
+    let run = run_cost(along, tb.is_diagonal(), e.pitch);
     // The first run out of the fan is straight, so no bend may sit at the start itself.
-    if w < e.lmin || (v == 0 && u.turn(tb) > 1) || (v != 0 && q == e.start.0) {
+    if along < lmin || (side == 0 && u.turn(tb) > 1) || (side != 0 && q == e.start.0) {
         return None;
     }
-    if v == 0 {
+    if side == 0 {
         let bend = if u == tb { 0 } else { BEND_COST };
-        return probe.ok(q, mb).then(|| (run_cost(w, false, e.pitch) + bend, vec![mb]));
+        return probe.ok(q, mb).then(|| (run + bend, vec![mb]));
     }
-    let av = v.abs();
-    if av > w - e.lmin {
-        return None;
-    }
-    let g = Dir8::from_vector(t + n * v.signum())?;
+    let g = Dir8::from_vector(g)?;
     if u.turn(g) > 1 {
         return None;
     }
-    let r = q + t * av + n * v;
+    let r = q + vec_of(g) * side;
     if !probe.ok(q, r) || !probe.ok(r, mb) {
         return None;
     }
     let bends = BEND_COST * (u32::from(u != g) + 1);
-    let cost = run_cost(av, true, e.pitch) + run_cost(w - av, false, e.pitch) + bends;
-    Some((cost, vec![r, mb]))
+    Some((run_cost(side, g.is_diagonal(), e.pitch) + run + bends, vec![r, mb]))
 }
 
 /// A* centre-line from the start to the goal of `e`; `None` if no legal route exists.

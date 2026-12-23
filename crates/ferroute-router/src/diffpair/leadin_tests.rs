@@ -207,3 +207,36 @@ fn a_trunk_leaves_room_for_a_via_beside_an_unrouted_pad() {
     assert!(gap(false) < room, "a pad with nothing to connect to needs none");
     assert!(gap(true) >= room, "a via fits between the pad and the pair");
 }
+
+#[test]
+fn a_lead_reaches_a_goal_off_its_lattice_in_octilinear_steps() {
+    // The goal lies off the start's lattice by any amount and is reached along any direction.
+    let b = BoardBuilder::new(mm(20), mm(20), 1).build();
+    let obs = Obstacles::from_board(&b);
+    let cg = ClassGeom {
+        track_width: 150_000,
+        track_radius: 75_000,
+        clearance: 200_000,
+        via_diameter: 600_000,
+        via_radius: 300_000,
+        via_drill: 300_000,
+        micro_diameter: 300_000,
+        micro_drill: 100_000,
+    };
+    let net = NetId(0);
+    let probe = Probe { obs: &obs, avoid: &[], cg, layer: LayerId(0), nets: [net, net] };
+    let start = (Point::new(mm(10), mm(10)), Dir8::ALL[0]);
+    let window = Rect::new(Point::new(mm(5), mm(5)), Point::new(mm(15), mm(15)));
+    for dir in Dir8::ALL {
+        for off in [(12_300, 0), (0, 31_100), (17_100, 40_300), (-22_900, 8_500)] {
+            let goal = (start.0 + Point::new(2_500_000 + off.0, 1_200_000 + off.1), dir);
+            let ends = Ends { start, goal, pitch: 50_000, lmin: 150_000, window };
+            let (_, pts) = centre_line(&probe, &ends).expect("nothing is in the way");
+            assert_eq!(pts.last(), Some(&goal.0));
+            assert!(pts.windows(2).all(|w| (w[1] - w[0]).is_octilinear()), "{dir:?}: {pts:?}");
+            let last = pts[pts.len() - 1] - pts[pts.len() - 2];
+            assert_eq!(dir8(last), Some(dir), "{pts:?}");
+            assert!(last.x.abs().max(last.y.abs()) >= 100_000, "{pts:?}");
+        }
+    }
+}
