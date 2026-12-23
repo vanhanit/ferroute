@@ -28,7 +28,7 @@ use ferroute_board::constraints::{
 use ferroute_board::{ArcTrack, Board, BoardEdit, DiffPair, NetId, Origin, Track, autopair};
 use ferroute_drc::pairs::COUPLING_REACH;
 use ferroute_drc::rules::net_lengths;
-use ferroute_drc::{DrcConfig, quality};
+use ferroute_drc::{CopperItem, DrcConfig, quality};
 use ferroute_geom::{Coord, Hull, Point, Rect, units::nm_to_mm};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -82,6 +82,15 @@ impl Gate {
             missing: drc.connectivity.connections_missing,
             acid: quality::acute_angles(board).len(),
         }
+    }
+
+    /// [`Self::admits`] for a meander of `nets` whose bumps lie in `area`. Almost every refusal
+    /// is a bump too close to other copper, which needs no check of the whole board.
+    fn admits_bumps(&self, board: &Board, nets: &[NetId], area: Rect) -> bool {
+        let bump = |it: &CopperItem| nets.contains(&it.net) && area.intersects(it.bbox);
+        let clash =
+            self.introduced == 0 && ferroute_drc::copper_clash(board, &DrcConfig::default(), bump);
+        !clash && self.admits(board)
     }
 
     fn admits(&self, board: &Board) -> bool {
@@ -211,6 +220,12 @@ fn copper_of(seg: &Track, pieces: &[Piece]) -> (Vec<Track>, Vec<ArcTrack>) {
     (tracks, arcs)
 }
 
+/// Bounding box of some copper.
+fn area_of(tracks: &[Track], arcs: &[ArcTrack]) -> Rect {
+    let hulls = tracks.iter().map(Track::hull).chain(arcs.iter().flat_map(ArcTrack::hulls));
+    hulls.map(|h| h.bbox()).reduce(Rect::union).unwrap_or(Rect::new(Point::ORIGIN, Point::ORIGIN))
+}
+
 /// The tracks of a meander that do not lie on the run `seg` it replaces.
 fn off_run(seg: &Track, meander: &[Track]) -> Vec<Track> {
     let d = seg.end - seg.start;
@@ -321,7 +336,12 @@ fn tune_coupled(
                 let crowded = halves.iter().any(|(_, seg, (tracks, arcs))| {
                     crowds_own_copper(&board, &off_run(seg, tracks), arcs, tracks, arcs)
                 });
-                if crowded || !gate.admits(&board) {
+                let area = halves
+                    .iter()
+                    .map(|(_, _, (tracks, arcs))| area_of(tracks, arcs))
+                    .reduce(Rect::union)
+                    .unwrap_or(p.hull().bbox());
+                if crowded || !gate.admits_bumps(&board, &[p.net, n.net], area) {
                     continue;
                 }
                 *edit = cand;
@@ -468,8 +488,9 @@ fn tune_run(
             cand.new_tracks.splice(i..=i, meander.iter().cloned());
             cand.new_arcs.extend(meander_arcs.iter().cloned());
             let board = after(base, &cand);
+            let area = area_of(&meander, &meander_arcs);
             if crowds_own_copper(&board, &bumps, &meander_arcs, &meander, &meander_arcs)
-                || !gate.admits(&board)
+                || !gate.admits_bumps(&board, &[seg.net], area)
             {
                 continue;
             }

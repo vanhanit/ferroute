@@ -423,11 +423,9 @@ pub fn check(board: &Board, cfg: &DrcConfig) -> DrcReport {
     let items = copper_items(board);
     let mut violations = Vec::new();
     let r = &board.rules;
-    let max_req = r
-        .max_clearance()
+    let max_req = max_copper_clearance(board)
         .max(r.hole_clearance)
         .max(r.effective_hole_to_hole())
-        .max(r.max_custom_min(ConstraintKind::Clearance))
         .max(r.max_custom_min(ConstraintKind::HoleClearance));
     let inflate = (max_req + 1) / 2 + 1;
     let boxes: Vec<Rect> = items.iter().map(|it| it.bbox.inflate(inflate)).collect();
@@ -506,17 +504,48 @@ fn apply_severity(board: &Board, violations: &mut Vec<Violation>) {
     if board.rules.custom.is_empty() {
         return;
     }
-    let ctx = |item: ItemRef, layer: Option<LayerId>| {
-        let c = item_ctx(board, item, net_of(board, item));
-        layer.map_or(c, |l| c.on(l))
-    };
     violations.retain_mut(|v| {
-        let Some(kind) = constraint_of(v.kind) else { return true };
-        let a = ctx(v.a, v.layer);
-        let b = v.b.filter(|b| *b != ItemRef::BoardEdge).map(|b| ctx(b, v.layer));
-        v.severity = board.rules.severity_for(board, kind, &a, b.as_ref());
+        let Some(severity) = severity_of(board, v) else { return true };
+        v.severity = severity;
         !v.severity.is_suppressed()
     });
+}
+
+/// Severity the custom rules give `v` (`None`: no rule kind governs it).
+fn severity_of(board: &Board, v: &Violation) -> Option<Severity> {
+    let ctx = |item: ItemRef| {
+        let c = item_ctx(board, item, net_of(board, item));
+        v.layer.map_or(c, |l| c.on(l))
+    };
+    let kind = constraint_of(v.kind).filter(|_| !board.rules.custom.is_empty())?;
+    let b = v.b.filter(|b| *b != ItemRef::BoardEdge).map(ctx);
+    Some(board.rules.severity_for(board, kind, &ctx(v.a), b.as_ref()))
+}
+
+/// The largest clearance any two copper items of `board` may have to keep.
+fn max_copper_clearance(board: &Board) -> Coord {
+    board.rules.max_clearance().max(board.rules.max_custom_min(ConstraintKind::Clearance))
+}
+
+/// `true` if [`check`] would report an introduced copper error (clearance or short) between
+/// an item `of` selects and any other: for a few items far cheaper than the full check.
+#[must_use]
+pub fn copper_clash(board: &Board, cfg: &DrcConfig, of: impl Fn(&CopperItem) -> bool) -> bool {
+    if !cfg.copper {
+        return false;
+    }
+    let items = copper_items(board);
+    let reach = max_copper_clearance(board) + 1;
+    let is_error =
+        |v: &Violation| v.introduced && severity_of(board, v).is_none_or(|s| s == Severity::Error);
+    items.iter().enumerate().filter(|(_, a)| of(a)).any(|(i, a)| {
+        let near = a.bbox.inflate(reach);
+        items.iter().enumerate().filter(|(_, b)| near.intersects(b.bbox)).any(|(j, b)| {
+            // In the full check's order: a rule may tell the two items apart.
+            let (a, b) = if i < j { (a, b) } else { (b, a) };
+            copper_violation(board, cfg, a, b).as_ref().is_some_and(is_error)
+        })
+    })
 }
 
 fn check_copper(
@@ -528,45 +557,51 @@ fn check_copper(
 ) -> Vec<Violation> {
     grid.pairs(boxes)
         .into_par_iter()
-        .filter_map(|(i, j)| {
-            let (a, b) = (&items[i as usize], &items[j as usize]);
-            if (a.net == b.net && a.net != NetId::NONE) || a.item == b.item {
-                return None;
-            }
-            if !a.layers.intersects(b.layers) {
-                return None;
-            }
-            if cfg.skip_intra_footprint_pads && a.footprint.is_some() && a.footprint == b.footprint
-            {
-                return None;
-            }
-            let req = if board.rules.custom.is_empty() {
-                board.clearance_between(a.net, b.net)
-            } else {
-                board.rules.clearance_for_layers(
-                    board,
-                    &item_ctx(board, a.item, a.net),
-                    &item_ctx(board, b.item, b.net),
-                    LayerSet(a.layers.0 & b.layers.0),
-                )
-            };
-            if !a.hull.clearance_violated(&b.hull, req) {
-                return None;
-            }
-            let overlap = a.hull.clearance_violated(&b.hull, 0);
-            Some(Violation {
-                kind: if overlap { ViolationKind::Short } else { ViolationKind::Clearance },
-                a: a.item,
-                b: Some(b.item),
-                layer: first_common_layer(a.layers, b.layers),
-                at: mid(a.bbox, b.bbox),
-                actual: a.hull.distance(&b.hull),
-                required: req,
-                introduced: a.introduced || b.introduced,
-                severity: Severity::Error,
-            })
-        })
+        .filter_map(|(i, j)| copper_violation(board, cfg, &items[i as usize], &items[j as usize]))
         .collect()
+}
+
+/// The clearance violation between two copper items, if any (severity not yet applied).
+fn copper_violation(
+    board: &Board,
+    cfg: &DrcConfig,
+    a: &CopperItem,
+    b: &CopperItem,
+) -> Option<Violation> {
+    if (a.net == b.net && a.net != NetId::NONE) || a.item == b.item {
+        return None;
+    }
+    if !a.layers.intersects(b.layers) {
+        return None;
+    }
+    if cfg.skip_intra_footprint_pads && a.footprint.is_some() && a.footprint == b.footprint {
+        return None;
+    }
+    let req = if board.rules.custom.is_empty() {
+        board.clearance_between(a.net, b.net)
+    } else {
+        board.rules.clearance_for_layers(
+            board,
+            &item_ctx(board, a.item, a.net),
+            &item_ctx(board, b.item, b.net),
+            LayerSet(a.layers.0 & b.layers.0),
+        )
+    };
+    if !a.hull.clearance_violated(&b.hull, req) {
+        return None;
+    }
+    let overlap = a.hull.clearance_violated(&b.hull, 0);
+    Some(Violation {
+        kind: if overlap { ViolationKind::Short } else { ViolationKind::Clearance },
+        a: a.item,
+        b: Some(b.item),
+        layer: first_common_layer(a.layers, b.layers),
+        at: mid(a.bbox, b.bbox),
+        actual: a.hull.distance(&b.hull),
+        required: req,
+        introduced: a.introduced || b.introduced,
+        severity: Severity::Error,
+    })
 }
 
 fn check_edges(board: &Board, items: &[CopperItem]) -> Vec<Violation> {
