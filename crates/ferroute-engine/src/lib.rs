@@ -1221,6 +1221,78 @@ fn reroute_around_relief(
     Ok(ok.then_some(Rerouted { board: b, edit: e, drc: rep, via_delta, wl_delta_nm }))
 }
 
+/// Cuts `at.pad` free from the written fill of its zone (its relief is starved).
+fn isolate(board: &mut Board, edit: &mut BoardEdit, at: Relief) {
+    let polys = ferroute_drc::refill::isolate_pad(board, at.zi as usize, at.layer, at.pad);
+    let mut fills = board.zones[at.zi as usize].fills.clone();
+    for f in fills.iter_mut().filter(|f| f.layer == at.layer) {
+        f.polys.clone_from(&polys);
+    }
+    merge_fills(&mut edit.zone_fills, &[(at.zi, fills.clone())]);
+    board.apply(&BoardEdit { zone_fills: vec![(at.zi, fills)], ..BoardEdit::default() });
+}
+
+/// Routes the open pads of an isolated pad's net to its pour (a via to another layer, or
+/// fill beside the pad), refills, and isolates the pads of `isolated` again where their
+/// reliefs are still starved. Kept only if more connections complete and no violation is new.
+fn drop_to_pour(
+    board: &Board,
+    edit: &BoardEdit,
+    router: &RouterConfig,
+    obstacle_nets: &[NetId],
+    isolated: &[Relief],
+    refill_of: &dyn Fn(&Board) -> ferroute_drc::refill::Refill,
+    before: &DrcReport,
+) -> Result<Option<Rerouted>, RouteError> {
+    let Some(net) = isolated.last().map(|r| board.zones[r.zi as usize].net) else {
+        return Ok(None);
+    };
+    let mut w = board.clone();
+    w.tracks.iter_mut().for_each(|t| t.origin = ferroute_board::Origin::Existing);
+    w.arcs.iter_mut().for_each(|t| t.origin = ferroute_board::Origin::Existing);
+    w.vias.iter_mut().for_each(|v| v.origin = ferroute_board::Origin::Existing);
+    for z in &mut w.zones {
+        z.yields = !z.is_unfilled() && !obstacle_nets.contains(&z.net);
+    }
+    let rc = RouterConfig {
+        seed: router.seed.wrapping_add(0xd209),
+        nets: Some(vec![net]),
+        first: vec![net],
+        stitch_nets: vec![net],
+        ..router.clone()
+    };
+    let out = ferroute_router::route(&w, &rc)?;
+    let copper = BoardEdit {
+        new_tracks: out.edit.new_tracks,
+        new_arcs: out.edit.new_arcs,
+        new_vias: out.edit.new_vias,
+        ..BoardEdit::default()
+    };
+    if copper.new_tracks.is_empty() && copper.new_vias.is_empty() {
+        return Ok(None);
+    }
+    let (mut b, mut e) = (board.clone(), edit.clone());
+    b.apply(&copper);
+    let via_delta = i64::try_from(copper.new_vias.len()).unwrap_or(0);
+    let wl_delta_nm = copper.new_tracks.iter().map(|t| t.start.dist(t.end)).sum::<f64>();
+    e.new_tracks.extend(copper.new_tracks);
+    e.new_arcs.extend(copper.new_arcs);
+    e.new_vias.extend(copper.new_vias);
+    let again = refill_of(&b);
+    merge_fills(&mut e.zone_fills, &again.fills);
+    b.apply(&BoardEdit { zone_fills: again.fills, ..BoardEdit::default() });
+    let mut rep = ferroute_drc::check(&b, &DrcConfig::default());
+    for &at in isolated {
+        if relief_starved(&rep, at.pad, at.layer) {
+            isolate(&mut b, &mut e, at);
+            rep = ferroute_drc::check(&b, &DrcConfig::default());
+        }
+    }
+    let ok = rep.connectivity.connections_missing < before.connectivity.connections_missing
+        && rep.introduced().count() <= before.introduced().count();
+    Ok(ok.then_some(Rerouted { board: b, edit: e, drc: rep, via_delta, wl_delta_nm }))
+}
+
 fn missing_per_net(c: &ferroute_drc::Connectivity) -> std::collections::BTreeMap<NetId, usize> {
     let mut m = std::collections::BTreeMap::new();
     for u in &c.unconnected {
@@ -1243,6 +1315,17 @@ fn grown_nets(
         .filter(|&(n, &c)| c > before.get(n).copied().unwrap_or(0))
         .map(|(&n, _)| n)
         .collect()
+}
+
+/// `edit` with the new copper of `nets` taken from `from`.
+fn with_copper_of(mut edit: BoardEdit, from: &BoardEdit, nets: &[NetId]) -> BoardEdit {
+    edit.new_tracks.retain(|t| !nets.contains(&t.net));
+    edit.new_arcs.retain(|t| !nets.contains(&t.net));
+    edit.new_vias.retain(|v| !nets.contains(&v.net));
+    edit.new_tracks.extend(from.new_tracks.iter().filter(|t| nets.contains(&t.net)).cloned());
+    edit.new_arcs.extend(from.new_arcs.iter().filter(|t| nets.contains(&t.net)).cloned());
+    edit.new_vias.extend(from.new_vias.iter().filter(|v| nets.contains(&v.net)).cloned());
+    edit
 }
 
 /// Merges `new` fills into `into`, a later fill of the same zone replacing the earlier one.
@@ -1809,21 +1892,39 @@ fn finish(staged: Staged) -> Result<PipelineResult, RouteError> {
     let (trimmed, cut_nm, cut_vias) =
         ferroute_router::topology::trim_dangling(&policy_board, &edit);
     if cut_nm > 0.0 || cut_vias > 0 {
-        edit = trimmed;
+        let with_fills = |mut edit: BoardEdit| {
+            let mut b = policy_board.clone();
+            b.apply(&edit);
+            if cfg.refill_zones {
+                b.zones.iter_mut().for_each(|z| z.yields = false);
+                let again = refill_of(&b);
+                merge_fills(&mut edit.zone_fills, &again.fills);
+                b.apply(&BoardEdit { zone_fills: again.fills, ..BoardEdit::default() });
+            }
+            (b, edit)
+        };
+        let missing = |b: &Board| {
+            missing_per_net(&ferroute_drc::check(b, &DrcConfig::default()).connectivity)
+        };
+        let (mut b, mut e) = with_fills(trimmed.clone());
+        // Copper that ends in its own fill may be what keeps another pour out of there: the
+        // nets a fresh fill then cuts keep theirs.
+        let lost = grown_nets(&missing(&board_after), &missing(&b));
+        if !lost.is_empty() {
+            (b, e) = with_fills(with_copper_of(trimmed, &edit, &lost));
+        }
+        let length = |e: &BoardEdit| e.new_tracks.iter().map(|t| t.start.dist(t.end)).sum::<f64>();
+        let (cut_nm, cut_vias) =
+            (length(&edit) - length(&e), edit.new_vias.len() - e.new_vias.len());
+        (board_after, edit) = (b, e);
         wl_delta_nm -= cut_nm;
         via_delta -= i64::try_from(cut_vias).unwrap_or(0);
-        let refilled = cfg.refill_zones;
-        board_after = policy_board.clone();
-        board_after.apply(&edit);
-        if refilled {
-            for z in &mut board_after.zones {
-                z.yields = false;
-            }
+        if cut_nm > 0.0 || cut_vias > 0 {
+            rule_notes.push(format!(
+                "{:.1} mm of dead-end copper and {cut_vias} via(s) removed (they connected nothing)",
+                cut_nm / 1e6
+            ));
         }
-        rule_notes.push(format!(
-            "{:.1} mm of dead-end copper and {cut_vias} via(s) removed (they connected nothing)",
-            cut_nm / 1e6
-        ));
     }
     debug_assert!(edit.check_invariants(&policy_board).is_ok());
     let mut drc = ferroute_drc::check(&board_after, &DrcConfig::default());
@@ -1834,6 +1935,7 @@ fn finish(staged: Staged) -> Result<PipelineResult, RouteError> {
     // kept clear; (3) last resort, the pad is isolated from the fill and the note says that
     // KiCad's refill will still report it.
     let pour_nets: Vec<NetId> = policy_board.zones.iter().map(|z| z.net).collect();
+    let mut isolated: Vec<Relief> = Vec::new();
     for _ in 0..3 {
         let starved = starved_reliefs(&drc, &edit);
         if starved.is_empty() {
@@ -1897,18 +1999,34 @@ fn finish(staged: Staged) -> Result<PipelineResult, RouteError> {
                     continue;
                 }
             }
-            let polys = ferroute_drc::refill::isolate_pad(&board_after, zi as usize, layer, pad);
-            let mut fills = board_after.zones[zi as usize].fills.clone();
-            for f in fills.iter_mut().filter(|f| f.layer == layer) {
-                f.polys.clone_from(&polys);
-            }
-            merge_fills(&mut edit.zone_fills, &[(zi, fills.clone())]);
-            board_after.apply(&BoardEdit { zone_fills: vec![(zi, fills)], ..BoardEdit::default() });
+            let connected = drc.connectivity.connections_missing;
+            isolated.push(Relief { zi, layer, pad });
+            isolate(&mut board_after, &mut edit, Relief { zi, layer, pad });
             drc = ferroute_drc::check(&board_after, &DrcConfig::default());
+            // The pad may have hung on that fill alone: it drops to the rest of its pour.
+            let lost = drc.connectivity.connections_missing > connected;
+            let mut dropped = "";
+            if lost && !router.deadline.expired() {
+                let drop = drop_to_pour(
+                    &board_after,
+                    &edit,
+                    &router,
+                    obstacle_nets,
+                    &isolated,
+                    &refill_of,
+                    &drc,
+                )?;
+                if let Some(r) = drop {
+                    (board_after, edit, drc) = (r.board, r.edit, r.drc);
+                    via_delta += r.via_delta;
+                    wl_delta_nm += r.wl_delta_nm;
+                    dropped = " and joins its pour by routed copper instead";
+                }
+            }
             let names: Vec<&str> =
                 blockers.iter().map(|n| board_after.nets[n.idx()].name.as_str()).collect();
             rule_notes.push(format!(
-                "pad {label}: thermal relief on layer {} starved by {}; no spoke fits, so the pad is isolated from the written fill. KiCad's refill regenerates the relief and its DRC will report it starved: add a spoke by hand or move that copper",
+                "pad {label}: thermal relief on layer {} starved by {}; no spoke fits, so the pad is isolated from the written fill{dropped}. KiCad's refill regenerates the relief and its DRC will report it starved: add a spoke by hand or move that copper",
                 layer.0,
                 if names.is_empty() { "fixed copper".to_owned() } else { names.join(", ") }
             ));
