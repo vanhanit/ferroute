@@ -30,7 +30,8 @@ const LEAD_WEIGHT: u64 = 2;
 const WINDOW: Coord = 15_000_000;
 /// Trunks tried per section and layer.
 const ATTEMPTS: usize = 16;
-/// How near (nm) a trunk step to a pad of a waiting pair costs [`CROWDING`] times as much.
+/// Within this distance (nm) of a pad of a waiting pair a trunk step costs [`CROWDING`]
+/// times as much, as it does where it walls in another net's pad ([`Geom::doors`]).
 const ROOM: Coord = 3_000_000;
 const CROWDING: u32 = 4;
 /// Finished sections shown to the oracle per section and layer (the slow part).
@@ -168,7 +169,7 @@ struct Trunks<'a> {
     step: Coord,
     origin: Point,
     size: (usize, usize),
-    /// Nodes close to a pad of a pair still to be routed.
+    /// Nodes where the trunk would crowd pads still to be routed.
     crowded: Vec<bool>,
     /// Per node and direction: unknown, free, blocked.
     edges: Vec<u8>,
@@ -201,6 +202,7 @@ impl<'a> Trunks<'a> {
                     let q = lo + Point::new((n % w) as Coord, (n / w) as Coord) * step;
                     let near = |p: &Point| (p.x - q.x).abs().max((p.y - q.y).abs()) < ROOM;
                     g.waiting.iter().any(near)
+                        || g.doors.iter().any(|(r, l)| *l == layer && r.contains(q))
                 };
                 let crowded = (0..w * h).map(close).collect();
                 return Some(Self {

@@ -57,6 +57,14 @@ fn walled_fans() -> Board {
     b
 }
 
+/// [`walled_fans`] whose foreign pads have nothing to connect to, so the pair has no one to
+/// make room for.
+fn lonely_fans() -> Board {
+    let mut b = walled_fans();
+    b.pads[5].net = NetId::NONE;
+    b
+}
+
 #[test]
 fn a_blocked_fan_gets_a_lead_per_pad() {
     let b = walled_fans();
@@ -135,7 +143,7 @@ fn a_pair_whose_lane_was_taken_goes_first_in_a_second_round() {
 
 #[test]
 fn a_trunk_leaves_room_for_a_pair_still_to_come() {
-    let b = walled_fans();
+    let b = lonely_fans();
     let islands = crate::pad_islands(&b);
     let at = Point::new(mm(30), mm(15));
     let nearest = |waiting: &[Point]| {
@@ -160,4 +168,42 @@ fn lead_ins_can_be_switched_off_and_are_reported() {
     assert!(with(true).coupled[0].report.lead_ins);
     let off = with(false);
     assert_eq!((off.coupled.len(), off.uncoupled.len()), (0, 1));
+}
+
+#[test]
+fn a_trunk_leaves_room_for_a_via_beside_an_unrouted_pad() {
+    // A pad 0.7 mm beside the straight way; its net's other pad is far off (or missing).
+    let gap = |partner: bool| {
+        let mut b = lonely_fans();
+        let sig = NetId(u32::try_from(b.nets.len()).unwrap());
+        b.nets.push(ferroute_board::Net { name: "SIG".into(), ..b.nets[1].clone() });
+        for (i, y) in [(0, 15_300_000), (1, mm(28))] {
+            if i == 0 || partner {
+                let mut f = b.footprints[0].clone();
+                f.placement.pos = Point::new(mm(30), y);
+                f.original = f.placement;
+                let pad = b.pads[0].clone();
+                let id = PadId(u32::try_from(b.pads.len()).unwrap());
+                f.pads = vec![id];
+                b.pads.push(ferroute_board::Pad {
+                    net: sig,
+                    local_pos: Point::ORIGIN,
+                    footprint: ferroute_board::FootprintId(
+                        u32::try_from(b.footprints.len()).unwrap(),
+                    ),
+                    ..pad
+                });
+                b.footprints.push(f);
+            }
+        }
+        let stage = route_pairs(&b, &TOP, 450_000, None);
+        assert_eq!(stage.uncoupled, vec![]);
+        let pad = Hull::disk(Point::new(mm(30), 15_300_000), 0);
+        stage.tracks().iter().map(|t| t.hull().distance(&pad) - 300_000.0).fold(f64::MAX, f64::min)
+    };
+    let c = &lonely_fans().rules.classes[0];
+    #[allow(clippy::cast_precision_loss)]
+    let room = (c.via_diameter + 2 * c.clearance) as f64;
+    assert!(gap(false) < room, "a pad with nothing to connect to needs none");
+    assert!(gap(true) >= room, "a via fits between the pad and the pair");
 }

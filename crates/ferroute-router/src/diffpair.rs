@@ -425,6 +425,9 @@ struct Geom {
     reserve: Coord,
     /// Pads of the pairs still to be routed: free trunks leave room in front of them.
     waiting: Vec<Point>,
+    /// Where a trunk leaves too little room for a via beside a pad other nets still have to
+    /// connect, with the pad's layer.
+    doors: Vec<(Rect, LayerId)>,
     /// Search the centre-line gridless (topological core) instead of on the private lattice.
     gridless: bool,
 }
@@ -1078,6 +1081,32 @@ fn via_budget(board: &Board, pair: &DiffPair) -> u32 {
         .unwrap_or(u32::MAX)
 }
 
+/// Room round the pads other nets still have to connect (surface pads on one layer, nothing
+/// attached): a pair centred there leaves no space for a via beside the pad. `half` is half
+/// the pair's width.
+fn doors(
+    work: &Board,
+    islands: &[Vec<Vec<PadId>>],
+    pair: &DiffPair,
+    half: Coord,
+) -> Vec<(Rect, LayerId)> {
+    let open = |&n: &usize| islands[n].len() > 1 && n != pair.p.idx() && n != pair.n.idx();
+    let single = |i: &Vec<PadId>| if let [p] = i[..] { Some(p) } else { None };
+    (0..islands.len())
+        .filter(open)
+        .flat_map(|n| islands[n].iter().filter_map(single))
+        .filter_map(|p| {
+            let pad = work.pad(p);
+            // A pad on several layers can be left on another one.
+            let layer = (0..work.layer_count()).map(LayerId).filter(|&l| pad.layers.contains(l));
+            let [layer] = layer.collect::<Vec<_>>()[..] else { return None };
+            let c = work.rules.class_of(work, pad.net);
+            let room = half + c.via_diameter + 2 * c.clearance;
+            Some((work.pad_hull(p).bbox().inflate(room), layer))
+        })
+        .collect()
+}
+
 fn route_pair(
     work: &Board,
     islands: &[Vec<Vec<PadId>>],
@@ -1156,6 +1185,7 @@ fn route_pair(
         bbox: work.outline.bbox().ok_or("no outline")?,
         reserve: 0,
         waiting: waiting.to_vec(),
+        doors: doors(work, islands, pair, spacing / 2 + w / 2),
         gridless: search.centre == CentreSearch::Gridless,
     };
     let ends: Vec<End> = nodes.iter().map(|&n| End::of_pads(work, n)).collect();
