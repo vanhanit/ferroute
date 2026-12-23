@@ -98,6 +98,27 @@ fn dir8_turns() {
     assert_eq!(Dir8::N.opposite(), Dir8::S);
 }
 
+/// Every pair of tiny capsules on a few nanometres: all touching and exact-limit cases.
+#[test]
+fn the_far_shortcut_is_exact_at_the_limit() {
+    let near = |n: Coord| (-n..=n).flat_map(move |x| (-n..=n).map(move |y| p(x, y)));
+    let mut far = 0_u32;
+    for end in near(2) {
+        for r in 0..2 {
+            let a = Hull::capsule(p(0, 0), end, r);
+            for (s, d) in near(6).flat_map(|s| near(1).map(move |d| (s, d))) {
+                let b = Hull::capsule(s, s + d, 0);
+                for c in 0..6 {
+                    let want = a.clearance_violated_near(&b, c);
+                    assert_eq!(a.clearance_violated(&b, c), want, "{a:?} {b:?} {c}");
+                    far += u32::from(a.cores_apart(&b, c + r));
+                }
+            }
+        }
+    }
+    assert!(far > 100_000, "the shortcut is exercised: {far}");
+}
+
 const R: Coord = 2_000_000; // keep proptest coordinates in a 4 mm box for good collision rates
 
 fn arb_point() -> impl Strategy<Value = Point> {
@@ -126,6 +147,13 @@ proptest! {
     #[test]
     fn clearance_is_symmetric(a in arb_hull(), b in arb_hull(), c in 0..R / 4) {
         prop_assert_eq!(a.clearance_violated(&b, c), b.clearance_violated(&a, c));
+    }
+
+    /// The far-apart shortcut never changes the answer.
+    #[test]
+    fn far_shapes_are_rejected_exactly(a in arb_hull(), b in arb_hull(), v in arb_point(), c in 0..R / 4) {
+        let b = b.translated(v);
+        prop_assert_eq!(a.clearance_violated(&b, c), a.clearance_violated_near(&b, c));
     }
 
     #[test]

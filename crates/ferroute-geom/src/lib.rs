@@ -568,6 +568,37 @@ impl Hull {
     /// and merely touch with `clearance == 0`.
     #[must_use]
     pub fn clearance_violated(&self, o: &Self, clearance: Coord) -> bool {
+        !self.cores_apart(o, clearance + self.radius + o.radius)
+            && self.clearance_violated_near(o, clearance)
+    }
+
+    /// `true` only if the cores are disjoint and at least `r` apart, seen from their
+    /// projections on x, y and the two diagonals: exact and cheap, for shapes far apart.
+    fn cores_apart(&self, o: &Self, r: Coord) -> bool {
+        let span = |h: &Self, f: fn(Point) -> Coord| {
+            h.pts.iter().fold((Coord::MAX, Coord::MIN), |(lo, hi), &p| {
+                let v = f(p);
+                (lo.min(v), hi.max(v))
+            })
+        };
+        if self.pts.is_empty() || o.pts.is_empty() {
+            return false;
+        }
+        let gap = |f: fn(Point) -> Coord| {
+            let ((a0, a1), (b0, b1)) = (span(self, f), span(o, f));
+            (b0 - a1).max(a0 - b1)
+        };
+        let r = r.max(1);
+        if gap(|p| p.x) >= r || gap(|p| p.y) >= r {
+            return true;
+        }
+        // A distance d projects to at most d·√2 on x + y and x − y.
+        let far = |g: Coord| g > 0 && i128::from(g).pow(2) >= 2 * i128::from(r).pow(2);
+        far(gap(|p| p.x + p.y)) || far(gap(|p| p.x - p.y))
+    }
+
+    /// [`Self::clearance_violated`] by the exact distance between the cores.
+    fn clearance_violated_near(&self, o: &Self, clearance: Coord) -> bool {
         let r = clearance + self.radius + o.radius;
         if self.cores_intersect(o) {
             return r > 0 || self.pts.len() >= 3 || o.pts.len() >= 3;

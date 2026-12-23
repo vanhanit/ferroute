@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 4fbe3ccb014d77d894ce43d8485f7c134381da084838fa56034aedc6b6d46c9f # shrinks to a = Hull { pts: [Point { x: 0, y: -604120 }], radius: 296654 }, b = Hull { pts: [Point { x: -755889, y: -933463 }], radius: 100251 }, c = 427619
+cc 6e6d25be68f325e58063ec3983c7cb00210dcd66d82d551200df6294f6d2def2 # shrinks to a = Hull { pts: [Point { x: 0, y: 0 }, Point { x: 417489, y: 312087 }], radius: 136868 }, b = Hull { pts: [Point { x: -2348, y: 549840 }, Point { x: 0, y: 547492 }], radius: 368630 }, v = Point { x: 1278944, y: -35694 }, c = 377051

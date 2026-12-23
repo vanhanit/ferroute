@@ -29,7 +29,7 @@ use ferroute_board::{ArcTrack, Board, BoardEdit, DiffPair, NetId, Origin, Track,
 use ferroute_drc::pairs::COUPLING_REACH;
 use ferroute_drc::rules::net_lengths;
 use ferroute_drc::{DrcConfig, quality};
-use ferroute_geom::{Coord, Hull, Point, units::nm_to_mm};
+use ferroute_geom::{Coord, Hull, Point, Rect, units::nm_to_mm};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -175,7 +175,10 @@ fn shorts(board: &Board, tracks: &[Track], arcs: &[ArcTrack], own: &[NetId]) -> 
     let Some(layer) = first else { return false };
     let bumps: Vec<Hull> =
         tracks.iter().map(Track::hull).chain(arcs.iter().flat_map(ArcTrack::hulls)).collect();
-    let hit = |h: &Hull| bumps.iter().any(|b| b.clearance_violated(h, 1));
+    let Some(area) = bumps.iter().map(Hull::bbox).reduce(Rect::union) else { return false };
+    let area = area.inflate(1);
+    let hit =
+        |h: &Hull| area.intersects(h.bbox()) && bumps.iter().any(|b| b.clearance_violated(h, 1));
     board.tracks.iter().any(|t| !own.contains(&t.net) && t.layer == layer && hit(&t.hull()))
         || board
             .vias
