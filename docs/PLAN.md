@@ -55,7 +55,7 @@ Profile first (C1). The order after that follows what the profile shows.
 
 | # | Step | Method |
 |---|---|---|
-| C1 | ✅ **Profile** of the passport board (`perf`; dense suite still to do) | 63 % of the CPU time was one exact check, `Hull::clearance_violated`, three quarters of it from the length tuner testing every bump against every item. An exact projection reject, plus one box round the bumps: TD/RD re-route 68 → 37 s, output byte-identical. Now flat: length tuning 21 % (full board checks), A\* 13 %, pair stage 13 %, connectivity 11 %, plane gaps 8 %, pour fill 7 % |
+| C1 | ✅ **Profile** of the passport board and `bga_256_4l` (`perf`) | 63 % of the CPU time was one exact check, `Hull::clearance_violated`, three quarters of it from the length tuner testing every bump against every item. An exact projection reject, plus one box round the bumps: TD/RD re-route 68 → 37 s, output byte-identical. Now flat: length tuning 21 % (full board checks), A\* 13 %, pair stage 13 %, connectivity 11 %, plane gaps 8 %, pour fill 7 %. `bga_256_4l` has no hot spot either: A\* 26 %, `straighten` 17 %, topological rounds 17 %, spatial index 10 % |
 | C2 | **Incremental oracle** | Re-check only what a change touches. Tuning and every post-pass run full board checks today. Must equal the full check (property test) |
 | C3 | **Incremental pour fill** | Recompute only the tiles whose copper changed |
 | C4 | **Parallel negotiation** | Nets with disjoint regions routed at once against one snapshot, committed in fixed order. Same output for any thread count |
