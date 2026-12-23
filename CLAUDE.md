@@ -183,7 +183,8 @@ Completion and DRC come first; within that, every result must look hand-tuned:
   or CI files do not run the release workflow at all.
 * **Cross-compile in a Linux container:** all release binaries are built by
   `scripts/dist.sh` inside the Docker `cross` stage (`make dist`, cargo-zigbuild; Windows
-  via the GNU target). Native macOS/Windows runners are used only to *run* tests. Locally,
+  via the GNU target). Native macOS/Windows runners are used only to *run* tests; macOS does so in its own
+  workflow (`macos.yml`), which releases do not wait for (runners are often unavailable). Locally,
   check other targets with `cargo check --workspace --lib --bins --target <triple>`.
 
 ## Conventions

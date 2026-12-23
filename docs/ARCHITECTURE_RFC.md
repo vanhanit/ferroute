@@ -641,7 +641,8 @@ set. These boards are deliberately modest; the M2/M3 milestones add dense BGA an
   workflow (`paths-ignore`).
 * Every release binary is cross-compiled in one Linux container (Docker `cross` stage,
   cargo-zigbuild + zig; Windows via the GNU target) by `scripts/dist.sh`, also available
-  as `make dist`. Native macOS/Windows runners only *run* tests.
+  as `make dist`. Native macOS/Windows runners only *run* tests, macOS in its own workflow that
+  releases do not wait for.
 * `scripts/check_toolchain.sh` keeps `rust-toolchain.toml`, the Docker base image and the
   workspace `rust-version` aligned. It runs in `make lint` and the CI `fmt` job.
 * The KiCad 10 lane routes fixtures with `testdata/rules/<board>.toml` (if present) under
