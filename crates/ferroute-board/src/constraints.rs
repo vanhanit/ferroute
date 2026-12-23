@@ -698,9 +698,8 @@ pub fn stripline_coupled_cohn(w: Coord, s: Coord, b: Coord, er: f64) -> Option<(
 /// dielectric height `h`): IPC-2141A, `Zdiff = 2·Z0·(1 − 0.48·exp(−0.96·s/h))` with `Z0` the
 /// thickness-corrected Hammerstad–Jensen single-line impedance ([`microstrip_hj`]).
 /// This is an engineering approximation (IPC-2141A quotes it for loosely to moderately
-/// coupled pairs, roughly `0.5 ≤ s/h`, `0.1 ≤ w/h ≤ 3`). Kept as the **fallback** of
-/// [`diff_impedance`]; the primary model is Kirschning–Jansen
-/// ([`crate::electrical::coupled_microstrip_kj`]). It is monotone: wider trace → lower, larger gap → higher, and
+/// coupled pairs, roughly `0.5 ≤ s/h`, `0.1 ≤ w/h ≤ 3`). [`diff_impedance`] uses it only
+/// on request ([`CoupledModel::Ipc2141a`]). It is monotone: wider trace → lower, larger gap → higher, and
 /// `Zdiff → 2·Z0` as `s → ∞`.
 #[must_use]
 pub fn microstrip_diff_ipc2141a(w: Coord, s: Coord, h: Coord, t: Coord, er: f64) -> Option<f64> {
@@ -712,7 +711,7 @@ pub fn microstrip_diff_ipc2141a(w: Coord, s: Coord, h: Coord, t: Coord, er: f64)
 }
 
 /// Differential impedance (Ω) of an edge-coupled pair (width `w`, gap `s`) with the default
-/// coupled model ([`CoupledModel::Ipc2141a`]): see [`diff_impedance_with`].
+/// coupled model ([`CoupledModel::Field`]): see [`diff_impedance_with`].
 #[must_use]
 pub fn diff_impedance(
     kind: LineKind,
@@ -725,12 +724,12 @@ pub fn diff_impedance(
     diff_impedance_with(CoupledModel::default(), kind, w, s, h, t, er)
 }
 
-/// Differential impedance (Ω) of an edge-coupled pair: microstrip by `model`
-/// ([`CoupledModel::Ipc2141a`] = [`microstrip_diff_ipc2141a`], the default; opt-in
-/// [`CoupledModel::Kj`] = `2·Z0o` of [`crate::electrical::coupled_microstrip_kj`], **unverified,
-/// see CLAUDE.md #20b**, falling back to IPC-2141A when `εr ∉ [1, 20]`; `h` = dielectric
-/// height) or stripline (`2·Z0o`, Cohn, [`stripline_coupled_cohn`], `h` = plane spacing `b`,
-/// thickness ignored; `model` is ignored).
+/// Differential impedance (Ω) of an edge-coupled pair by `model`. `h` is the dielectric
+/// height (microstrip) or the plane spacing `b` (stripline). [`CoupledModel::Field`] solves
+/// the cross-section with its copper thickness `t`. The closed formulas are
+/// [`microstrip_diff_ipc2141a`] and, for [`CoupledModel::Kj`],
+/// [`crate::electrical::coupled_microstrip_kj`] (IPC-2141A when `εr ∉ [1, 20]`); both take
+/// Cohn's [`stripline_coupled_cohn`] for stripline, which ignores `t`.
 #[must_use]
 pub fn diff_impedance_with(
     model: CoupledModel,
@@ -741,14 +740,19 @@ pub fn diff_impedance_with(
     t: Coord,
     er: f64,
 ) -> Option<f64> {
+    use crate::electrical::field;
     match kind {
         LineKind::Microstrip => match model {
+            CoupledModel::Field => field::microstrip_zdiff(w, s, h, t, er),
             CoupledModel::Ipc2141a => microstrip_diff_ipc2141a(w, s, h, t, er),
             CoupledModel::Kj => crate::electrical::coupled_microstrip_kj(w, s, h, t, er)
                 .map(|c| c.zdiff())
                 .or_else(|| microstrip_diff_ipc2141a(w, s, h, t, er)),
         },
-        LineKind::Stripline => stripline_coupled_cohn(w, s, h, er).map(|r| 2.0 * r.1),
+        LineKind::Stripline => match model {
+            CoupledModel::Field => field::stripline_zdiff(w, s, h, t, er),
+            _ => stripline_coupled_cohn(w, s, h, er).map(|r| 2.0 * r.1),
+        },
     }
 }
 

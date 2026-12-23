@@ -179,8 +179,8 @@ pub struct PairRule {
     /// Differential impedance (Ω): solves the width (for a given gap) or the gap (for a
     /// given width) from the stack-up.
     pub zdiff_ohm: Option<f64>,
-    /// Coupled-microstrip model for `zdiff_ohm`: `"ipc2141a"` (default) or `"kj"`
-    /// (Kirschning–Jansen, unverified, see CLAUDE.md #20b).
+    /// Model for `zdiff_ohm`: `"field"` (default, 2-D field solver), or the closed formulas
+    /// `"kj"` (Kirschning–Jansen) and `"ipc2141a"`.
     pub coupled_model: Option<crate::electrical::CoupledModel>,
     /// Longest uncoupled copper per trace (mm).
     pub max_uncoupled_mm: Option<f64>,

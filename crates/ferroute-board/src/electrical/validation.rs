@@ -214,12 +214,13 @@ fn coupled_microstrip_vs_saturn_page_11() {
 }
 
 #[test]
-fn diff_impedance_defaults_to_ipc2141a_and_kj_is_opt_in() {
+fn diff_impedance_defaults_to_the_field_solver() {
     let (w, s, h, t) = (150_000, 150_000, 200_000, 35_000);
     let ipc = microstrip_diff_ipc2141a(w, s, h, t, 4.3).expect("ipc");
     let kj = coupled_microstrip_kj(w, s, h, t, 4.3).expect("kj").zdiff();
     let d = diff_impedance(LineKind::Microstrip, w, s, h, t, 4.3).expect("z");
-    assert!((d - ipc).abs() < 1e-12, "default is the old IPC-2141A result");
+    let solved = field::microstrip_zdiff(w, s, h, t, 4.3).expect("field");
+    assert!((d - solved).abs() < 1e-12, "{d} vs {solved}");
     let with = |m| diff_impedance_with(m, LineKind::Microstrip, w, s, h, t, 4.3).expect("z");
     assert!((with(CoupledModel::Ipc2141a) - ipc).abs() < 1e-12);
     assert!((with(CoupledModel::Kj) - kj).abs() < 1e-12);
@@ -232,7 +233,7 @@ fn diff_impedance_defaults_to_ipc2141a_and_kj_is_opt_in() {
         |m| diff_pair_geometry_with(m, 100.0, LineKind::Microstrip, PairFixed::Gap(s), h, t, 4.3);
     assert_eq!(
         diff_pair_geometry(100.0, LineKind::Microstrip, PairFixed::Gap(s), h, t, 4.3),
-        g(CoupledModel::Ipc2141a)
+        g(CoupledModel::Field)
     );
     assert_ne!(g(CoupledModel::Ipc2141a), g(CoupledModel::Kj));
 }
@@ -351,4 +352,101 @@ fn current_model_is_selectable_per_rule_and_defaults_to_ipc2221() {
     assert_eq!(d, a, "default is IPC-2221");
     assert_ne!(a, b2152);
     assert_eq!(m, a.max(b2152));
+}
+
+// ---- Field solver ----------------------------------------------------------------------
+
+/// Zero-thickness lines with exact solutions: Cohn's single and edge-coupled stripline.
+/// Tolerance 0.6 %, 2 % for strips far closer to each other than wide or high, where the
+/// charge crowds at the facing edges.
+#[test]
+fn field_solver_matches_exact_striplines() {
+    let b = 1_000_000;
+    for w in [100_000, 300_000, 1_000_000, 3_000_000] {
+        let exact = stripline_z0_cohn_exact(w, b, 4.3).expect("z");
+        let z = field::stripline(w, b / 2, b, 0, 4.3).expect("z");
+        assert!(rel(z, exact) < 0.006, "w {w}: {z} vs {exact}");
+        for s in [100_000, 300_000, 1_000_000] {
+            let (e, o) = stripline_coupled_cohn(w, s, b, 4.3).expect("z");
+            let (fe, fo) = field::coupled_stripline(w, s, b / 2, b, 0, 4.3).expect("z");
+            let tol = if s < 200_000 { 0.02 } else { 0.01 };
+            assert!(rel(fe, e) < 0.006, "w {w} s {s}: even {fe} vs {e}");
+            assert!(rel(fo, o) < tol, "w {w} s {s}: odd {fo} vs {o}");
+        }
+    }
+}
+
+/// Hammerstad–Jensen (published error 0.03 % for `Z01`, 0.2 % for `εeff`), without and with
+/// copper thickness: 0.6 %.
+#[test]
+fn field_solver_matches_single_microstrip() {
+    for er in [1.0, 4.3, 9.8] {
+        for w in [20_000, 100_000, 200_000, 400_000, 1_000_000, 2_000_000] {
+            for t in [0, 18_000, 35_000] {
+                if t > w {
+                    continue;
+                }
+                let (z, e) = field::microstrip(w, 200_000, t, er).expect("z");
+                let (hz, he) = microstrip_hj(w, 200_000, t, er).expect("z");
+                assert!(rel(z, hz) < 0.006, "er {er} w {w} t {t}: {z} vs {hz}");
+                assert!(t > 0 || rel(e, he) < 0.006, "er {er} w {w}: {e} vs {he}");
+            }
+        }
+    }
+}
+
+/// Task #20b: the Kirschning–Jansen coefficients, typed from memory, hold against an
+/// independent solution over the range they were fitted for (published accuracy 1 %; the
+/// solver's own error at `t = 0` comes on top, most at narrow gaps; with 24 elements a
+/// face instead of 12 every value is within 0.9 %).
+#[test]
+fn field_solver_confirms_kirschning_jansen() {
+    for er in [1.0, 4.3, 9.8] {
+        for w in [1, 2, 5, 10, 20, 50] {
+            for s in [1, 2, 5, 10, 20, 50] {
+                let (w, s) = (w * 100_000, s * 100_000);
+                let k = coupled_microstrip_kj(w, s, 1_000_000, 0, er).expect("kj");
+                let f = field::coupled_microstrip(w, s, 1_000_000, 0, er).expect("field");
+                let tol = if s <= 200_000 { 0.025 } else { 0.015 };
+                for (a, b) in [(k.z0e, f.z0e), (k.z0o, f.z0o)] {
+                    assert!(rel(a, b) < tol, "er {er} w {w} s {s}: {a} vs {b}");
+                }
+                for (a, b) in [(k.eeff_e, f.eeff_e), (k.eeff_o, f.eeff_o)] {
+                    assert!(rel(a, b) < 0.015, "er {er} w {w} s {s}: eeff {a} vs {b}");
+                }
+            }
+        }
+    }
+}
+
+/// A pair on a two-layer board (1.5 mm to the plane) is coupled far more tightly than
+/// IPC-2141A says: its 90 Ω pair has 1.15 mm traces and really 78 Ω; 0.65 mm are right.
+#[test]
+fn ipc2141a_misses_pairs_far_from_their_plane() {
+    let (s, h, t, er) = (150_000, 1_500_000, 35_000, 4.3);
+    let kind = LineKind::Microstrip;
+    let solve =
+        |m| diff_pair_geometry_with(m, 90.0, kind, PairFixed::Gap(s), h, t, er).expect("pair").0;
+    let real = |w| field::microstrip_zdiff(w, s, h, t, er).expect("z");
+    assert!(real(solve(CoupledModel::Ipc2141a)) < 80.0);
+    assert!(rel(real(solve(CoupledModel::Field)), 90.0) < 0.01);
+}
+
+#[test]
+fn field_solver_limits() {
+    // Far apart, a pair is two single lines; copper thickness lowers the impedance.
+    let one = field::microstrip(200_000, 100_000, 35_000, 4.3).expect("z").0;
+    let far = field::microstrip_zdiff(200_000, 5_000_000, 100_000, 35_000, 4.3).expect("z");
+    assert!(rel(far, 2.0 * one) < 1e-3, "{far} vs {one}");
+    let z = |t| field::stripline_zdiff(150_000, 150_000, 400_000, t, 4.3).expect("z");
+    assert!(z(35_000) < z(18_000) && z(18_000) < z(0));
+    // A strip nearer to one plane than midway has a lower impedance.
+    let at = |below| field::stripline(150_000, below, 1_000_000, 35_000, 4.3).expect("z");
+    assert!(at(100_000) < at(300_000) && at(300_000) < at(482_500));
+    assert!(rel(at(100_000), at(865_000)) < 1e-3, "either plane alike");
+    // Invalid input.
+    assert!(field::microstrip(0, 200_000, 0, 4.3).is_none());
+    assert!(field::microstrip(200_000, 200_000, 0, 0.5).is_none());
+    assert!(field::microstrip_zdiff(200_000, 0, 200_000, 0, 4.3).is_none());
+    assert!(field::stripline(200_000, 390_000, 400_000, 35_000, 4.3).is_none());
 }

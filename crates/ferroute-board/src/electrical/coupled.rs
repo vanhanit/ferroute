@@ -10,15 +10,19 @@ fn f(v: Coord) -> f64 {
     v as f64
 }
 
-/// Which edge-coupled microstrip model derives differential impedance (`coupled_model` in a
-/// `[[pair]]` rule). Default [`CoupledModel::Ipc2141a`], so existing outputs do not change.
+/// Which model derives differential impedance (`coupled_model` in a `[[pair]]` rule).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CoupledModel {
-    /// IPC-2141A approximation (default).
+    /// The 2-D field solver of [`crate::electrical::field`] (default): microstrip and
+    /// stripline with their copper thickness.
     #[default]
+    Field,
+    /// IPC-2141A microstrip approximation: up to 8 % off the field solver on thin
+    /// dielectrics and 44 % on a two-layer 1.5 mm board. Stripline: Cohn, `t = 0`.
     Ipc2141a,
-    /// Kirschning–Jansen static even/odd modes: unverified, see CLAUDE.md #20b.
+    /// Kirschning–Jansen microstrip: within 0.9 % of the field solver at `t = 0`, up to 3 %
+    /// high with real copper. Stripline: Cohn, `t = 0`.
     Kj,
 }
 
@@ -47,7 +51,8 @@ impl CoupledMicrostrip {
 /// microstrips (width `w`, edge gap `s`, dielectric height `h`, copper thickness `t`,
 /// permittivity `er`).
 ///
-/// **Unverified, see CLAUDE.md #20b** (opt-in via [`CoupledModel::Kj`]).
+/// Checked against the field solver ([`crate::electrical::field`]): within 0.9 % at `t = 0`
+/// for `0.1 ≤ u, g ≤ 5`, `1 ≤ εr ≤ 9.8` (opt-in via [`CoupledModel::Kj`]).
 ///
 /// Equations: Kirschning & Jansen, "Accurate Wide-Range Design Equations for the
 /// Frequency-Dependent Characteristic of Parallel Coupled Microstrip Lines", IEEE Trans.
