@@ -866,7 +866,7 @@ fn run_repaired(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, R
         return Ok(best);
     }
     let mut base = cfg.clone();
-    if let Some(plain) = without_lead_ins(cfg, &best) {
+    if let Some(plain) = without_lead_ins(cfg, &best.route) {
         let next = run_once(board, &plain)?;
         tracing::info!(
             disconnects = next.refill_disconnects,
@@ -931,9 +931,9 @@ fn run_repaired(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, R
     Ok(best)
 }
 
-/// `cfg` without pair lead-ins, if a pair of `r` was coupled with them.
-fn without_lead_ins(cfg: &PipelineConfig, r: &PipelineResult) -> Option<PipelineConfig> {
-    r.route.pair_details.iter().any(|d| d.report.lead_ins).then(|| PipelineConfig {
+/// `cfg` without pair lead-ins, if a pair of `route` was coupled with them.
+fn without_lead_ins(cfg: &PipelineConfig, route: &RouteStats) -> Option<PipelineConfig> {
+    route.pair_details.iter().any(|d| d.report.lead_ins).then(|| PipelineConfig {
         router: RouterConfig { pair_lead_ins: false, ..cfg.router.clone() },
         ..cfg.clone()
     })
@@ -960,7 +960,7 @@ fn finish_refill(
     poured.dedup();
     let nets = first.disconnected_nets.clone();
     // Lead-ins are not worth a pour: the passes below go without them.
-    let plain = without_lead_ins(cfg, &first);
+    let plain = without_lead_ins(cfg, &first.route);
     let cfg = plain.as_ref().unwrap_or(cfg);
     let best = first;
     if !nets.is_empty() && nets.len() < poured.len() {
@@ -1396,8 +1396,10 @@ fn stage(
     ferroute_board::autopair::resolve_auto_pairs(&mut policy_board);
     let mut rule_notes = ferroute_board::constraints::resolve(&mut policy_board);
     rule_notes.extend(ferroute_board::policy::rule_notes(&policy_board));
-    let PassRouters { full: router_full, windows, router } = PassRouters::of(cfg, &policy_board);
-    let proxy = ranks_by_lattice(cfg, &policy_board);
+    let mut cfg = cfg.clone();
+    let PassRouters { full: mut router_full, windows, mut router } =
+        PassRouters::of(&cfg, &policy_board);
+    let proxy = ranks_by_lattice(&cfg, &policy_board);
     let lattice_of = |r: &RouterConfig| {
         if proxy {
             RouterConfig { core: ferroute_router::Core::Lattice, ..r.clone() }
@@ -1405,15 +1407,16 @@ fn stage(
             r.clone()
         }
     };
-    let (rank_router, rank_full) = (lattice_of(&router), lattice_of(&router_full));
+    let mut rank_router = lattice_of(&router);
+    let (nudge_cfg, seed) = (cfg.nudge.clone(), cfg.seed);
     let nudge_with = |from: &Board,
                       weights: Vec<(NetId, f64)>,
                       round: u32,
                       keep_lines: bool|
      -> (Board, Option<PlaceResult>) {
-        let Some((_, pcfg)) = &cfg.nudge else { return (from.clone(), None) };
+        let Some((_, pcfg)) = &nudge_cfg else { return (from.clone(), None) };
         let pc = PlaceConfig {
-            seed: ferroute_geom::rng::splitmix64(cfg.seed ^ u64::from(round)),
+            seed: ferroute_geom::rng::splitmix64(seed ^ u64::from(round)),
             net_weights: weights,
             keep_lines: keep_lines || pcfg.keep_lines,
             ..pcfg.clone()
@@ -1426,9 +1429,26 @@ fn stage(
         (placed, Some(r))
     };
     let nudge = |from: &Board, weights, round| nudge_with(from, weights, round, false);
-    let ranked = windows.then_some(&rank_full);
     let (placed, place) = nudge(&policy_board, Vec::new(), 0);
-    let out = ferroute_router::route(&placed, &rank_router)?;
+    let mut out = ferroute_router::route(&placed, &rank_router)?;
+    // A coupled pair is fixed copper: where it blocks other nets, the pass goes on without
+    // lead-ins (a window re-route per blocked net costs far more than this one call).
+    if !out.failed.is_empty()
+        && let Some(plain) = without_lead_ins(&cfg, &out.stats)
+    {
+        let without = RouterConfig { pair_lead_ins: false, ..rank_router.clone() };
+        let alt = ferroute_router::route(&placed, &without)?;
+        let kept = alt.failed.len() >= out.failed.len();
+        tracing::debug!(with = out.failed.len(), without = alt.failed.len(), kept, "lead-ins");
+        if !kept {
+            (out, rank_router, cfg) = (alt, without, plain);
+            router.pair_lead_ins = false;
+            router_full.pair_lead_ins = false;
+        }
+    }
+    let cfg = &cfg;
+    let rank_full = lattice_of(&router_full);
+    let ranked = windows.then_some(&rank_full);
     let mut best = Candidate {
         moves: moves_between(&policy_board, &placed),
         placed,
@@ -2462,7 +2482,7 @@ mod refill_tests {
         let cfg = PipelineConfig::default();
         let board = blocked_board();
         let mut r = run_once(&board, &cfg).expect("run");
-        assert!(without_lead_ins(&cfg, &r).is_none());
+        assert!(without_lead_ins(&cfg, &r.route).is_none());
         let pair = ferroute_board::DiffPair {
             p: NetId(1),
             n: NetId(2),
@@ -2478,7 +2498,7 @@ mod refill_tests {
             pair,
             report,
         });
-        let plain = without_lead_ins(&cfg, &r).expect("one more pass");
+        let plain = without_lead_ins(&cfg, &r.route).expect("one more pass");
         assert!(cfg.router.pair_lead_ins && !plain.router.pair_lead_ins);
     }
 
