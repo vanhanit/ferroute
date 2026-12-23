@@ -86,6 +86,17 @@ fn mst(mids: &[(f64, f64)]) -> Vec<(usize, usize)> {
     edges
 }
 
+/// Shortest tree over the nodes: its links, longest first (ties by node order).
+#[must_use]
+pub fn links(board: &Board, nodes: &[PadNode]) -> Vec<(usize, usize)> {
+    let mids: Vec<(f64, f64)> = nodes.iter().map(|n| n.mid(board)).collect();
+    let mut out = mst(&mids);
+    out.sort_by(|a, b| {
+        dist(mids[b.0], mids[b.1]).total_cmp(&dist(mids[a.0], mids[a.1])).then(a.cmp(b))
+    });
+    out
+}
+
 /// Pads of `pad`'s footprint.
 fn part_size(board: &Board, pad: PadId) -> usize {
     board.footprint(board.pad(pad).footprint).pads.len()

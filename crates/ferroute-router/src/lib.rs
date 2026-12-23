@@ -196,6 +196,10 @@ pub struct RouterConfig {
     /// Outermost array ring that gets a planned escape (`0` = outer ring only).
     #[serde(default = "default_escape_rings")]
     pub escape_rings: usize,
+    /// Couple pairs whose fans do not fit with free trunk ends and a lead per pad
+    /// ([`diffpair::PairSearch::lead_ins`]).
+    #[serde(default = "default_pair_lead_ins")]
+    pub pair_lead_ins: bool,
     /// Extra cost factor for other nets' copper on a layer with a refillable pour of
     /// another net ([`pour`]); `0` disables the term.
     #[serde(default = "default_pour_cost")]
@@ -226,6 +230,10 @@ pub struct RouterConfig {
 
 const fn default_plane_gap_cost() -> f32 {
     4.0
+}
+
+fn default_pair_lead_ins() -> bool {
+    true
 }
 
 const fn default_pour_cost() -> f32 {
@@ -306,6 +314,7 @@ impl Default for RouterConfig {
             lns: lns::LnsConfig::default(),
             escape: default_escape(),
             escape_rings: default_escape_rings(),
+            pair_lead_ins: default_pair_lead_ins(),
             pour_track_cost: default_pour_cost(),
             plane_gap_cost: default_plane_gap_cost(),
             pour_avoid: Vec::new(),
@@ -868,8 +877,9 @@ pub(crate) fn prestage(
     grid: &Grid,
     pitch: Coord,
     vm: &vspan::ViaModel,
-    search: diffpair::CentreSearch,
+    centre: diffpair::CentreSearch,
 ) -> Prestage {
+    let search = diffpair::PairSearch { centre, lead_ins: cfg.pair_lead_ins };
     // Differential pairs first, as coupled units; their copper is fixed for everything else.
     let stage = diffpair::route_pairs_with(board, &grid.layers, pitch, cfg.nets.as_deref(), search);
     let pair_tracks = stage.tracks();

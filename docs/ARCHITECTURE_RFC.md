@@ -423,6 +423,9 @@ wire is octilinear, and legality stays the oracle's exact predicates.
     offsets, via pairs, skew meanders, verification) is unchanged. Only the centre-line
     search is replaced by the gridless visibility search
     (`diffpair::CentreSearch::Gridless`, lattice search as a fallback).
+    Where no fan fits, `diffpair::leadin` lets the trunk end anywhere near the pads and
+    gives every pad its own lead; a pass whose lead-in pair splits a pour is repeated
+    without them.
   * Direct links and area-array escapes come from the shared pre-stage. An escaped ball
     starts at its escape end.
   * Plane nets drop into their own fill through dog-bone via sites (islands link to one

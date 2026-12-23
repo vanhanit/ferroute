@@ -30,7 +30,8 @@ when moving one resistor half a millimetre would open a channel. ferroute combin
   traps.
 * **Correct by construction, verified anyway:** a *lattice separation theorem* plus exact
   integer predicates; the independent DRC oracle refuses to emit anything it flags.
-* **Differential pairs:** coupled routing with constant gap and symmetric fans.
+* **Differential pairs:** coupled routing with constant gap and symmetric fans, or one lead
+  per pad where no fan fits.
 * **Length and delay matching** (`[[match]]`, nested groups, `skew_mm` / `skew_ps`) with
   uniform accordion meanders whose corners are true KiCad arcs.
 * **Per-net electrical rules:** current (IPC-2221), impedance, frequency, via limits,

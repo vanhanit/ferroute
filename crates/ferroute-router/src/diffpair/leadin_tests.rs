@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Pairs whose pads leave no room for a symmetric fan.
+use super::*;
+use ferroute_board::PadShape;
+use ferroute_board::Side;
+use ferroute_board::builder::{BoardBuilder, PadSpec, mm};
+
+const TOP: [LayerId; 1] = [LayerId(0)];
+
+fn smd(i: usize, x: i64, y: i64, net: NetId) -> PadSpec {
+    PadSpec {
+        number: i.to_string(),
+        local_pos: Point::new(x, y),
+        shape: PadShape::Rect { w: 600_000, h: 600_000 },
+        drill: None,
+        net,
+    }
+}
+
+/// Two parts 40 mm apart with P above N, 2.6 mm apart; a foreign pad sits between the pads
+/// of each part, 1.6 mm in front of them, right where the fan would close.
+fn blocked_fans() -> Board {
+    let mut b = BoardBuilder::new(mm(60), mm(30), 1);
+    let (p, n, gnd) = (b.net("D+"), b.net("D-"), b.net("GND"));
+    let part =
+        |s: i64| [smd(1, 0, -1_300_000, p), smd(2, 0, 1_300_000, n), smd(3, s * 1_600_000, 0, gnd)];
+    b.footprint("U1", Point::new(mm(10), mm(15)), 0.0, Side::Front, &part(1));
+    b.footprint("U2", Point::new(mm(50), mm(15)), 0.0, Side::Front, &part(-1));
+    let mut board = b.build();
+    board.diff_pairs.push(DiffPair {
+        p,
+        n,
+        gap: 200_000,
+        width: Some(250_000),
+        max_uncoupled: None,
+        skew_max: Some(100_000),
+        route_uncoupled: false,
+    });
+    board
+}
+
+/// [`blocked_fans`] where fans that close farther out are blocked, too.
+fn walled_fans() -> Board {
+    let mut b = blocked_fans();
+    let gnd = b.pads[2].net;
+    for x in [13_200_000, 15_000_000, 45_000_000, 46_800_000] {
+        b.tracks.push(Track {
+            start: Point::new(x, 14_900_000),
+            end: Point::new(x, 15_100_000),
+            width: 300_000,
+            layer: LayerId(0),
+            net: gnd,
+            locked: true,
+            origin: Origin::Existing,
+        });
+    }
+    b
+}
+
+#[test]
+fn a_blocked_fan_gets_a_lead_per_pad() {
+    let b = walled_fans();
+    let stage = route_pairs(&b, &TOP, 450_000, None);
+    assert_eq!(stage.uncoupled, vec![]);
+    let copper = Copper { tracks: stage.tracks(), ..Copper::default() };
+    assert!(admissible(&b, &copper, defects(&b)));
+    let m = pair_metrics(&copper.on(&b), &b.diff_pairs[0]).expect("copper");
+    assert!(m.coupled > mm(28), "{m:?}");
+    assert!(crate::pad_islands(&copper.on(&b)).iter().skip(1).take(2).all(|i| i.len() == 1));
+}
+
+#[test]
+fn the_search_goes_a_long_way_round_a_wall() {
+    // A wall between the parts, open only 11 mm to the side.
+    let mut b = blocked_fans();
+    let gnd = b.pads[2].net;
+    b.tracks.push(Track {
+        start: Point::new(mm(30), mm(4)),
+        end: Point::new(mm(30), mm(29) + 900_000),
+        width: 200_000,
+        layer: LayerId(0),
+        net: gnd,
+        locked: true,
+        origin: Origin::Existing,
+    });
+    let stage = route_pairs(&b, &TOP, 150_000, None);
+    assert_eq!(stage.uncoupled, vec![]);
+    let copper = Copper { tracks: stage.tracks(), ..Copper::default() };
+    assert!(admissible(&b, &copper, defects(&b)));
+}
+
+#[test]
+fn a_pair_whose_lane_was_taken_goes_first_in_a_second_round() {
+    // One lane past a wall: A can go round it the long way, B's parts are walled in with it.
+    let mut b = BoardBuilder::new(mm(60), mm(40), 1);
+    let (ap, an, bp, bn, gnd) = (b.net("A+"), b.net("A-"), b.net("B+"), b.net("B-"), b.net("GND"));
+    let part = |p, n| [smd(1, 0, -700_000, p), smd(2, 0, 700_000, n)];
+    for (x, name) in [(10, "1"), (50, "2")] {
+        let at = |y| Point::new(mm(x), mm(y));
+        b.footprint(&format!("UA{name}"), at(14), 0.0, Side::Front, &part(ap, an));
+        b.footprint(&format!("UB{name}"), at(20), 0.0, Side::Front, &part(bp, bn));
+    }
+    let mut board = b.build();
+    let mut wall = |a: (i64, i64), e: (i64, i64)| {
+        board.tracks.push(Track {
+            start: Point::new(a.0, a.1),
+            end: Point::new(e.0, e.1),
+            width: 200_000,
+            layer: LayerId(0),
+            net: gnd,
+            locked: true,
+            origin: Origin::Existing,
+        });
+    };
+    // The wall between the halves of the board has one gap of 1.4 mm level with A's pads and
+    // one at its far end that only A can reach.
+    wall((mm(30), mm(3)), (mm(30), 13_300_000));
+    wall((mm(30), 14_700_000), (mm(30), mm(39) + 800_000));
+    wall((mm(4), mm(23)), (mm(56), mm(23)));
+    for (p, n) in [(ap, an), (bp, bn)] {
+        board.diff_pairs.push(DiffPair {
+            p,
+            n,
+            gap: 200_000,
+            width: Some(250_000),
+            max_uncoupled: None,
+            skew_max: Some(100_000),
+            route_uncoupled: false,
+        });
+    }
+    let stage = route_pairs(&board, &TOP, 150_000, None);
+    assert_eq!(stage.uncoupled, vec![]);
+    assert_eq!(stage.coupled.iter().map(|c| c.pair).collect::<Vec<_>>(), vec![0, 1]);
+}
+
+#[test]
+fn a_trunk_leaves_room_for_a_pair_still_to_come() {
+    let b = walled_fans();
+    let islands = crate::pad_islands(&b);
+    let at = Point::new(mm(30), mm(15));
+    let nearest = |waiting: &[Point]| {
+        let pair = &b.diff_pairs[0];
+        let (copper, _) =
+            route_pair(&b, &islands, pair, &TOP, 450_000, PairSearch::default(), waiting)
+                .expect("routes");
+        let gap = |t: &Track| Hull::capsule(t.start, t.end, 0).distance(&Hull::disk(at, 0));
+        copper.tracks.iter().map(gap).fold(f64::MAX, f64::min)
+    };
+    assert!(nearest(&[]) < 1_000_000.0, "the straight way passes there");
+    assert!(nearest(&[at]) > 2_000_000.0, "a waiting pair's pad there is given room");
+}
+
+#[test]
+fn lead_ins_can_be_switched_off_and_are_reported() {
+    let b = walled_fans();
+    let with = |lead_ins| {
+        let search = PairSearch { lead_ins, ..PairSearch::default() };
+        route_pairs_with(&b, &TOP, 450_000, None, search)
+    };
+    assert!(with(true).coupled[0].report.lead_ins);
+    let off = with(false);
+    assert_eq!((off.coupled.len(), off.uncoupled.len()), (0, 1));
+}

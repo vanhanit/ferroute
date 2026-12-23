@@ -852,6 +852,9 @@ fn avoid_regions(
 ///
 /// An attempt that keeps the pours intact and is about as complete as the split pass
 /// (within one percent) ends the search early.
+///
+/// Pairs are routed first and no cost moves them, so where the split pass coupled pairs with
+/// lead-ins, a pass without lead-ins comes before these, and they build on it.
 fn run_repaired(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteError> {
     let mut best = run_once(board, cfg)?;
     tracing::info!(
@@ -862,6 +865,23 @@ fn run_repaired(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, R
     if !best.refill_disconnects {
         return Ok(best);
     }
+    let mut base = cfg.clone();
+    if let Some(plain) = without_lead_ins(cfg, &best) {
+        let next = run_once(board, &plain)?;
+        tracing::info!(
+            disconnects = next.refill_disconnects,
+            completion = next.metrics.completion,
+            "pour repair without pair lead-ins"
+        );
+        if pass_key(&next) < pass_key(&best) {
+            best = next;
+        }
+        if !best.refill_disconnects {
+            return Ok(best);
+        }
+        base = plain;
+    }
+    let cfg = &base;
     let target = best.metrics.completion - 0.01;
     let mut splits = best.pour_splits.clone();
     let mut avoid: Vec<ferroute_router::pour::PourAvoid> = Vec::new();
@@ -911,6 +931,14 @@ fn run_repaired(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, R
     Ok(best)
 }
 
+/// `cfg` without pair lead-ins, if a pair of `r` was coupled with them.
+fn without_lead_ins(cfg: &PipelineConfig, r: &PipelineResult) -> Option<PipelineConfig> {
+    r.route.pair_details.iter().any(|d| d.report.lead_ins).then(|| PipelineConfig {
+        router: RouterConfig { pair_lead_ins: false, ..cfg.router.clone() },
+        ..cfg.clone()
+    })
+}
+
 /// INV-CONN-1: when refilling around the new copper would split a pour and disconnect
 /// pads of its net (even after re-stitching, see `restitch`), keep that pour intact
 /// (obstacle mode) instead, and say so. Only the pours that still disconnect lose the
@@ -931,6 +959,9 @@ fn finish_refill(
     poured.sort_unstable();
     poured.dedup();
     let nets = first.disconnected_nets.clone();
+    // Lead-ins are not worth a pour: the passes below go without them.
+    let plain = without_lead_ins(cfg, &first);
+    let cfg = plain.as_ref().unwrap_or(cfg);
     let best = first;
     if !nets.is_empty() && nets.len() < poured.len() {
         let mut res = run_once_with(board, cfg, &nets)?;
@@ -2424,6 +2455,31 @@ mod refill_tests {
         let fill = board.zones[0].fills[0].polys[0].bbox().expect("bbox");
         assert_eq!(a[0].area, fill, "the whole pour layer");
         assert!(avoid_regions(&board, &[], 4.0).is_empty());
+    }
+
+    #[test]
+    fn only_a_pass_with_pair_lead_ins_is_repeated_without_them() {
+        let cfg = PipelineConfig::default();
+        let board = blocked_board();
+        let mut r = run_once(&board, &cfg).expect("run");
+        assert!(without_lead_ins(&cfg, &r).is_none());
+        let pair = ferroute_board::DiffPair {
+            p: NetId(1),
+            n: NetId(2),
+            gap: 200_000,
+            width: None,
+            max_uncoupled: None,
+            skew_max: None,
+            route_uncoupled: false,
+        };
+        let report = ferroute_router::diffpair::PairReport { lead_ins: true, ..Default::default() };
+        r.route.pair_details.push(ferroute_router::diffpair::PairDetail {
+            name: "S/Q".to_owned(),
+            pair,
+            report,
+        });
+        let plain = without_lead_ins(&cfg, &r).expect("one more pass");
+        assert!(cfg.router.pair_lead_ins && !plain.router.pair_lead_ins);
     }
 
     #[test]

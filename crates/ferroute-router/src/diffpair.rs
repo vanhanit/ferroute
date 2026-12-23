@@ -342,6 +342,8 @@ struct End {
     n: Point,
     /// Outward axis directions along which both anchors are entered side by side.
     dirs: Vec<Point>,
+    /// Axis directions along which each anchor alone (P, N) may be left.
+    lead_dirs: [Vec<Point>; 2],
     /// Distance from the anchors' centres to their copper edge along each [`AXES`] entry.
     reach: [Coord; 4],
     /// Layers on which both anchors have copper.
@@ -367,6 +369,10 @@ impl End {
             Coord::try_from(far - ap.max(an)).unwrap_or(Coord::MAX / 4)
         });
         let (dp, dn) = (entry_dirs(board, e.p), entry_dirs(board, e.n));
+        let axes = |own: &[(i64, i64)]| -> Vec<Point> {
+            AXES.iter().filter(|a| own.contains(a)).map(|&(x, y)| Point::new(x, y)).collect()
+        };
+        let lead_dirs = [axes(&dp), axes(&dn)];
         let dirs = AXES
             .iter()
             .filter(|a| dp.contains(a) && dn.contains(a))
@@ -377,13 +383,16 @@ impl End {
             p: pp,
             n: pn,
             dirs,
+            lead_dirs,
             reach,
             layers: LayerSet(board.pad(e.p).layers.0 & board.pad(e.n).layers.0),
         }
     }
 
     fn of_vias(site: ViaSite, radius: Coord, layers: LayerSet) -> Self {
-        Self { p: site.p, n: site.n, dirs: vec![site.t, -site.t], reach: [radius; 4], layers }
+        let dirs = vec![site.t, -site.t];
+        let lead_dirs = [dirs.clone(), dirs.clone()];
+        Self { p: site.p, n: site.n, dirs, lead_dirs, reach: [radius; 4], layers }
     }
 
     fn axes(&self) -> pairvia::EndAxes<'_> {
@@ -414,6 +423,8 @@ struct Geom {
     /// Uncoupled length (nm) planned for the pair's extra-pad stubs: a section pick keeps the
     /// pair within its uncoupled-length limit including it.
     reserve: Coord,
+    /// Pads of the pairs still to be routed: free trunks leave room in front of them.
+    waiting: Vec<Point>,
     /// Search the centre-line gridless (topological core) instead of on the private lattice.
     gridless: bool,
 }
@@ -571,12 +582,17 @@ impl Copper {
 
 /// `true` when adding `c` to `work` introduces no DRC violation and no quality defect.
 pub(crate) fn admissible(work: &Board, c: &Copper, base: usize) -> bool {
+    legal_defects(work, c).is_some_and(|d| d <= base)
+}
+
+/// Quality defects of `work` with `c` added, unless that introduces a DRC violation.
+fn legal_defects(work: &Board, c: &Copper) -> Option<usize> {
     let after = c.added_to(work);
     let rep = ferroute_drc::check(
         &after,
         &DrcConfig { courtyards: false, connectivity: false, ..DrcConfig::default() },
     );
-    rep.introduced().next().is_none() && defects(&after) <= base
+    rep.introduced().next().is_none().then(|| defects(&after))
 }
 
 /// The first verified candidate (cheapest first): one that also meets the pair's
@@ -820,6 +836,8 @@ const VIA_STEP: Coord = 250_000;
 pub struct PairReport {
     /// Coupled sections between matching pad pairs.
     pub sections: usize,
+    /// Links between pad pairs without a coupled section, joined by the ordinary router.
+    pub gaps: usize,
     /// Pads outside every coupled section (stubs or left to the ordinary router).
     pub extras: usize,
     /// Extra pads joined to the coupled copper by a verified short stub, and their total
@@ -839,6 +857,8 @@ pub struct PairReport {
     pub skew_limit: Coord,
     /// Whether a compensation meander was added.
     pub meander: bool,
+    /// Trunks with free ends and a lead per pad ([`PairSearch::lead_ins`]) were used.
+    pub lead_ins: bool,
 }
 
 impl PairReport {
@@ -946,6 +966,20 @@ pub enum CentreSearch {
     Gridless,
 }
 
+/// How the pair stage searches.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct PairSearch {
+    pub centre: CentreSearch,
+    /// Where no fan fits, use trunks with free ends and a lead per pad.
+    pub lead_ins: bool,
+}
+
+impl Default for PairSearch {
+    fn default() -> Self {
+        Self { centre: CentreSearch::Lattice, lead_ins: true }
+    }
+}
+
 /// Routes the pairs of `board` that can be coupled. `layers` are the routable layers,
 /// `pitch` the router's lattice pitch, `only` restricts to pairs whose two nets are listed.
 /// Earlier pairs are fixed copper for later ones.
@@ -956,30 +990,69 @@ pub fn route_pairs(
     pitch: Coord,
     only: Option<&[NetId]>,
 ) -> PairStage {
-    route_pairs_with(board, layers, pitch, only, CentreSearch::Lattice)
+    route_pairs_with(board, layers, pitch, only, PairSearch::default())
 }
 
-/// [`route_pairs`] with a choice of centre-line search.
+/// [`route_pairs`] with a choice of search. Where pairs fail or lack a section, a
+/// second round routes them first (an earlier pair may have taken their only lane) and is
+/// kept if it couples more pairs, or as many over a longer distance.
 #[must_use]
 pub fn route_pairs_with(
     board: &Board,
     layers: &[LayerId],
     pitch: Coord,
     only: Option<&[NetId]>,
-    search: CentreSearch,
+    search: PairSearch,
+) -> PairStage {
+    let pairs: Vec<DiffPair> = pair_list(board).into_iter().cloned().collect();
+    let mut order: Vec<usize> = (0..pairs.len()).collect();
+    let stage = route_in_order(board, &pairs, &order, layers, pitch, only, search);
+    let partial = |k: usize| stage.coupled.iter().any(|c| c.pair == k && c.report.gaps > 0);
+    let failed = |k: usize| stage.uncoupled.iter().any(|u| u.0 == k);
+    order.sort_by_key(|&k| if failed(k) { 0 } else { 2 - u8::from(partial(k)) });
+    if stage.coupled.is_empty() || order.is_sorted() {
+        return stage;
+    }
+    let mut again = route_in_order(board, &pairs, &order, layers, pitch, only, search);
+    let score = |s: &PairStage| {
+        (s.coupled.len(), s.coupled.iter().map(|c| c.report.coupled).sum::<Coord>())
+    };
+    if score(&again) <= score(&stage) {
+        return stage;
+    }
+    again.coupled.sort_by_key(|c| c.pair);
+    again.uncoupled.sort_by_key(|u| u.0);
+    again
+}
+
+fn route_in_order(
+    board: &Board,
+    pairs: &[DiffPair],
+    order: &[usize],
+    layers: &[LayerId],
+    pitch: Coord,
+    only: Option<&[NetId]>,
+    search: PairSearch,
 ) -> PairStage {
     let mut stage = PairStage::default();
     let mut work = board.clone();
-    let pairs: Vec<DiffPair> = pair_list(board).into_iter().cloned().collect();
-    for (k, pair) in pairs.iter().enumerate() {
-        if only.is_some_and(|v| !(v.contains(&pair.p) && v.contains(&pair.n))) {
+    let wanted = |p: &DiffPair| only.is_none_or(|v| v.contains(&p.p) && v.contains(&p.n));
+    for &k in order {
+        let pair = &pairs[k];
+        if !wanted(pair) {
             continue;
         }
         let islands = crate::pad_islands(&work);
         if islands[pair.p.idx()].len() < 2 && islands[pair.n.idx()].len() < 2 {
             continue; // already connected (e.g. by the designer's copper)
         }
-        match route_pair(&work, &islands, pair, layers, pitch, search == CentreSearch::Gridless) {
+        let later = order.iter().skip_while(|&&o| o != k).skip(1).filter(|&&o| wanted(&pairs[o]));
+        let waiting: Vec<Point> = later
+            .flat_map(|&o| [pairs[o].p, pairs[o].n])
+            .flat_map(|n| islands[n.idx()].iter().filter(|i| i.len() == 1).map(|i| i[0]))
+            .map(|p| work.pad_position(p))
+            .collect();
+        match route_pair(&work, &islands, pair, layers, pitch, search, &waiting) {
             Ok((copper, report)) => {
                 work = copper.on(&work);
                 stage.coupled.push(CoupledPair {
@@ -1011,7 +1084,8 @@ fn route_pair(
     pair: &DiffPair,
     layers: &[LayerId],
     pitch: Coord,
-    gridless: bool,
+    search: PairSearch,
+    waiting: &[Point],
 ) -> Result<(Copper, PairReport), String> {
     let single = |net: NetId| -> Vec<PadId> {
         islands
@@ -1081,7 +1155,8 @@ fn route_pair(
         clearance,
         bbox: work.outline.bbox().ok_or("no outline")?,
         reserve: 0,
-        gridless,
+        waiting: waiting.to_vec(),
+        gridless: search.centre == CentreSearch::Gridless,
     };
     let ends: Vec<End> = nodes.iter().map(|&n| End::of_pads(work, n)).collect();
     let mut why = "no legal coupled route".to_owned();
@@ -1125,7 +1200,42 @@ fn route_pair(
             Err(e) => why = e,
         }
     }
-    Err(why)
+    if !search.lead_ins {
+        return Err(why);
+    }
+    // No fan fits at one of the ends: trunks with free ends and a lead per pad.
+    let links = pairsec::links(work, &nodes);
+    let Some((copper, made)) = free_tree(work, pair, &g, &on, &ends, &links) else {
+        return Err(why);
+    };
+    let all = |n: NetId| islands[n.idx()].iter().map(Vec::len).sum::<usize>();
+    let extras = (all(pair.p) + all(pair.n)).saturating_sub(2 * nodes.len());
+    let none = pairstub::Stubs::default();
+    let report = report(work, pair, &copper, &none, made, extras, false);
+    Ok((copper, PairReport { gaps: links.len() - made, lead_ins: true, ..report }))
+}
+
+/// A section with a free trunk ([`leadin`]) for each link, longest first. Where two ends are
+/// too close for a trunk the ordinary router joins them. Also returns the sections made.
+fn free_tree(
+    work: &Board,
+    pair: &DiffPair,
+    g: &Geom,
+    layers: &[LayerId],
+    ends: &[End],
+    links: &[(usize, usize)],
+) -> Option<(Copper, usize)> {
+    let mut board = work.clone();
+    let mut out = Copper::default();
+    let mut coupled = 0;
+    for &(a, b) in links {
+        if let Some(sec) = leadin::section(&board, pair, g, layers, [&ends[a], &ends[b]]) {
+            board = sec.on(&board);
+            out.extend(sec);
+            coupled += 1;
+        }
+    }
+    (coupled > 0).then_some((out, coupled))
 }
 
 /// Short stubs of `extra_pads` onto `trunk` ([`pairstub`]).
@@ -1256,6 +1366,8 @@ fn report(
     #[allow(clippy::cast_possible_truncation)]
     PairReport {
         sections,
+        gaps: 0,
+        lead_ins: false,
         extras,
         stubs_routed: stubs.routed,
         stub_nm: stubs.len,
@@ -1270,6 +1382,9 @@ fn report(
     }
 }
 
+mod leadin;
+#[cfg(test)]
+mod leadin_tests;
 #[cfg(test)]
 mod section_tests;
 #[cfg(test)]
