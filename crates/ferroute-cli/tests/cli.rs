@@ -202,3 +202,29 @@ fn dsn_export_and_ses_import_round_trip() {
     assert!(stdout(&o).contains("imported 0 tracks and 0 vias"));
     assert!(out.exists());
 }
+
+#[test]
+fn layers_keeps_signals_off_the_other_layers() {
+    let dir = tempfile::tempdir().expect("tmp");
+    // x of every new track end on the back.
+    let on_back = |extra: &[&str], name: &str| -> Vec<f64> {
+        let out = dir.path().join(name);
+        let board = fixture("demo_2layer.kicad_pcb");
+        let mut args = vec!["route", s(&board), "-o", s(&out), "--core", "lattice"];
+        args.extend(extra);
+        let o = ferroute(&args);
+        assert!(o.status.success(), "{}{}", stdout(&o), String::from_utf8_lossy(&o.stderr));
+        let text = std::fs::read_to_string(&out).expect("board");
+        text.split("(segment")
+            .skip(1)
+            .filter_map(|t| t.split("(net").next())
+            .filter(|t| t.contains("\"B.Cu\""))
+            .flat_map(|t| [t.split("(start ").nth(1), t.split("(end ").nth(1)])
+            .map(|v| v.and_then(|v| v.split(' ').next()).expect("x").parse().expect("mm"))
+            .collect()
+    };
+    // The one part on the back sits at x = 140: its pads need a stub to a via there.
+    let away = |xs: Vec<f64>| xs.into_iter().filter(|x| (x - 140.0).abs() > 3.5).count();
+    assert!(away(on_back(&[], "both.kicad_pcb")) > 0, "the board uses its back");
+    assert_eq!(away(on_back(&["--layers", "F.Cu"], "front.kicad_pcb")), 0);
+}

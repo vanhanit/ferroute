@@ -432,6 +432,20 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
     if a.ripup_pour_nets && !a.ripup_all && a.ripup_nets.is_empty() {
         anyhow::bail!("--ripup-pour-nets requires --ripup-all or --ripup-nets");
     }
+    // `--layers` restricts signals; nets keep the layers of their own pours (plane drops).
+    // Set before the rip-up: its copy of the board is the one that gets routed.
+    board.policy.signal_layers = if a.layers.is_empty() {
+        None
+    } else {
+        let mut s = LayerSet::EMPTY;
+        for name in &a.layers {
+            let Some(i) = board.copper_layers.iter().position(|l| &l.name == name) else {
+                bail!("unknown copper layer {name:?}");
+            };
+            s = s.with(ferroute_board::LayerId(u8::try_from(i)?));
+        }
+        Some(s)
+    };
     let policy = resolve_pour_policy(a.keep_pour_net_copper, rules_pour_nets);
     let scope = resolve_ripup(a.ripup_all, &a.ripup_nets, &rules_ripup).context("--ripup-nets")?;
     let rip = ripup_with(&board, &scope, policy);
@@ -466,19 +480,6 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
             "warning: ripped copper is deleted from the output file; completion is reported against the ripped board",
         );
     }
-    // `--layers` restricts signals; nets keep the layers of their own pours (plane drops).
-    board.policy.signal_layers = if a.layers.is_empty() {
-        None
-    } else {
-        let mut s = LayerSet::EMPTY;
-        for name in &a.layers {
-            let Some(i) = board.copper_layers.iter().position(|l| &l.name == name) else {
-                bail!("unknown copper layer {name:?}");
-            };
-            s = s.with(ferroute_board::LayerId(u8::try_from(i)?));
-        }
-        Some(s)
-    };
     let policy = MovePolicy {
         include: if a.movable.is_empty() {
             MovePolicy::default().include
