@@ -8,7 +8,7 @@
 //! ([`ferroute_drc::electrical::crosstalk`]) falls. Sweeps over all wires go on until none
 //! moves: a packed bundle opens from its outside in.
 
-use crate::straighten::{Chain, Dynamic, Statics, moved_board, quality_with_overlaps, rebuild};
+use crate::straighten::{Chain, Dynamic, Statics, accepted, moved_board, quality_with_overlaps};
 use ferroute_board::constraints::match_groups;
 use ferroute_board::{Board, BoardEdit, Track};
 use ferroute_drc::electrical::crosstalk::Coupling;
@@ -57,13 +57,7 @@ pub fn spread(base: &Board, edit: &BoardEdit) -> BoardEdit {
     if !chains.iter().any(|c| c.changed) {
         return edit.clone();
     }
-    let out = rebuild(edit, &chains);
-    let (before, after) = (quality_with_overlaps(base, edit), quality_with_overlaps(base, &out));
-    if after.worse_than(&before) {
-        tracing::warn!(?before, ?after, "spreading made the result worse; keeping the input");
-        return edit.clone();
-    }
-    out
+    accepted(base, edit, &mut chains, "spread", quality_with_overlaps)
 }
 
 struct Pass<'a> {

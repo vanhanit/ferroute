@@ -13,7 +13,7 @@ fn cfg() -> RouterConfig {
     RouterConfig { accel: Accel::None, ..RouterConfig::default() }
 }
 
-fn zone(net: NetId, layer: u8, w: i64, h: i64, fill: bool) -> Zone {
+pub(crate) fn zone(net: NetId, layer: u8, w: i64, h: i64, fill: bool) -> Zone {
     let outline = Polygon::from_rect(Rect::new(Point::new(0, 0), Point::new(mm(w), mm(h))));
     let inner = Polygon::from_rect(Rect::new(
         Point::new(300_000, 300_000),

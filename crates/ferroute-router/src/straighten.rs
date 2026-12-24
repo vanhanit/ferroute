@@ -1274,14 +1274,75 @@ pub(crate) fn straighten_with(base: &Board, edit: &BoardEdit, opts: Opts) -> Boa
     if !chains.iter().any(|c| c.changed) {
         return edit.clone();
     }
-    let out = rebuild(edit, &chains);
-    // Safety net: never return anything the oracle likes less than the input.
-    let (before, after) = (quality(base, edit), quality(base, &out));
-    if after.worse_than(&before) {
-        tracing::error!(?before, ?after, "straighten made the result worse; keeping the input");
-        return edit.clone();
+    accepted(base, edit, &mut chains, "straighten", quality)
+}
+
+/// Oracle runs [`accepted`] spends at most on finding the chains to put back.
+const MAX_CHECKS: usize = 24;
+
+/// Safety net of the passes that change chains: `edit` with the changed `chains`, but never
+/// anything `measure` likes less than `edit`. Where all of them together are worse (a
+/// shortcut can leave a pour of its own net that joined two parts of it), the changes are
+/// tried in halves, those on nets that lost a connection last, so only the few that do harm
+/// are put back.
+pub(crate) fn accepted(
+    base: &Board,
+    edit: &BoardEdit,
+    chains: &mut [Chain],
+    pass: &str,
+    measure: impl Fn(&Board, &BoardEdit) -> PassQuality,
+) -> BoardEdit {
+    let before = measure(base, edit);
+    let all = rebuild(edit, chains);
+    let after = measure(base, &all);
+    if !after.worse_than(&before) {
+        return all;
     }
-    out
+    let open = |e: &BoardEdit| {
+        let mut b = base.clone();
+        b.apply(e);
+        let rep = check(&b, &DrcConfig { courtyards: false, ..DrcConfig::default() });
+        let mut count: BTreeMap<NetId, usize> = BTreeMap::new();
+        for u in &rep.connectivity.unconnected {
+            *count.entry(u.net).or_default() += 1;
+        }
+        count
+    };
+    let (was, now) = (open(edit), open(&all));
+    let lost = |n: NetId| now.get(&n).unwrap_or(&0) > was.get(&n).unwrap_or(&0);
+    let changed = (0..chains.len()).filter(|&k| chains[k].changed);
+    let (suspects, others): (Vec<usize>, Vec<usize>) = changed.partition(|&k| lost(chains[k].net));
+    for c in chains.iter_mut() {
+        c.changed = false;
+    }
+    let (mut best, mut kept, mut checks) = (edit.clone(), 0usize, 0usize);
+    // Groups still to try, the next one last.
+    let mut groups = vec![suspects, others];
+    while let Some(group) = groups.pop() {
+        if group.is_empty() || checks == MAX_CHECKS {
+            continue;
+        }
+        for &k in &group {
+            chains[k].changed = true;
+        }
+        let cand = rebuild(edit, chains);
+        checks += 1;
+        if !measure(base, &cand).worse_than(&before) {
+            best = cand;
+            kept += group.len();
+            continue;
+        }
+        for &k in &group {
+            chains[k].changed = false;
+        }
+        if group.len() > 1 {
+            let (a, b) = group.split_at(group.len() / 2);
+            groups.push(b.to_vec());
+            groups.push(a.to_vec());
+        }
+    }
+    tracing::debug!(?before, ?after, pass, kept, checks, "some changes made the result worse");
+    best
 }
 
 #[cfg(test)]
@@ -1290,7 +1351,7 @@ mod tests {
     use ferroute_board::builder::{BoardBuilder, mm};
     use ferroute_board::{LayerId, NetId, Origin, Track, Via};
     use ferroute_drc::{DrcConfig, check, quality::acute_angles};
-    use ferroute_geom::Point;
+    use ferroute_geom::{Point, Polygon};
 
     const W: i64 = 250_000;
 
@@ -1391,6 +1452,38 @@ mod tests {
         assert!(out.new_tracks.iter().any(|t| t.start == b || t.end == b));
         assert_eq!(out.new_vias, edit.new_vias);
         assert!(out.moves.is_empty());
+    }
+
+    /// The detour of net N touches a pour that joins its third pad; straightened, N falls
+    /// apart. Only N keeps its detour for that: the same detour of net M still goes.
+    #[test]
+    fn a_shortcut_off_the_nets_own_pour_does_not_cost_the_others() {
+        let mut b = BoardBuilder::new(mm(30), mm(20), 2);
+        let (n, m) = (b.net("N"), b.net("M"));
+        for (k, (net, y)) in [(n, 5.0), (m, 14.0)].into_iter().enumerate() {
+            b.smd2(&format!("R{k}"), p(4.2, y), 180.0, net, NetId::NONE);
+            b.smd2(&format!("C{k}"), p(20.8, y), 0.0, net, NetId::NONE);
+        }
+        b.smd2("R9", p(12.0, 8.0), 0.0, n, NetId::NONE);
+        let mut base = b.build();
+        let pour = Polygon::new(vec![p(10.0, 6.0), p(12.0, 6.0), p(12.0, 8.5), p(10.0, 8.5)]);
+        base.zones.push(ferroute_board::Zone {
+            outline: pour.clone(),
+            fills: vec![ferroute_board::ZoneFill { layer: LayerId(0), polys: vec![pour] }],
+            ..crate::policy_tests::zone(n, 0, 1, 1, false)
+        });
+        let detour =
+            |y: f64| [(5.0, y), (8.0, y), (9.0, y + 1.0), (15.0, y + 1.0), (16.0, y), (20.0, y)];
+        let mut new_tracks = Vec::new();
+        for (net, y) in [(n, 5.0), (m, 14.0)] {
+            new_tracks.extend(trk(net, 0, &detour(y).map(|(x, y)| p(x, y))));
+        }
+        let edit = BoardEdit { new_tracks, ..BoardEdit::default() };
+        assert_clean(&base, &edit);
+        let out = straighten(&base, &edit);
+        assert_clean(&base, &out);
+        let of = |net: NetId| out.new_tracks.iter().filter(|t| t.net == net).count();
+        assert_eq!((of(n), of(m)), (5, 1), "{:#?}", out.new_tracks);
     }
 
     #[test]

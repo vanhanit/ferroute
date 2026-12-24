@@ -12,7 +12,7 @@
 //! edge (INV-ROUTE-2). A final oracle run guards the pass: if the result is worse than
 //! the input the input is returned unchanged.
 
-use crate::straighten::{Chain, Dynamic, Statics, covers, moved_board, quality, rebuild, unit};
+use crate::straighten::{Chain, Dynamic, Statics, accepted, covers, moved_board, quality, unit};
 use ferroute_board::{Board, BoardEdit};
 use ferroute_drc::quality::avoidable_pad_bend;
 use ferroute_geom::{Coord, Point};
@@ -139,13 +139,7 @@ pub fn chamfer(base: &Board, edit: &BoardEdit) -> BoardEdit {
     if !chains.iter().any(|c| c.changed) {
         return edit.clone();
     }
-    let out = rebuild(edit, &chains);
-    let (before, after) = (quality(base, edit), quality(base, &out));
-    if after.worse_than(&before) {
-        tracing::error!(?before, ?after, "chamfer made the result worse; keeping the input");
-        return edit.clone();
-    }
-    out
+    accepted(base, edit, &mut chains, "chamfer", quality)
 }
 
 #[cfg(test)]
