@@ -1277,6 +1277,22 @@ pub(crate) fn straighten_with(base: &Board, edit: &BoardEdit, opts: Opts) -> Boa
     accepted(base, edit, &mut chains, "straighten", quality)
 }
 
+/// Nets with more open connections in `base + new` than in `base + old`.
+pub(crate) fn nets_losing(base: &Board, old: &BoardEdit, new: &BoardEdit) -> BTreeSet<NetId> {
+    let open = |e: &BoardEdit| {
+        let mut b = base.clone();
+        b.apply(e);
+        let mut count: BTreeMap<NetId, usize> = BTreeMap::new();
+        for u in ferroute_drc::check(&b, &DrcConfig::default()).connectivity.unconnected {
+            *count.entry(u.net).or_default() += 1;
+        }
+        count
+    };
+    let was = open(old);
+    let more = |(n, c): (NetId, usize)| (c > was.get(&n).copied().unwrap_or(0)).then_some(n);
+    open(new).into_iter().filter_map(more).collect()
+}
+
 /// Oracle runs [`accepted`] spends at most on finding the chains to put back.
 const MAX_CHECKS: usize = 24;
 
@@ -1298,20 +1314,10 @@ pub(crate) fn accepted(
     if !after.worse_than(&before) {
         return all;
     }
-    let open = |e: &BoardEdit| {
-        let mut b = base.clone();
-        b.apply(e);
-        let rep = check(&b, &DrcConfig { courtyards: false, ..DrcConfig::default() });
-        let mut count: BTreeMap<NetId, usize> = BTreeMap::new();
-        for u in &rep.connectivity.unconnected {
-            *count.entry(u.net).or_default() += 1;
-        }
-        count
-    };
-    let (was, now) = (open(edit), open(&all));
-    let lost = |n: NetId| now.get(&n).unwrap_or(&0) > was.get(&n).unwrap_or(&0);
+    let lost = nets_losing(base, edit, &all);
     let changed = (0..chains.len()).filter(|&k| chains[k].changed);
-    let (suspects, others): (Vec<usize>, Vec<usize>) = changed.partition(|&k| lost(chains[k].net));
+    let (suspects, others): (Vec<usize>, Vec<usize>) =
+        changed.partition(|&k| lost.contains(&chains[k].net));
     for c in chains.iter_mut() {
         c.changed = false;
     }

@@ -20,7 +20,7 @@
 
 use crate::access::octilinear_paths;
 use crate::straighten::{
-    Chain, Dynamic, Statics, moved_board, on_interior, quality, rebuild, score,
+    Chain, Dynamic, Statics, moved_board, nets_losing, on_interior, quality, rebuild, score,
 };
 use ferroute_board::custom::{ItemCtx, ItemType};
 use ferroute_board::{Board, BoardEdit, NetId, Origin, PadId, PadShape, Track, Via};
@@ -440,6 +440,40 @@ pub fn relocate_vias_for(
     edit: &BoardEdit,
     in_pad: &dyn Fn(NetId) -> bool,
 ) -> BoardEdit {
+    // Safety net: never return anything the oracle likes less than the input. A via can hold
+    // a pour of its own net, so where nets lose a connection, their vias stay and the others
+    // get a second go.
+    let before = quality(base, edit);
+    let mut stay = BTreeSet::new();
+    for _ in 0..2 {
+        let Some(out) = moved_vias(base, edit, in_pad, &stay) else { break };
+        let after = quality(base, &out);
+        if !after.worse_than(&before) && slivers_of(base, &out) <= slivers_of(base, edit) {
+            return out;
+        }
+        tracing::debug!(?before, ?after, "moved vias made the result worse");
+        stay = nets_losing(base, edit, &out);
+        if stay.is_empty() {
+            break;
+        }
+    }
+    edit.clone()
+}
+
+fn slivers_of(base: &Board, edit: &BoardEdit) -> usize {
+    let mut b = base.clone();
+    b.apply(edit);
+    ferroute_drc::quality::slivers(&b).len()
+}
+
+/// `edit` with every jogging via that can run straighter elsewhere moved there, except those
+/// of the nets in `stay`; `None` if none moves.
+fn moved_vias(
+    base: &Board,
+    edit: &BoardEdit,
+    in_pad: &dyn Fn(NetId) -> bool,
+    stay: &BTreeSet<NetId>,
+) -> Option<BoardEdit> {
     let moved = moved_board(base, edit);
     let board = moved.as_ref();
     let mut cur = edit.clone();
@@ -457,7 +491,8 @@ pub fn relocate_vias_for(
         // The static index is rebuilt only when a via actually moves.
         let mut shared: Option<Statics<'_>> = None;
         for k in 0..cur.new_vias.len() {
-            if !jogging.contains(&cur.new_vias[k].pos) {
+            let via = &cur.new_vias[k];
+            if !jogging.contains(&via.pos) || stay.contains(&via.net) {
                 continue;
             }
             let st = shared.get_or_insert_with(|| Statics::new(board, &cur));
@@ -478,21 +513,7 @@ pub fn relocate_vias_for(
             break;
         }
     }
-    if !any {
-        return edit.clone();
-    }
-    // Safety net: never return anything the oracle likes less than the input.
-    let (before, after) = (quality(base, edit), quality(base, &cur));
-    let slivers = |e: &BoardEdit| {
-        let mut b = base.clone();
-        b.apply(e);
-        ferroute_drc::quality::slivers(&b).len()
-    };
-    if after.worse_than(&before) || slivers(&cur) > slivers(edit) {
-        tracing::warn!(?before, ?after, "via relocation made the result worse; keeping the input");
-        return edit.clone();
-    }
-    cur
+    any.then_some(cur)
 }
 
 #[cfg(test)]
@@ -502,6 +523,7 @@ mod tests {
     use ferroute_board::{LayerId, Track};
     use ferroute_drc::quality::{acute_angles, via_jogs};
     use ferroute_drc::{DrcConfig, check};
+    use ferroute_geom::Polygon;
 
     const W: i64 = 250_000;
 
@@ -589,6 +611,44 @@ mod tests {
         }
         assert_eq!(jogs(&base, &out), 0);
         assert!(out.moves.is_empty());
+    }
+
+    /// The jogging via of net N holds a pour that joins its third pad, so it has to stay. The
+    /// same via of net K still moves.
+    #[test]
+    fn a_via_that_holds_its_own_pour_does_not_keep_the_others() {
+        let mut b = BoardBuilder::new(mm(30), mm(20), 2);
+        let (n, k) = (b.net("N"), b.net("K"));
+        let down = p(0.0, 9.0);
+        let (a, f) = (p(5.0, 5.13), p(15.0, 5.13));
+        b.smd2("R1", p(4.2, 5.13), 180.0, n, NetId::NONE);
+        b.smd2("R2", p(4.2, 14.13), 180.0, k, NetId::NONE);
+        b.smd2("R9", p(10.8, 7.0), 0.0, n, NetId::NONE);
+        let mut base = b.build();
+        for (net, by) in [(n, Point::ORIGIN), (k, down)] {
+            let on = [f + by, p(25.0, 5.13) + by];
+            base.tracks.extend(trk(net, 1, &on, Origin::Existing));
+        }
+        let pour = Polygon::new(vec![p(9.7, 5.7), p(10.3, 5.7), p(10.3, 7.2), p(9.7, 7.2)]);
+        base.zones.push(ferroute_board::Zone {
+            outline: pour.clone(),
+            fills: vec![ferroute_board::ZoneFill { layer: LayerId(0), polys: vec![pour] }],
+            pad_connection: ferroute_board::PadConnection::Solid,
+            ..crate::policy_tests::zone(n, 0, 1, 1, false)
+        });
+        let mut edit = jogging_edit(n, a, f);
+        let other = jogging_edit(k, a, f);
+        edit.new_tracks.extend(other.new_tracks.into_iter().map(|t| Track {
+            start: t.start + down,
+            end: t.end + down,
+            ..t
+        }));
+        edit.new_vias.push(via_at(p(10.0, 14.43), k));
+        assert_clean(&base, &edit);
+        let out = relocate_vias(&base, &edit, false);
+        assert_clean(&base, &out);
+        let at: Vec<Point> = out.new_vias.iter().map(|v| v.pos).collect();
+        assert_eq!(at, [p(10.0, 5.43), p(10.0, 14.13)]);
     }
 
     #[test]
