@@ -404,25 +404,35 @@ impl Stackup {
     }
 
     /// `(b, εr)` for a stripline on inner layer `layer` of an `n`-layer board: `b` is the
-    /// two adjacent dielectrics plus the layer's copper thickness, `εr` their
-    /// thickness-weighted mean. Without per-dielectric data: `inner_dielectric` and the
-    /// scalar `εr`. `None` for outer layers or when no inner spacing is known.
+    /// two adjacent dielectrics plus the layer's copper thickness, `εr` their mean weighted
+    /// by `1/thickness`, as the field between two plates divides over them. Without
+    /// per-dielectric data: `inner_dielectric` and the scalar `εr`. `None` for outer layers
+    /// or when no inner spacing is known.
     #[must_use]
     pub fn stripline_b_er(&self, layer: LayerId, n: u8) -> Option<(Coord, f64)> {
+        self.stripline_place(layer, n).map(|(_, b, er)| (b, er))
+    }
+
+    /// Like [`Stackup::stripline_b_er`], with the distance of the layer's copper to the
+    /// plane above it first (midway where only the plane spacing is known).
+    #[must_use]
+    pub fn stripline_place(&self, layer: LayerId, n: u8) -> Option<(Coord, Coord, f64)> {
         if layer.0 == 0 || layer.0 + 1 >= n {
             return None;
         }
         let l = layer.0;
-        if let (Some(u), Some(d)) = (self.dielectric_of(l - 1, l), self.dielectric_of(l, l + 1)) {
-            let t = self.copper_thickness.get(usize::from(l)).copied().unwrap_or(0);
-            let h = u.thickness + d.thickness;
-            let w = i128::from(u.thickness) * i128::from(u.epsilon_r_milli)
-                + i128::from(d.thickness) * i128::from(d.epsilon_r_milli);
-            #[allow(clippy::cast_precision_loss)]
-            let er = (w as f64) / (h as f64) / 1000.0;
-            return Some((h + t, er));
+        let t = self.copper_thickness.get(usize::from(l)).copied().unwrap_or(0);
+        let (u, d) = (self.dielectric_of(l - 1, l), self.dielectric_of(l, l + 1));
+        if let (Some(u), Some(d)) = (u, d)
+            && u.thickness > 0
+            && d.thickness > 0
+        {
+            let (hu, hd) = (f(u.thickness), f(d.thickness));
+            let (eu, ed) = (f64::from(u.epsilon_r_milli), f64::from(d.epsilon_r_milli));
+            let er = (eu * hd + ed * hu) / (hu + hd) / 1000.0;
+            return Some((u.thickness, u.thickness + d.thickness + t, er));
         }
-        self.inner_dielectric.map(|b| (b, f64::from(self.epsilon_r_milli) / 1000.0))
+        self.inner_dielectric.map(|b| ((b - t) / 2, b, f64::from(self.epsilon_r_milli) / 1000.0))
     }
 }
 
@@ -821,35 +831,41 @@ pub fn delay_ps_per_mm(kind: LineKind, w: Coord, h: Coord, t: Coord, er: f64) ->
     Some(eeff.sqrt() / C_MM_PER_PS)
 }
 
-/// `(microstrip, stripline)` widths (nm) for impedance `z_ohm`: the widest over all outer
-/// layers (microstrip over their own dielectric) and over all inner layers (stripline in
-/// their own plane spacing; 0 on boards without inner layers or inner spacing).
-fn impedance_widths(board: &Board, z_ohm: f64) -> (Coord, Coord) {
+/// `(microstrip, stripline)` widths (nm) `net` needs for impedance `z_ohm`: the widest over
+/// the outer layers it may use (microstrip over their own dielectric) and over the inner
+/// ones (stripline at its real place between its neighbours; 0 without inner layers or
+/// inner spacing).
+fn impedance_widths(board: &Board, net: NetId, z_ohm: f64) -> (Coord, Coord) {
+    let widest = |outer| {
+        layer_widths(board, net, z_ohm)
+            .filter(|&(l, _)| (l.0 == 0 || l.0 + 1 == board.layer_count()) == outer)
+            .filter_map(|(_, w)| w)
+            .max()
+            .unwrap_or(0)
+    };
+    (widest(true), widest(false))
+}
+
+/// Width (nm) `net` needs for impedance `z_ohm` on every layer it may use and whose place in
+/// the stack-up is known; `None` where no width reaches it.
+fn layer_widths(
+    board: &Board,
+    net: NetId,
+    z_ohm: f64,
+) -> impl Iterator<Item = (LayerId, Option<Coord>)> + '_ {
     let s = &board.stackup;
     let n = board.layer_count();
     let t_outer = s.copper_thickness.first().copied().unwrap_or(35_000);
-    let thick = |l: u8| s.copper_thickness.get(usize::from(l)).copied().unwrap_or(t_outer);
-    let micro = [0, n.saturating_sub(1)]
-        .into_iter()
-        .map(|l| {
-            let (h, er) = s.outer_h_er(LayerId(l), n);
-            microstrip_width_hj(z_ohm, h, thick(l), er).unwrap_or(0)
-        })
-        .max()
-        .unwrap_or(0);
-    let strip = if n > 2 {
-        (1..n - 1)
-            .filter_map(|l| {
-                let (b, er) = s.stripline_b_er(LayerId(l), n)?;
-                let t = s.copper_thickness.get(usize::from(l)).copied().unwrap_or(t_outer);
-                Some(stripline_width_cohn(z_ohm, b, t, er).unwrap_or(0))
-            })
-            .max()
-            .unwrap_or(0)
-    } else {
-        0
-    };
-    (micro, strip)
+    let allowed = crate::policy::allowed_layers(board, net);
+    (0..n).map(LayerId).filter(move |&l| allowed.contains(l)).filter_map(move |l| {
+        let t = s.copper_thickness.get(usize::from(l.0)).copied().unwrap_or(t_outer);
+        if l.0 == 0 || l.0 + 1 == n {
+            let (h, er) = s.outer_h_er(l, n);
+            return Some((l, microstrip_width_hj(z_ohm, h, t, er)));
+        }
+        let (above, b, er) = s.stripline_place(l, n)?;
+        Some((l, crate::electrical::stripline_width_at(z_ohm, above, b, t, er)))
+    })
 }
 
 /// Minimum width (nm) the net's `max_current_a` demands (0 without a current rule); the
@@ -886,7 +902,7 @@ fn outer_only(board: &Board, net: NetId) -> bool {
 /// Width (nm) net `net` must have on every layer: the widest of its net-class width, the
 /// current-derived width (internal-layer formula when the net may use an inner layer — the
 /// conservative case), the Hammerstad–Jensen microstrip width (outer layers) and, on
-/// multilayer boards with `Stackup::inner_dielectric`, the Cohn stripline width.
+/// multilayer boards whose inner dielectrics are known, the stripline width.
 #[must_use]
 pub fn required_width(board: &Board, net: NetId) -> Coord {
     let class_w = board.rules.class_of(board, net).track_width;
@@ -894,35 +910,19 @@ pub fn required_width(board: &Board, net: NetId) -> Coord {
     let c = &n.constraints;
     let current_w = current_width(board, net);
     let z_ohm = c.impedance_mohm.map(|z| f64::from(z) / 1000.0);
-    let (micro_w, strip_w) = z_ohm.map_or((0, 0), |z| impedance_widths(board, z));
+    let (micro_w, strip_w) = z_ohm.map_or((0, 0), |z| impedance_widths(board, net, z));
     class_w.max(current_w).max(micro_w).max(strip_w).max(board.rules.min_width_for_net(board, net))
 }
 
 /// `true` when the net has an impedance target that no trace width can reach with this
-/// stack-up on its outer layers, or on inner layers when the board has them and declares
-/// an inner dielectric. Such a rule cannot be met by width and must be reported.
+/// stack-up on some layer the net may use (inner layers only when the board declares an
+/// inner dielectric). Such a rule cannot be met by width and must be reported.
 #[must_use]
 pub fn impedance_unattainable(board: &Board, net: NetId) -> bool {
     let Some(z) = board.nets.get(net.idx()).and_then(|n| n.constraints.impedance_mohm) else {
         return false;
     };
-    let z = f64::from(z) / 1000.0;
-    let s = &board.stackup;
-    let n = board.layer_count();
-    let t_outer = s.copper_thickness.first().copied().unwrap_or(35_000);
-    let outer = [LayerId(0), LayerId(n.saturating_sub(1))].into_iter().any(|l| {
-        let (h, er) = s.outer_h_er(l, n);
-        let t = s.copper_thickness.get(usize::from(l.0)).copied().unwrap_or(t_outer);
-        microstrip_width_hj(z, h, t, er).is_none()
-    });
-    let inner = n > 2
-        && (1..n - 1).any(|l| {
-            s.stripline_b_er(LayerId(l), n).is_some_and(|(b, er)| {
-                let t = s.copper_thickness.get(usize::from(l)).copied().unwrap_or(t_outer);
-                stripline_width_cohn(z, b, t, er).is_none()
-            })
-        });
-    outer || inner
+    layer_widths(board, net, f64::from(z) / 1000.0).any(|(_, w)| w.is_none())
 }
 
 /// Reports every custom `max` limit (`track_width`, `via_diameter`, `hole_size`) that the
@@ -1575,6 +1575,7 @@ mod tests {
 mod stackup_tests {
     use super::*;
     use crate::builder::BoardBuilder;
+    use crate::electrical::field;
     use ferroute_geom::units::mm_to_nm;
 
     fn diel(t: f64, er: u32) -> Dielectric {
@@ -1623,6 +1624,29 @@ mod stackup_tests {
         assert!(thick >= hj);
     }
 
+    /// An inner trace of a four-layer board is 0.1 mm from one plane and 0.8 mm from the
+    /// other, not midway between them: it needs less width than one on the surface, so it
+    /// never widens that one.
+    #[test]
+    fn impedance_width_fits_inner_layers_near_one_plane() {
+        let mut b = BoardBuilder::new(mm_to_nm(30.0), mm_to_nm(20.0), 4);
+        let n = b.net("CLK");
+        let mut board = b.build();
+        board.stackup = four(0.1);
+        for c in &mut board.rules.classes {
+            c.track_width = 100_000;
+        }
+        board.nets[n.idx()].constraints.impedance_mohm = Some(50_000);
+        let on_surface = microstrip_width_hj(50.0, 100_000, 35_000, 4.5);
+        assert_eq!(Some(required_width(&board, n)), on_surface);
+        // On the inner layer alone its own width holds.
+        board.nets[n.idx()].constraints.layers = Some(LayerSet::single(LayerId(1)));
+        let w = required_width(&board, n);
+        let er = (4.5 / 0.1 + 4.0 / 0.8) / (1.0 / 0.1 + 1.0 / 0.8);
+        let z = field::stripline(w, 100_000, 917_500, 17_500, er).expect("z");
+        assert!((46.0..=50.0).contains(&z), "{w} nm is {z} Ω on In1");
+    }
+
     #[test]
     fn delay_uses_per_layer_er() {
         let mut b = BoardBuilder::new(mm_to_nm(30.0), mm_to_nm(20.0), 4);
@@ -1630,8 +1654,8 @@ mod stackup_tests {
         let mut board = b.build();
         board.stackup = four(0.2);
         let inner = layer_delay_ps_per_mm(&board, LayerId(1), 150_000);
-        // Stripline delay = √εr / c with the weighted εr of the two neighbours.
-        let er: f64 = (0.2 * 4.5 + 0.8 * 4.0) / 1.0;
+        // Stripline delay = √εr / c with the εr of the two neighbours, the nearer plane counting more.
+        let er: f64 = (4.5 / 0.2 + 4.0 / 0.8) / (1.0 / 0.2 + 1.0 / 0.8);
         assert!((inner - er.sqrt() / C_MM_PER_PS).abs() < 1e-9, "{inner}");
         let outer = layer_delay_ps_per_mm(&board, LayerId(0), 150_000);
         assert!(outer < inner);

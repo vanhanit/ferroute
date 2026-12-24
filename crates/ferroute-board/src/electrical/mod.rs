@@ -24,4 +24,4 @@ pub use current::{
     CurrentModel, current_for_area_2152, current_for_area_2221, width_for_current_2152,
     width_for_current_model,
 };
-pub use stripline::{offset_stripline_z0, stripline_z0_narrow};
+pub use stripline::{stripline_width_at, stripline_z0_narrow};

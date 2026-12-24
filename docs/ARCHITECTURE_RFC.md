@@ -285,10 +285,11 @@ edge.
 * **Width:** the required width is the widest of the net-class width, the IPC-2221
   current width (`I = k·ΔT^0.44·A^0.725`, internal-layer `k` on multilayer boards), the
   Hammerstad–Jensen (1980) microstrip width with Hammerstad–Bekkadal thickness correction
-  for outer layers and the Cohn/Wadell stripline width for inner layers (when the stack-up
-  has an inner dielectric), both solved by integer bisection to a target impedance.
-  Differential pairs use the IPC-2141A coupling factor on the HJ single line (microstrip)
-  and Cohn odd-mode impedance (stripline) (`diff_pair_geometry`: width or gap fixed, the other solved), and
+  for outer layers and the field solver's stripline width for inner layers, at the layer's
+  real place between its neighbours (when the inner dielectrics are known), both solved by
+  integer bisection to a target impedance; only layers the net may use count. Differential
+  pairs use the same solver (`electrical::field`, boundary elements;
+  `diff_pair_geometry`: width or gap fixed, the other solved), and
   `delay_ps_per_mm` gives √εeff/c for delay matching. IPC-2152 is deliberately not
   implemented (proprietary charts). Results are rounded *up* to 10 µm, computed only with
   `detmath` (IEEE-portable `exp/ln/pow`). `resolve` moves a

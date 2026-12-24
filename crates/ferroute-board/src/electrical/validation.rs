@@ -135,21 +135,23 @@ fn stripline_narrow_synthesis_and_unattainable() {
     assert!(stripline_width_cohn(1500.0, 400_000, 0, 4.3).is_none());
 }
 
+/// Midway between its planes a strip gets Cohn's width; near one of them it is much
+/// narrower, and never wider than the impedance allows.
 #[test]
-fn offset_stripline_properties() {
-    let (w, t, er) = (150_000, 17_500, 4.3);
-    // Symmetric limit equals the centred stripline exactly.
-    let h = 200_000;
-    let sym = stripline_z0(w, 2 * h + t, t, er).expect("sym");
-    let off = offset_stripline_z0(w, h, h, t, er).expect("off");
-    assert!((sym - off).abs() < 1e-9, "{sym} vs {off}");
-    // Moving the strip toward one plane (same total spacing) lowers Z.
-    let near = offset_stripline_z0(w, h / 2, h + h / 2, t, er).expect("near");
-    assert!(near < sym, "{near} < {sym}");
-    // Far plane removed: tends to 2·Z0 of the near half (single-plane limit).
-    let far = offset_stripline_z0(w, h, 40 * h, t, er).expect("far");
-    let half = stripline_z0(w, 2 * h + t, t, er).expect("half");
-    assert!(far > sym && far < 2.0 * half * 1.001, "{far}");
+fn stripline_width_follows_the_place_between_the_planes() {
+    let (t, er) = (17_500, 4.3);
+    for z in [40.0, 50.0, 65.0] {
+        let mid = stripline_width_at(z, 200_000, 417_500, t, er).expect("midway");
+        let cohn = stripline_width_cohn(z, 417_500, t, er).expect("Cohn");
+        assert!((mid - cohn).abs() <= WIDTH_STEP, "{z} Ω: {mid} vs {cohn}");
+        for (above, b) in [(100_000, 1_382_500), (1_265_000, 1_382_500), (200_000, 617_500)] {
+            let w = stripline_width_at(z, above, b, t, er).expect("width");
+            let at = |w| field::stripline(w, above, b, t, er).expect("z");
+            assert!(at(w) <= z && at(w - WIDTH_STEP) > z, "{z} Ω at {above}/{b}: {w}");
+        }
+    }
+    assert!(stripline_width_at(50.0, 100_000, 1_382_500, t, er) < Some(140_000));
+    assert_eq!(stripline_width_at(200.0, 100_000, 1_382_500, t, er), None, "unattainable");
 }
 
 // ---- Edge-coupled microstrip (Kirschning–Jansen static) ------------------------------

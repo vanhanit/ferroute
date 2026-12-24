@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Narrow-strip and offset (asymmetric) stripline.
+//! Narrow-strip stripline, and the width of a stripline anywhere between its planes.
 
-use crate::constraints::stripline_z0;
+use super::field;
+use crate::constraints::{WIDTH_STEP, bisect};
 use ferroute_geom::Coord;
 use ferroute_geom::detmath::ln;
 
@@ -39,17 +40,31 @@ pub fn stripline_z0_narrow(w: Coord, b: Coord, t: Coord, er: f64) -> Option<f64>
     (arg > 1.0).then(|| 60.0 / er.sqrt() * ln(arg))
 }
 
-/// Impedance (Ω) of an **offset** stripline: strip `w` × `t` with dielectric thicknesses
-/// `h_a` and `h_b` between its two faces and the two reference planes. Cohn/Wadell
-/// capacitance-additivity form: each side contributes half the capacitance of a centred
-/// stripline whose plane spacing is `2h + t`, so
-/// `Z0 = 2·Za·Zb/(Za + Zb)` with `Za = Z0sym(w, 2h_a + t)`, `Zb = Z0sym(w, 2h_b + t)`.
-/// Exact in the symmetric case (`h_a = h_b`) and for wide strips; an approximation (a few
-/// per cent, not validated against a field solver here) for strong offsets. `None` outside
-/// the validity of [`stripline_z0`] for either half.
+/// Width (nm, a multiple of the width step, rounded **up**) at which a strip of thickness `t`
+/// has impedance `z0_ohm` when it lies `above` below the upper of two planes `b` apart
+/// ([`field::stripline`]). `None` if even the narrowest strip is below `z0_ohm`.
+///
+/// Inner layers of ordinary stack-ups are far from midway: 0.1 mm from one plane and 1.3 mm
+/// from the other, 50 Ω takes 0.12 mm, and a strip midway between the two 0.58 mm.
 #[must_use]
-pub fn offset_stripline_z0(w: Coord, h_a: Coord, h_b: Coord, t: Coord, er: f64) -> Option<f64> {
-    let za = stripline_z0(w, 2 * h_a + t, t, er)?;
-    let zb = stripline_z0(w, 2 * h_b + t, t, er)?;
-    Some(2.0 * za * zb / (za + zb))
+pub fn stripline_width_at(z0_ohm: f64, above: Coord, b: Coord, t: Coord, er: f64) -> Option<Coord> {
+    if !(z0_ohm.is_finite() && z0_ohm > 0.0) {
+        return None;
+    }
+    let low = |steps: Coord| {
+        field::stripline(steps * WIDTH_STEP, above, b, t, er).is_some_and(|z| z <= z0_ohm)
+    };
+    // Doubling, then halving: the answer is a few steps, the search never leaves its scale.
+    let most = 20 * b / WIDTH_STEP;
+    let mut hi = 1;
+    while !low(hi) {
+        hi *= 2;
+        if hi > most {
+            return None;
+        }
+    }
+    if hi == 1 {
+        return None;
+    }
+    bisect(hi / 2, hi, low).map(|steps| steps * WIDTH_STEP)
 }

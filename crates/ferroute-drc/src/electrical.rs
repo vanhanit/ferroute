@@ -5,7 +5,7 @@
 //! * [`reference`]: fast traces over gaps and splits of their reference plane, and layer
 //!   changes without a way for the return current;
 //! * [`crosstalk`]: fast traces that run side by side for long;
-//! * [`impedance`]: differential pairs far from the impedance they need;
+//! * [`impedance`]: pairs and nets far from the impedance they need;
 //! * [`decoupling`]: supply pins of ICs far from a decoupling capacitor.
 //!
 //! The estimates are first-order rules of thumb with their formula in each module, meant to
@@ -43,7 +43,7 @@ pub enum Check {
     ReturnVia,
     /// Coupled noise from a parallel trace.
     Crosstalk,
-    /// A differential pair far from its target impedance.
+    /// A pair or net far from its target impedance.
     Impedance,
     /// A supply pin without a capacitor close by.
     Decoupling,
@@ -92,7 +92,7 @@ pub struct AuditConfig {
     pub crosstalk_warning: f64,
     /// Rise time (ns) of a fast net without a known frequency.
     pub rise_time_ns: f64,
-    /// Allowed deviation of a pair from its target impedance (fraction).
+    /// Allowed deviation of a pair or net from its target impedance (fraction).
     pub impedance: f64,
     /// Farthest decoupling capacitor from a supply pin (nm), pad edge to pad edge.
     pub decoupling: Coord,

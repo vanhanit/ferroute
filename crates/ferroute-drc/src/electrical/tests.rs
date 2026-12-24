@@ -294,3 +294,24 @@ fn pairs_far_from_their_impedance_are_reported() {
     assert!(found(usb, 100_000, Some(75)).is_empty());
     assert!(found(["X+", "X-"], 100_000, None).is_empty());
 }
+
+#[test]
+fn single_traces_far_from_their_impedance_are_reported() {
+    let found = |width, rule: Option<u32>| {
+        let (mut b, [gnd, ..]) = board();
+        let n = b.net("RF");
+        b.track(pt10(20, 100), pt10(320, 100), width, F, n, Origin::Existing);
+        let mut board = b.build();
+        board.stackup.board_thickness = 300_000;
+        board.stackup.outer_dielectric = 100_000;
+        board.nets[n.idx()].constraints.impedance_mohm = rule.map(|z| z * 1000);
+        pour(&mut board, gnd, 1, 0, 40);
+        only(&run(&board), Check::Impedance).into_iter().cloned().collect::<Vec<_>>()
+    };
+    let f = found(400_000, Some(50));
+    assert_eq!((f.len(), f[0].level), (1, Level::Warning), "{f:?}");
+    assert!((25.0..35.0).contains(&f[0].value), "{f:?}");
+    assert!(f[0].message.contains("0.400 mm"), "{}", f[0].message);
+    assert!(found(160_000, Some(50)).is_empty(), "{:?}", found(160_000, Some(50)));
+    assert!(found(400_000, None).is_empty(), "no rule, no target");
+}
