@@ -682,6 +682,8 @@ pub(crate) fn replan_topo(
         nets: Some(hood.clone()),
         order_rounds: 0,
         lns: LnsConfig { rounds: 0, ..cfg.lns },
+        // A few nets at a time: nothing to batch, and the plain search is faster.
+        batch: None,
         ..cfg.clone()
     };
     sub.topo.best_of = false;
@@ -736,6 +738,8 @@ pub(crate) fn replan_with(
         nets: Some(hood.to_vec()),
         order_rounds: 0,
         lns: LnsConfig { rounds: 0, ..cfg.lns },
+        // A few nets at a time: nothing to batch, and the plain search is faster.
+        batch: None,
         ..cfg.clone()
     };
     // Legality, lattice and direct links depend only on `fixed`: built once for all orders.
