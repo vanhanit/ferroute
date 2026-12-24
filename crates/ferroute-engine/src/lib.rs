@@ -1391,6 +1391,14 @@ fn grown_nets(
         .collect()
 }
 
+/// Of `grown`, the nets whose pour the refill can have split. A net without a pour also
+/// loses pads when a re-stitch rips it and finds no way back; it is reported as open like
+/// any other failed net, and steering copper off the pours cannot help it.
+fn split_pours(mut grown: Vec<NetId>, poured: &std::collections::BTreeSet<NetId>) -> Vec<NetId> {
+    grown.retain(|n| poured.contains(n));
+    grown
+}
+
 /// `edit` with the new copper of `nets` taken from `from`.
 fn with_copper_of(mut edit: BoardEdit, from: &BoardEdit, nets: &[NetId]) -> BoardEdit {
     edit.new_tracks.retain(|t| !nets.contains(&t.net));
@@ -1943,6 +1951,7 @@ fn finish(staged: Staged) -> Result<PipelineResult, RouteError> {
             after = next;
             disconnected_nets = grown_nets(&before, &after);
         }
+        disconnected_nets = split_pours(disconnected_nets, &poured);
         refill_disconnects = !disconnected_nets.is_empty();
         if refill_disconnects {
             pour_splits =
@@ -2166,6 +2175,16 @@ mod tests {
 
     /// New copper cuts only the pours of other nets it runs into: here a ground via beside
     /// the edge of the supply pour on In2.Cu, over a ground plane on In1.Cu.
+    #[test]
+    fn only_nets_with_a_pour_can_be_split_by_the_refill() {
+        let (gnd, mdio) = (NetId(1), NetId(2));
+        let before = [(gnd, 1)].into();
+        let ripped = [(gnd, 1), (mdio, 1)].into();
+        assert_eq!(split_pours(grown_nets(&before, &ripped), &[gnd].into()), []);
+        let split = [(gnd, 2), (mdio, 1)].into();
+        assert_eq!(split_pours(grown_nets(&before, &split), &[gnd].into()), [gnd]);
+    }
+
     #[test]
     fn new_copper_cuts_only_the_pours_it_touches() {
         use ferroute_board::builder::{BoardBuilder, mm, pt10};
