@@ -1951,6 +1951,40 @@ fn finish(staged: Staged) -> Result<PipelineResult, RouteError> {
             after = next;
             disconnected_nets = grown_nets(&before, &after);
         }
+        // Islands with no room for a via near their pads may have some elsewhere.
+        let open: Vec<NetId> = after
+            .iter()
+            .filter(|&(n, &c)| c > 0 && poured.contains(n) && !obstacle_nets.contains(n))
+            .map(|(&n, _)| n)
+            .collect();
+        let refilled: Vec<bool> = board_after
+            .zones
+            .iter()
+            .map(|z| !z.is_unfilled() && !obstacle_nets.contains(&z.net))
+            .collect();
+        let vias = ferroute_router::islandvia::island_vias(&board_after, &refilled, &open);
+        let singles = if vias.len() > 1 { vias.chunks(1) } else { [].chunks(1) };
+        for add in std::iter::once(&vias[..]).filter(|v| !v.is_empty()).chain(singles) {
+            let mut b = board_after.clone();
+            b.vias.extend_from_slice(add);
+            let again = refill_of(&b);
+            b.apply(&BoardEdit { zone_fills: again.fills.clone(), ..BoardEdit::default() });
+            let next = missing_per_net(&ferroute_drc::check(&b, &only_conn).connectivity);
+            let (was, now): (usize, usize) = (after.values().sum(), next.values().sum());
+            tracing::info!(vias = add.len(), was, now, "vias for pour islands");
+            if now >= was || critical_missing(&next) > critical_missing(&after) {
+                continue;
+            }
+            board_after = b;
+            edit.new_vias.extend_from_slice(add);
+            merge_fills(&mut edit.zone_fills, &again.fills);
+            via_delta += i64::try_from(add.len()).unwrap_or(0);
+            after = next;
+            disconnected_nets = grown_nets(&before, &after);
+            if add.len() == vias.len() {
+                break;
+            }
+        }
         disconnected_nets = split_pours(disconnected_nets, &poured);
         refill_disconnects = !disconnected_nets.is_empty();
         if refill_disconnects {

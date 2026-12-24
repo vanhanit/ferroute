@@ -26,6 +26,7 @@ pub mod direct;
 pub mod emit;
 pub mod escape;
 pub mod grid;
+pub mod islandvia;
 pub mod junction;
 pub mod legality;
 pub mod lns;
