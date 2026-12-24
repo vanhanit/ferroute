@@ -150,6 +150,7 @@ fn a_trunk_leaves_room_for_a_pair_still_to_come() {
     let at = Point::new(mm(30), mm(15));
     let nearest = |waiting: &[Point]| {
         let pair = &b.diff_pairs[0];
+        let waiting = Hints { pads: waiting.to_vec(), ..Hints::default() };
         let (copper, _) =
             route_pair(&b, &islands, pair, &TOP, 450_000, PairSearch::default(), waiting)
                 .expect("routes");
@@ -241,4 +242,124 @@ fn a_lead_reaches_a_goal_off_its_lattice_in_octilinear_steps() {
             assert!(last.x.abs().max(last.y.abs()) >= 100_000, "{pts:?}");
         }
     }
+}
+
+/// Two pairs on neighbouring pins of a chip that can only be left to the west, into a lane
+/// `lane` nm wide that ends north of it; both go on east, over a row of parts.
+fn shared_lane(lane: i64) -> Board {
+    let mut b = BoardBuilder::new(mm(60), mm(40), 1);
+    let (ap, an, bp, bn, gnd) = (b.net("A+"), b.net("A-"), b.net("B+"), b.net("B-"), b.net("GND"));
+    let pin = |i: usize, y: i64, net| PadSpec {
+        shape: PadShape::Rect { w: 1_620_000, h: 280_000 },
+        ..smd(i, 0, y, net)
+    };
+    let pins =
+        [pin(1, -750_000, bn), pin(2, -250_000, bp), pin(3, 250_000, an), pin(4, 750_000, ap)];
+    b.footprint("U1", Point::new(mm(20), mm(20)), 0.0, Side::Front, &pins);
+    let far = |p, n| [smd(1, 0, -550_000, n), smd(2, 0, 550_000, p)];
+    b.footprint("J1", Point::new(mm(50), mm(12)), 0.0, Side::Front, &far(bp, bn));
+    b.footprint("J2", Point::new(mm(50), mm(6)), 0.0, Side::Front, &far(ap, an));
+    let mut board = b.build();
+    let mut wall = |a: (i64, i64), e: (i64, i64)| {
+        board.tracks.push(Track {
+            start: Point::new(a.0, a.1),
+            end: Point::new(e.0, e.1),
+            width: 200_000,
+            layer: LayerId(0),
+            net: gnd,
+            locked: true,
+            origin: Origin::Existing,
+        });
+    };
+    let west = 19_190_000 - lane - 100_000;
+    wall((west, mm(18)), (west, mm(24)));
+    wall((west, mm(24)), (mm(22), mm(24)));
+    wall((mm(22), mm(24)), (mm(22), mm(15)));
+    wall((mm(22), mm(15)), (mm(48), mm(15)));
+    for (p, n) in [(ap, an), (bp, bn)] {
+        board.diff_pairs.push(DiffPair {
+            p,
+            n,
+            gap: 200_000,
+            width: Some(150_000),
+            max_uncoupled: None,
+            skew_max: None,
+            route_uncoupled: false,
+            zdiff_mohm: None,
+        });
+    }
+    board
+}
+
+#[test]
+fn a_pair_keeps_to_the_edge_of_a_lane_another_needs_too() {
+    // Whichever goes first takes the middle, unless it knows where the other will run.
+    for lane in [1_460_000, 1_780_000, 2_100_000] {
+        let b = shared_lane(lane);
+        let stage = route_pairs(&b, &TOP, 150_000, None);
+        let copper = Copper { tracks: stage.tracks(), ..Copper::default() };
+        assert!(legal_defects(&b, &copper).is_some());
+        assert_eq!(stage.uncoupled, vec![], "lane {lane}");
+        assert!(stage.coupled.iter().all(|c| c.report.gaps == 0), "lane {lane}");
+    }
+}
+
+#[test]
+fn a_way_round_beats_two_via_pairs() {
+    // One pair on a chip: fans fit to the east, into a pocket left only through vias; the lane
+    // to the west has no room for a fan, but goes round.
+    let mut b = BoardBuilder::new(mm(60), mm(40), 2);
+    let (p, n, gnd) = (b.net("A+"), b.net("A-"), b.net("GND"));
+    let pin = |i: usize, y: i64, net| PadSpec {
+        shape: PadShape::Rect { w: 1_620_000, h: 280_000 },
+        ..smd(i, 0, y, net)
+    };
+    let at = Point::new(mm(20), mm(20));
+    b.footprint("U1", at, 0.0, Side::Front, &[pin(1, -250_000, n), pin(2, 250_000, p)]);
+    let far = [smd(1, 0, -550_000, n), smd(2, 0, 550_000, p)];
+    b.footprint("J1", Point::new(mm(40), mm(16)), 0.0, Side::Front, &far);
+    let mut board = b.build();
+    let mut wall = |a: (i64, i64), e: (i64, i64)| {
+        board.tracks.push(Track {
+            start: Point::new(a.0, a.1),
+            end: Point::new(e.0, e.1),
+            width: 200_000,
+            layer: LayerId(0),
+            net: gnd,
+            locked: true,
+            origin: Origin::Existing,
+        });
+    };
+    let (west, chip, east) = (17_800_000, 20_600_000, mm(28));
+    wall((west, mm(17)), (west, mm(26)));
+    wall((west, mm(26)), (east, mm(26)));
+    wall((east, mm(26)), (east, mm(17)));
+    wall((east, mm(17)), (chip, mm(17)));
+    wall((chip, mm(17)), (chip, 19_300_000));
+    wall((chip, 20_700_000), (chip, mm(26)));
+    let mut pair = DiffPair {
+        p,
+        n,
+        gap: 200_000,
+        width: Some(150_000),
+        max_uncoupled: None,
+        skew_max: None,
+        route_uncoupled: false,
+        zdiff_mohm: None,
+    };
+    let route = |pair: &DiffPair, lead_ins| {
+        let b = Board { diff_pairs: vec![pair.clone()], ..board.clone() };
+        let search = PairSearch { lead_ins, ..PairSearch::default() };
+        let stage = route_pairs_with(&b, &[LayerId(0), LayerId(1)], 150_000, None, search);
+        assert_eq!(stage.uncoupled, vec![]);
+        (stage.vias().len(), stage.coupled[0].report.uncoupled)
+    };
+    let (vias, fans) = route(&pair, false);
+    assert_eq!(vias, 4);
+    let (vias, leads) = route(&pair, true);
+    assert_eq!(vias, 0, "goes round");
+    // Not where that breaks the pair's uncoupled-length limit and the via pairs do not.
+    assert!(leads > fans, "{leads} {fans}");
+    pair.max_uncoupled = Some(fans);
+    assert_eq!(route(&pair, true).0, 4);
 }

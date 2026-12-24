@@ -16,8 +16,9 @@ use super::{
 use crate::legality::{ClassGeom, FREE, Obstacles};
 use crate::pairgeom::{diag_offset, offset_polyline, simplify};
 use ferroute_board::pairs::DiffPair;
-use ferroute_board::{Board, LayerId};
+use ferroute_board::{Board, LayerId, Track};
 use ferroute_geom::{Coord, Dir8, Hull, Point, Rect};
+use std::cell::Cell;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
@@ -61,6 +62,36 @@ fn exits(end: &End, left: bool) -> Vec<Point> {
     both.filter(|&e| side(e) == want).collect()
 }
 
+/// The copper waiting pairs would lay alone on one layer, grown so that a centre outside it
+/// leaves them their clearance.
+struct Lines {
+    hulls: Vec<(Rect, Hull)>,
+    probe: Coord,
+    clearance: Coord,
+}
+
+impl Lines {
+    /// For copper of half-width `probe`.
+    fn new(g: &Geom, layer: LayerId, probe: Coord) -> Self {
+        let on = g.hints.lines.iter().filter(|t| t.layer == layer);
+        let hull = |t: &Track| Hull::capsule(t.start, t.end, t.width / 2);
+        let hulls = on.map(hull).map(|h| (h.bbox().inflate(probe + g.clearance), h)).collect();
+        Self { hulls, probe, clearance: g.clearance }
+    }
+
+    fn near(&self, q: Point) -> bool {
+        let at = Hull::disk(q, self.probe);
+        self.hulls.iter().any(|(b, h)| b.contains(q) && at.clearance_violated(h, self.clearance))
+    }
+}
+
+/// Place of a node of a flood.
+fn place(origin: Point, side: usize, node: usize) -> Point {
+    #[allow(clippy::cast_possible_wrap)]
+    let p = Point::new((node % side) as Coord, (node / side) as Coord);
+    origin + p * FLOOD_STEP
+}
+
 /// Cost (100 per [`FLOOD_STEP`]) of the cheapest lead from one pad to every place and
 /// direction around it: exact but for the pair's own copper.
 struct Flood {
@@ -100,6 +131,14 @@ impl Flood {
                     && v.dot(d) >= v.x.abs().max(v.y.abs()).into()
             })
         };
+        let lines = Lines::new(g, leader.layer, w / 2);
+        let mut seen = vec![0u8; side * side];
+        let mut crowded = |node: usize| {
+            if seen[node] == 0 {
+                seen[node] = 1 + u8::from(lines.near(place(origin, side, node)));
+            }
+            seen[node] == 2
+        };
         let mut open = vec![0u8; side * side * 8];
         while let Some(Reverse((g, s))) = heap.pop() {
             if g > f.cost[s] {
@@ -119,6 +158,7 @@ impl Flood {
                     continue;
                 }
                 let step = if d.is_diagonal() { 141 } else { 100 };
+                let step = if crowded(next) { step * CROWDING } else { step };
                 let c = g + step + if t == 0 { 0 } else { BEND_COST };
                 let ns = next * 8 + d.index();
                 if c < f.cost[ns] {
@@ -131,9 +171,7 @@ impl Flood {
     }
 
     fn at(&self, node: usize) -> Point {
-        #[allow(clippy::cast_possible_wrap)]
-        let p = Point::new((node % self.side) as Coord, (node / self.side) as Coord);
-        self.origin + p * FLOOD_STEP
+        place(self.origin, self.side, node)
     }
 
     /// The node nearest to `q`, if the flood covers it.
@@ -198,11 +236,13 @@ impl<'a> Trunks<'a> {
             let states = w.checked_mul(h)?.checked_mul(8)?;
             if states <= MAX_STATES {
                 let edges = vec![0; states];
+                let lines = Lines::new(g, layer, g.spacing / 2 + g.w / 2);
                 let close = |n: usize| {
                     let q = lo + Point::new((n % w) as Coord, (n / w) as Coord) * step;
                     let near = |p: &Point| (p.x - q.x).abs().max((p.y - q.y).abs()) < ROOM;
-                    g.waiting.iter().any(near)
+                    g.hints.pads.iter().any(near)
                         || g.doors.iter().any(|(r, l)| *l == layer && r.contains(q))
+                        || lines.near(q)
                 };
                 let crowded = (0..w * h).map(close).collect();
                 return Some(Self {
@@ -242,7 +282,10 @@ impl<'a> Trunks<'a> {
     fn free(&mut self, node: usize, to: usize, d: Dir8) -> bool {
         let slot = node * 8 + d.index();
         if self.edges[slot] == 0 {
-            let h = Hull::capsule(self.at(node), self.at(to), self.g.cg.track_radius);
+            // The margin is for the rounding of diagonal offsets.
+            let straight = self.g.spacing / 2 + self.g.w / 2;
+            let r = if d.is_diagonal() { self.g.cg.track_radius } else { straight };
+            let h = Hull::capsule(self.at(node), self.at(to), r);
             let free = self.obs.classify_track(&h, self.layer, &self.g.cg) == FREE;
             self.edges[slot] = if free { 1 } else { 2 };
         }
@@ -354,6 +397,10 @@ struct Leader<'a> {
     layer: LayerId,
     /// Farthest a trunk may begin from its pads.
     reach: Coord,
+    /// Leads may bend right next to their pads: a defect, but better than no coupled pair.
+    near: bool,
+    /// Set when a trunk was found whose leads were not.
+    stuck: Cell<bool>,
 }
 
 impl<'a> Leader<'a> {
@@ -384,7 +431,8 @@ impl<'a> Leader<'a> {
         let window = Rect::from_points(&[pad, to])?.inflate(FLOOD_ROOM);
         let mut best: Option<(u32, Vec<Point>)> = None;
         for &d in exits {
-            let first = pad + d * end.lead_min(d, w, c);
+            let min = if self.near { end.lead_min(d, w / 2, 0) } else { end.lead_min(d, w, c) };
+            let first = pad + d * min;
             if !probe.ok(pad, first) {
                 continue;
             }
@@ -449,10 +497,24 @@ pub(super) fn section(
     let obs = Obstacles::from_board(work);
     let shared = |l: LayerId| ends[0].layers.contains(l) && ends[1].layers.contains(l);
     let on: Vec<LayerId> = layers.iter().copied().filter(|&l| shared(l)).collect();
-    REACH.iter().find_map(|&reach| {
-        on.iter()
-            .find_map(|&layer| on_layer(work, ends, &Leader { obs: &obs, pair, g, layer, reach }))
-    })
+    let mut stuck = [false; REACH.len()];
+    for near in [false, true] {
+        for (k, &reach) in REACH.iter().enumerate() {
+            // Only where leads failed can shorter ones help.
+            if near && !stuck[k] {
+                continue;
+            }
+            for &layer in &on {
+                let seen = Cell::new(false);
+                let leader = Leader { obs: &obs, pair, g, layer, reach, near, stuck: seen };
+                if let Some(copper) = on_layer(work, ends, &leader) {
+                    return Some(copper);
+                }
+                stuck[k] |= leader.stuck.get();
+            }
+        }
+    }
+    None
 }
 
 /// The halves of a trunk joined to their pads, or which ends got no leads.
@@ -499,6 +561,9 @@ fn on_layer(work: &Board, ends: [&End; 2], leader: &Leader<'_>) -> Option<Copper
                 break;
             };
             let lines = join(leader, ends, left, &centre, [da, db]);
+            if lines.is_err() {
+                leader.stuck.set(true);
+            }
             let ban = [Ban { at: centre[0], dir: da }, Ban { at: centre[last], dir: db }];
             let failed = lines.as_ref().err().copied().unwrap_or([true, true]);
             for k in (0..2).filter(|&k| failed[k]) {

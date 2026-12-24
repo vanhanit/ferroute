@@ -28,9 +28,9 @@ fn board(wall: bool) -> Board {
         .collect();
     b.footprint("U1", Point::new(mm(38), mm(24)), 0.0, Side::Front, &pads);
     if wall {
-        // Full-height wall at x = 20..21 with two 0.72 mm slots 4 mm apart (a single trace
-        // fits through a slot, the pair does not).
-        let slot = |y: i64| (y * 100_000, y * 100_000 + 720_000);
+        // Full-height wall at x = 20..21 with two 0.68 mm slots 4 mm apart (a single trace
+        // fits through a slot, the 0.7 mm wide pair does not).
+        let slot = |y: i64| (y * 100_000, y * 100_000 + 680_000);
         let (s1, s2) = (slot(150), slot(190));
         for (a, c) in [(0, s1.0), (s1.1, s2.0), (s2.1, mm(34))] {
             let r = ferroute_geom::Rect::new(Point::new(mm(20), a), Point::new(mm(21), c));

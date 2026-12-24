@@ -40,6 +40,9 @@ use std::collections::BinaryHeap;
 /// Lattice steps of margin around the two ends in which the centre-line may wander: tried
 /// in turn, a wider window only when the narrower one finds no route.
 const WINDOW_STEPS: [i64; 2] = [10, 48];
+/// Extra track a pair takes to save one via (nm): the quality cost's 4 mm at the price fast
+/// nets pay for vias ([`crate::crit`]).
+const VIA_LENGTH: f64 = 12_000_000.0;
 /// Most lattice states a pair search may allocate.
 const MAX_STATES: usize = 6_000_000;
 /// Most candidates verified by the oracle per pair.
@@ -86,6 +89,24 @@ impl PairStage {
     #[must_use]
     pub fn arcs(&self) -> Vec<ArcTrack> {
         self.coupled.iter().flat_map(|c| c.arcs.iter().cloned()).collect()
+    }
+
+    /// Sections pair `k` lacks (`usize::MAX`: not coupled at all), or 0 if it has them all but
+    /// changes layers.
+    fn missing(&self, k: usize) -> Option<usize> {
+        if self.uncoupled.iter().any(|u| u.0 == k) {
+            return Some(usize::MAX);
+        }
+        let c = self.coupled.iter().find(|c| c.pair == k)?;
+        (c.report.gaps > 0 || !c.vias.is_empty()).then_some(c.report.gaps)
+    }
+
+    /// How much is coupled: pairs, sections (fewest missing), vias (fewest), then length.
+    fn score(&self) -> (usize, Reverse<usize>, Reverse<usize>, Coord) {
+        let sum = |f: fn(&PairReport) -> Coord| self.coupled.iter().map(|c| f(&c.report)).sum();
+        let gaps = self.coupled.iter().map(|c| c.report.gaps).sum();
+        let vias = self.coupled.iter().map(|c| c.vias.len()).sum();
+        (self.coupled.len(), Reverse(gaps), Reverse(vias), sum(|r| r.coupled))
     }
 
     /// Nets whose copper is owned by the pair stage.
@@ -416,6 +437,25 @@ impl End {
     }
 }
 
+/// What earlier rounds tell about a pair and the ones still to be routed.
+#[derive(Clone, Debug, Default)]
+struct Hints {
+    /// Unconnected pads of the pairs still to be routed.
+    pads: Vec<Point>,
+    /// The way they would take alone, where that is known (instead of their pads).
+    lines: Vec<Track>,
+    /// The pair changes layers even with the board to itself: no free trunk is tried in place
+    /// of via pairs.
+    changes_layers: bool,
+}
+
+/// A pair routed with the board to itself.
+#[derive(Clone, Default)]
+struct Alone {
+    tracks: Vec<Track>,
+    changes_layers: bool,
+}
+
 /// Everything a section search needs that does not depend on the ends.
 struct Geom {
     cg: ClassGeom,
@@ -429,8 +469,8 @@ struct Geom {
     /// Uncoupled length (nm) planned for the pair's extra-pad stubs: a section pick keeps the
     /// pair within its uncoupled-length limit including it.
     reserve: Coord,
-    /// Pads of the pairs still to be routed: free trunks leave room in front of them.
-    waiting: Vec<Point>,
+    /// Free trunks leave the pairs still to be routed room.
+    hints: Hints,
     /// Where a trunk leaves too little room for a via beside a pad other nets still have to
     /// connect, with the pad's layer.
     doors: Vec<(Rect, LayerId)>,
@@ -562,6 +602,12 @@ pub struct Copper {
 }
 
 impl Copper {
+    /// Length, with [`VIA_LENGTH`] for each via (nm).
+    fn price(&self) -> f64 {
+        let tracks: f64 = self.tracks.iter().map(|t| t.start.dist(t.end)).sum();
+        tracks + self.vias.len() as f64 * VIA_LENGTH
+    }
+
     fn extend(&mut self, o: Self) {
         self.tracks.extend(o.tracks);
         self.vias.extend(o.vias);
@@ -1003,8 +1049,10 @@ pub fn route_pairs(
 }
 
 /// [`route_pairs`] with a choice of search. Where pairs fail or lack a section, a
-/// second round routes them first (an earlier pair may have taken their only lane) and is
-/// kept if it couples more pairs, or as many over a longer distance.
+/// second round routes them first (an earlier pair may have taken their only lane). Both orders
+/// are then tried with earlier pairs paying for the way the later ones would take alone: a lane
+/// may hold both if the first keeps to its edge. Pairs that change layers count as squeezed,
+/// too. The best round wins ([`PairStage::score`]), the earlier one on a tie.
 #[must_use]
 pub fn route_pairs_with(
     board: &Board,
@@ -1014,30 +1062,50 @@ pub fn route_pairs_with(
     search: PairSearch,
 ) -> PairStage {
     let pairs: Vec<DiffPair> = pair_list(board).into_iter().cloned().collect();
-    let mut order: Vec<usize> = (0..pairs.len()).collect();
-    let stage = route_in_order(board, &pairs, &order, layers, pitch, only, search);
-    let partial = |k: usize| stage.coupled.iter().any(|c| c.pair == k && c.report.gaps > 0);
-    let failed = |k: usize| stage.uncoupled.iter().any(|u| u.0 == k);
-    order.sort_by_key(|&k| if failed(k) { 0 } else { 2 - u8::from(partial(k)) });
-    if stage.coupled.is_empty() || order.is_sorted() {
-        return stage;
-    }
-    let mut again = route_in_order(board, &pairs, &order, layers, pitch, only, search);
-    let score = |s: &PairStage| {
-        (s.coupled.len(), s.coupled.iter().map(|c| c.report.coupled).sum::<Coord>())
+    let listed: Vec<usize> = (0..pairs.len()).collect();
+    let unknown = vec![Alone::default(); pairs.len()];
+    let round = |order: &[usize], alone: &[Alone]| {
+        route_in_order(board, &pairs, order, alone, layers, pitch, only, search)
     };
-    if score(&again) <= score(&stage) {
-        return stage;
+    let mut best = round(&listed, &unknown);
+    let mut first = listed.clone();
+    first.sort_by_key(|&k| best.missing(k).map_or(2, |gaps| u8::from(gaps != usize::MAX)));
+    if best.coupled.is_empty() || first.iter().all(|&k| best.missing(k).is_none()) {
+        return best;
     }
-    again.coupled.sort_by_key(|c| c.pair);
-    again.uncoupled.sort_by_key(|u| u.0);
-    again
+    let mut alone = unknown.clone();
+    if search.lead_ins {
+        for &k in &listed {
+            let solo = round(&[k], &unknown);
+            alone[k] = Alone { tracks: solo.tracks(), changes_layers: !solo.vias().is_empty() };
+        }
+    }
+    let blind = alone.iter().map(|a| Alone { tracks: Vec::new(), ..*a }).collect::<Vec<_>>();
+    let mut rounds = Vec::new();
+    if first != listed {
+        rounds.push((&first, &blind));
+    }
+    if search.lead_ins {
+        rounds.extend([(&listed, &alone), (&first, &alone)]);
+    }
+    for (order, known) in rounds {
+        let again = round(order, known);
+        if again.score() > best.score() {
+            best = again;
+        }
+    }
+    tracing::debug!(score = ?best.score(), "pair stage");
+    best.coupled.sort_by_key(|c| c.pair);
+    best.uncoupled.sort_by_key(|u| u.0);
+    best
 }
 
+#[allow(clippy::too_many_arguments)]
 fn route_in_order(
     board: &Board,
     pairs: &[DiffPair],
     order: &[usize],
+    alone: &[Alone],
     layers: &[LayerId],
     pitch: Coord,
     only: Option<&[NetId]>,
@@ -1056,12 +1124,17 @@ fn route_in_order(
             continue; // already connected (e.g. by the designer's copper)
         }
         let later = order.iter().skip_while(|&&o| o != k).skip(1).filter(|&&o| wanted(&pairs[o]));
-        let waiting: Vec<Point> = later
-            .flat_map(|&o| [pairs[o].p, pairs[o].n])
-            .flat_map(|n| islands[n.idx()].iter().filter(|i| i.len() == 1).map(|i| i[0]))
-            .map(|p| work.pad_position(p))
-            .collect();
-        match route_pair(&work, &islands, pair, layers, pitch, search, &waiting) {
+        let mut hints = Hints { changes_layers: alone[k].changes_layers, ..Hints::default() };
+        for &o in later {
+            if alone[o].tracks.is_empty() {
+                let nets = [pairs[o].p, pairs[o].n];
+                let single = nets.iter().flat_map(|n| &islands[n.idx()]).filter(|i| i.len() == 1);
+                hints.pads.extend(single.map(|i| work.pad_position(i[0])));
+            } else {
+                hints.lines.extend(alone[o].tracks.iter().cloned());
+            }
+        }
+        match route_pair(&work, &islands, pair, layers, pitch, search, hints) {
             Ok((copper, report)) => {
                 work = copper.on(&work);
                 stage.coupled.push(CoupledPair {
@@ -1120,7 +1193,7 @@ fn route_pair(
     layers: &[LayerId],
     pitch: Coord,
     search: PairSearch,
-    waiting: &[Point],
+    hints: Hints,
 ) -> Result<(Copper, PairReport), String> {
     let single = |net: NetId| -> Vec<PadId> {
         islands
@@ -1190,12 +1263,13 @@ fn route_pair(
         clearance,
         bbox: work.outline.bbox().ok_or("no outline")?,
         reserve: 0,
-        waiting: waiting.to_vec(),
+        hints,
         doors: doors(work, islands, pair, spacing / 2 + w / 2),
         gridless: search.centre == CentreSearch::Gridless,
     };
     let ends: Vec<End> = nodes.iter().map(|&n| End::of_pads(work, n)).collect();
     let mut why = "no legal coupled route".to_owned();
+    let mut fans = None;
     for order in pairsec::orders(work, &nodes) {
         match route_chain(work, pair, &g, &on, &order.iter().map(|&i| &ends[i]).collect::<Vec<_>>())
         {
@@ -1231,28 +1305,46 @@ fn route_pair(
                 let report = report(work, pair, &trunk, &stubs, order.len() - 1, extras, meander);
                 let mut copper = trunk;
                 copper.tracks.extend(stubs.tracks);
-                return Ok((copper, report));
+                fans = Some((copper, report));
+                break;
             }
             Err(e) => why = e,
         }
     }
-    if !search.lead_ins {
-        return Err(why);
+    let keep = fans.as_ref().is_some_and(|f| f.0.vias.is_empty() || g.hints.changes_layers);
+    if !search.lead_ins || keep {
+        return fans.ok_or(why);
     }
-    // No fan fits at one of the ends: trunks with free ends and a lead per pad.
+    // No fan fits at one of the ends, or only one that leads to a layer change: trunks with
+    // free ends and a lead per pad.
     let links = pairsec::links(work, &nodes);
-    let Some((copper, made)) = free_tree(work, pair, &g, &on, &ends, &links) else {
-        return Err(why);
+    let budget = fans.as_ref().map(|f| f.0.price());
+    let Some((copper, made)) = free_tree(work, pair, &g, &on, &ends, &links, budget) else {
+        return fans.ok_or(why);
     };
+    tracing::debug!(
+        pair = pair.p.0,
+        fans = ?fans.as_ref().map(|f| (f.0.price(), f.0.vias.len())),
+        lead_ins = copper.price(),
+        sections = made,
+        of = links.len(),
+        "pair with free trunks"
+    );
     let all = |n: NetId| islands[n.idx()].iter().map(Vec::len).sum::<usize>();
     let extras = (all(pair.p) + all(pair.n)).saturating_sub(2 * nodes.len());
     let none = pairstub::Stubs::default();
     let report = report(work, pair, &copper, &none, made, extras, false);
+    if let Some(f) = fans
+        && pair.max_uncoupled.is_some_and(|max| report.uncoupled > max.max(f.1.uncoupled))
+    {
+        return Ok(f);
+    }
     Ok((copper, PairReport { gaps: links.len() - made, lead_ins: true, ..report }))
 }
 
 /// A section with a free trunk ([`leadin`]) for each link, longest first. Where two ends are
-/// too close for a trunk the ordinary router joins them. Also returns the sections made.
+/// too close for a trunk the ordinary router joins them. Also returns the sections made. With a
+/// `budget` ([`Copper::price`]) it must make them all for less.
 fn free_tree(
     work: &Board,
     pair: &DiffPair,
@@ -1260,6 +1352,7 @@ fn free_tree(
     layers: &[LayerId],
     ends: &[End],
     links: &[(usize, usize)],
+    budget: Option<f64>,
 ) -> Option<(Copper, usize)> {
     let mut board = work.clone();
     let mut out = Copper::default();
@@ -1269,6 +1362,11 @@ fn free_tree(
             board = sec.on(&board);
             out.extend(sec);
             coupled += 1;
+        } else if budget.is_some() {
+            return None;
+        }
+        if budget.is_some_and(|b| out.price() >= b) {
+            return None;
         }
     }
     (coupled > 0).then_some((out, coupled))
