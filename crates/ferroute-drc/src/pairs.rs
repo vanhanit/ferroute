@@ -37,42 +37,49 @@ struct Side {
     coupled: f64,
 }
 
+/// Where a segment runs beside another one.
+pub(crate) struct Beside {
+    /// Edge-to-edge gap (nm).
+    pub(crate) gap: f64,
+    /// The overlap, as fractions of the segment's length.
+    pub(crate) from: f64,
+    pub(crate) to: f64,
+}
+
+/// The part of `s` beside `t`, if they are parallel on one layer, at most `reach` apart.
+#[allow(clippy::cast_precision_loss)]
+pub(crate) fn beside(s: &Track, t: &Track, reach: Coord) -> Option<Beside> {
+    let (d, e) = (s.end - s.start, t.end - t.start);
+    if s.layer != t.layer || d.cross(e) != 0 || d.norm2() == 0 || e.norm2() == 0 {
+        return None;
+    }
+    // Perpendicular centre distance and overlap along `s`.
+    let off = d.cross(t.start - s.start).unsigned_abs() as f64 / s.start.dist(s.end);
+    let gap = off - (s.width + t.width) as f64 / 2.0;
+    let n2 = d.norm2() as f64;
+    let p0 = d.dot(t.start - s.start) as f64 / n2;
+    let p1 = d.dot(t.end - s.start) as f64 / n2;
+    let (from, to) = (p0.min(p1).max(0.0), p0.max(p1).min(1.0));
+    (gap <= reach as f64 && to > from).then_some(Beside { gap, from, to })
+}
+
 /// Running `(min, max)` of the coupled gaps (nm).
 type GapRange = Option<(f64, f64)>;
 
-#[allow(clippy::cast_precision_loss)]
 fn coupling(a: &[&Track], b: &[&Track], reach_gap: Coord, gaps: &mut GapRange) -> Side {
     let mut side = Side { length: 0.0, coupled: 0.0 };
     for s in a {
-        let d = s.end - s.start;
         let len = s.start.dist(s.end);
         side.length += len;
         if len == 0.0 {
             continue;
         }
         let mut covered = 0.0f64;
-        for t in b.iter().filter(|t| t.layer == s.layer) {
-            let e = t.end - t.start;
-            if d.cross(e) != 0 || e.norm2() == 0 {
-                continue;
-            }
-            // Perpendicular centre distance and overlap along `s`.
-            let off = d.cross(t.start - s.start).unsigned_abs() as f64 / len;
-            let gap = off - (s.width + t.width) as f64 / 2.0;
-            if gap > reach_gap as f64 {
-                continue;
-            }
-            let n2 = d.norm2() as f64;
-            let p0 = d.dot(t.start - s.start) as f64 / n2;
-            let p1 = d.dot(t.end - s.start) as f64 / n2;
-            let (lo, hi) = (p0.min(p1).max(0.0), p0.max(p1).min(1.0));
-            if hi <= lo {
-                continue;
-            }
-            covered += (hi - lo) * len;
-            let g = gaps.get_or_insert((gap, gap));
-            g.0 = g.0.min(gap);
-            g.1 = g.1.max(gap);
+        for x in b.iter().filter_map(|t| beside(s, t, reach_gap)) {
+            covered += (x.to - x.from) * len;
+            let g = gaps.get_or_insert((x.gap, x.gap));
+            g.0 = g.0.min(x.gap);
+            g.1 = g.1.max(x.gap);
         }
         side.coupled += covered.min(len);
     }
@@ -135,6 +142,7 @@ mod tests {
             max_uncoupled: None,
             skew_max: None,
             route_uncoupled: false,
+            zdiff_mohm: None,
         };
         (board, pair)
     }

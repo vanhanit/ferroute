@@ -42,6 +42,7 @@ fn corner_board() -> Board {
         max_uncoupled: None,
         skew_max: Some(20_000),
         route_uncoupled: false,
+        zdiff_mohm: None,
     });
     board
 }
@@ -106,6 +107,7 @@ fn stub_board() -> Board {
         max_uncoupled: Some(mm(5)),
         skew_max: Some(100_000),
         route_uncoupled: true,
+        zdiff_mohm: None,
     });
     board
 }

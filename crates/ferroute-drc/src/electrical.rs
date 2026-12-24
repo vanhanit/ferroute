@@ -5,13 +5,15 @@
 //! * [`reference`]: fast traces over gaps and splits of their reference plane, and layer
 //!   changes without a way for the return current;
 //! * [`crosstalk`]: fast traces that run side by side for long;
+//! * [`impedance`]: differential pairs far from the impedance they need;
 //! * [`decoupling`]: supply pins of ICs far from a decoupling capacitor.
 //!
 //! The estimates are first-order rules of thumb with their formula in each module, meant to
-//! rank and locate problems, not to replace a field solver.
+//! rank and locate problems; only the impedance comes from a field solver.
 
 pub mod crosstalk;
 pub mod decoupling;
+pub mod impedance;
 pub mod planes;
 pub mod reference;
 
@@ -41,6 +43,8 @@ pub enum Check {
     ReturnVia,
     /// Coupled noise from a parallel trace.
     Crosstalk,
+    /// A differential pair far from its target impedance.
+    Impedance,
     /// A supply pin without a capacitor close by.
     Decoupling,
 }
@@ -53,6 +57,7 @@ impl Check {
             Self::SplitCrossing => "split-crossing",
             Self::ReturnVia => "return-via",
             Self::Crosstalk => "crosstalk",
+            Self::Impedance => "impedance",
             Self::Decoupling => "decoupling",
         }
     }
@@ -87,6 +92,8 @@ pub struct AuditConfig {
     pub crosstalk_warning: f64,
     /// Rise time (ns) of a fast net without a known frequency.
     pub rise_time_ns: f64,
+    /// Allowed deviation of a pair from its target impedance (fraction).
+    pub impedance: f64,
     /// Farthest decoupling capacitor from a supply pin (nm), pad edge to pad edge.
     pub decoupling: Coord,
 }
@@ -100,6 +107,7 @@ impl Default for AuditConfig {
             crosstalk_note: 0.05,
             crosstalk_warning: 0.10,
             rise_time_ns: 1.0,
+            impedance: 0.10,
             decoupling: 3_000_000,
         }
     }
@@ -141,6 +149,7 @@ pub fn audit(board: &Board, cfg: &AuditConfig) -> Vec<Finding> {
     let planes = planes::Planes::of(board);
     let mut out = reference::check(board, &planes, cfg);
     out.extend(crosstalk::check(board, &planes, cfg));
+    out.extend(impedance::check(board, &planes, cfg));
     out.extend(decoupling::check(board, cfg));
     out.sort_by_key(|f| (f.level, f.check, f.net, f.at.x, f.at.y));
     out

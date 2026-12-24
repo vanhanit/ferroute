@@ -2609,6 +2609,7 @@ mod refill_tests {
             max_uncoupled: None,
             skew_max: None,
             route_uncoupled: false,
+            zdiff_mohm: None,
         };
         let report = ferroute_router::diffpair::PairReport { lead_ins: true, ..Default::default() };
         r.route.pair_details.push(ferroute_router::diffpair::PairDetail {

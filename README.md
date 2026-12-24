@@ -209,13 +209,14 @@ ferroute check board.kicad_pcb --fail-on warning      # exit status 1, for CI
 | Group | What |
 |---|---|
 | **error** | A rule is broken: DRC, `.kicad_dru`, track width for the current, length, skew, via limits |
-| **warning** | Likely a problem: open connections; a fast net without a reference plane or across a plane split, without a way for the return current at a layer change, or with 10 % crosstalk or more; a supply pin whose net has no capacitor; pair gap drift; too few vias for the current of a pour |
-| **note** | Worth a look: the same on nets that are fast only by their name; gaps where the board forbids pours; crosstalk from 5 %; capacitors more than 3 mm from their pin; DFM |
+| **warning** | Likely a problem: open connections; a fast net without a reference plane or across a plane split, without a way for the return current at a layer change, or with 10 % crosstalk or more; a supply pin whose net has no capacitor; pair gap drift; a pair more than 10 % off its `zdiff_ohm`; too few vias for the current of a pour |
+| **note** | Worth a look: the same on nets that are fast only by their name; gaps where the board forbids pours; crosstalk from 5 %; capacitors more than 3 mm from their pin; USB pairs more than 10 % off 90 Ω, Ethernet, HDMI and LVDS pairs off 100 Ω; DFM |
 
 Nets count as fast when they have a frequency (≥ 50 MHz) or impedance rule, belong to a
 differential pair or a length-match group, or are named like a clock, RMII, Ethernet or USB
-signal. The electrical estimates are first-order formulas that find and rank problems; they do
-not replace a field solver. Refill the zones in KiCad first: the stored fills are measured.
+signal. Pair impedance comes from a 2-D field solver (without solder mask, which
+lowers it by a few per cent); the other electrical estimates are first-order formulas that find
+and rank problems. Refill the zones in KiCad first: the stored fills are measured.
 
 ### Command overview
 

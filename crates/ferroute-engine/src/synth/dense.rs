@@ -579,6 +579,7 @@ pub fn mixed_8l(seed: u64) -> (Board, String) {
                 max_uncoupled: None,
                 skew_max: Some(100_000),
                 route_uncoupled: false,
+                zdiff_mohm: None,
             })
             .collect();
         let mut groups: Vec<MatchGroup> = pairs

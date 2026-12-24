@@ -108,6 +108,7 @@ fn slow_wires_and_the_halves_of_a_pair_stay() {
         max_uncoupled: None,
         skew_max: None,
         route_uncoupled: false,
+        zdiff_mohm: None,
     });
     assert_eq!(spread(&board, &edit), edit);
 }

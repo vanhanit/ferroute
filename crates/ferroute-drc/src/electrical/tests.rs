@@ -198,10 +198,11 @@ fn the_halves_of_a_pair_are_meant_to_couple() {
         max_uncoupled: None,
         skew_max: None,
         route_uncoupled: false,
+        zdiff_mohm: None,
     });
     board.stackup.board_thickness = 600_000;
     pour(&mut board, gnd, 1, 0, 40);
-    assert!(run(&board).is_empty(), "{:?}", run(&board));
+    assert!(only(&run(&board), Check::Crosstalk).is_empty(), "{:?}", run(&board));
 }
 
 #[test]
@@ -246,4 +247,50 @@ fn several_gaps_of_a_net_are_one_finding() {
     assert_eq!(f.len(), 1, "{f:?}");
     assert!((f[0].value - 7.0).abs() < 0.01 && f[0].message.contains("2 places"), "{f:?}");
     assert!((f[0].at.x - 22_500_000).abs() < 10_000, "the longest: {:?}", f[0].at);
+}
+
+/// Two 0.2 mm traces of a pair, `gap` apart, for 30 mm over a plane 0.1 mm below.
+fn pair_board(names: [&str; 2], gap: i64, zdiff_ohm: Option<u32>) -> Board {
+    let (mut b, [gnd, ..]) = board();
+    let (p, n) = (b.net(names[0]), b.net(names[1]));
+    let y = pt10(20, 100);
+    let shift = Point::new(0, gap + 200_000);
+    b.track(y, pt10(320, 100), 200_000, F, p, Origin::Existing);
+    b.track(y + shift, pt10(320, 100) + shift, 200_000, F, n, Origin::Existing);
+    let mut board = b.build();
+    board.diff_pairs.push(ferroute_board::DiffPair {
+        p,
+        n,
+        gap,
+        width: None,
+        max_uncoupled: None,
+        skew_max: None,
+        route_uncoupled: false,
+        zdiff_mohm: zdiff_ohm.map(|z| z * 1000),
+    });
+    board.stackup.board_thickness = 300_000;
+    board.stackup.outer_dielectric = 100_000;
+    pour(&mut board, gnd, 1, 0, 40);
+    board
+}
+
+#[test]
+fn pairs_far_from_their_impedance_are_reported() {
+    // About 77 Ω at 0.1 mm and 90 Ω at 0.4 mm gap.
+    let found = |names, gap, rule| {
+        let f = run(&pair_board(names, gap, rule));
+        only(&f, Check::Impedance).into_iter().cloned().collect::<Vec<_>>()
+    };
+    let usb = ["USB_D+", "USB_D-"];
+    let f = found(usb, 100_000, None);
+    assert_eq!((f.len(), f[0].level), (1, Level::Note), "{f:?}");
+    assert!((70.0..80.0).contains(&f[0].value) && (f[0].limit - 90.0).abs() < 1e-9, "{f:?}");
+    assert!(f[0].message.contains("F.Cu (0.200 mm traces, 0.100 mm gap)"), "{}", f[0].message);
+    assert!(found(usb, 400_000, None).is_empty(), "{:?}", found(usb, 400_000, None));
+    // Ethernet pairs want 100 Ω; a rule decides over the name; other names are not judged.
+    assert_eq!(found(["ETH_TX+", "ETH_TX-"], 100_000, None).len(), 1);
+    let ruled = found(usb, 400_000, Some(120));
+    assert_eq!((ruled.len(), ruled[0].level), (1, Level::Warning));
+    assert!(found(usb, 100_000, Some(75)).is_empty());
+    assert!(found(["X+", "X-"], 100_000, None).is_empty());
 }

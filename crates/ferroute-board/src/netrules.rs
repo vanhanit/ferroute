@@ -614,14 +614,14 @@ impl RuleSet {
                         (Some(g), _) => PairFixed::Gap(g),
                         (None, w) => PairFixed::Width(w.unwrap_or(base_w).max(base_w)),
                     };
+                    let (h, er) = s.outer_h_er(crate::LayerId(0), board.layer_count());
                     let t = s.copper_thickness.first().copied().unwrap_or(35_000);
-                    let er = f64::from(s.epsilon_r_milli) / 1000.0;
                     let r = diff_pair_geometry_with(
                         r.coupled_model.unwrap_or_default(),
                         z,
                         LineKind::Microstrip,
                         fixed,
-                        s.outer_dielectric,
+                        h,
                         t,
                         er,
                     );
@@ -652,6 +652,7 @@ impl RuleSet {
                     max_uncoupled: r.max_uncoupled_mm.map(mm_to_nm),
                     skew_max: Some(r.skew_mm.map_or(DEFAULT_PAIR_SKEW, mm_to_nm)),
                     route_uncoupled: r.uncoupled == Some(UncoupledPolicy::Route),
+                    zdiff_mohm: r.zdiff_ohm.and_then(|z| scaled(z, 1000.0)),
                 });
                 let d = &board.diff_pairs[board.diff_pairs.len() - 1];
                 board.match_groups.push(MatchGroup {

@@ -27,6 +27,7 @@ fn rule(p: NetId, n: NetId) -> DiffPair {
         max_uncoupled: None,
         skew_max: Some(100_000),
         route_uncoupled: false,
+        zdiff_mohm: None,
     }
 }
 

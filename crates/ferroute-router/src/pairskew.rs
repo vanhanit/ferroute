@@ -171,6 +171,7 @@ mod tests {
             max_uncoupled: None,
             skew_max: Some(50_000),
             route_uncoupled: false,
+            zdiff_mohm: None,
         }
     }
 

@@ -35,6 +35,7 @@ fn blocked_fans() -> Board {
         max_uncoupled: None,
         skew_max: Some(100_000),
         route_uncoupled: false,
+        zdiff_mohm: None,
     });
     board
 }
@@ -134,6 +135,7 @@ fn a_pair_whose_lane_was_taken_goes_first_in_a_second_round() {
             max_uncoupled: None,
             skew_max: Some(100_000),
             route_uncoupled: false,
+            zdiff_mohm: None,
         });
     }
     let stage = route_pairs(&board, &TOP, 150_000, None);

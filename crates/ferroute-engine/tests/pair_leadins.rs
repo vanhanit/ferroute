@@ -55,6 +55,7 @@ fn strip(signal: bool) -> Board {
         max_uncoupled: None,
         skew_max: None,
         route_uncoupled: false,
+        zdiff_mohm: None,
     });
     board
 }

@@ -31,6 +31,9 @@ pub struct DiffPair {
     /// "route"`). By default such a pair is left unrouted and reported failed.
     #[serde(default)]
     pub route_uncoupled: bool,
+    /// Differential impedance (mΩ) the width and gap were derived for (`zdiff_ohm`).
+    #[serde(default)]
+    pub zdiff_mohm: Option<u32>,
 }
 
 impl DiffPair {
@@ -91,6 +94,7 @@ mod tests {
             max_uncoupled: None,
             skew_max: None,
             route_uncoupled: false,
+            zdiff_mohm: None,
         };
         assert_eq!(pair_width(&board, &pair), class_w);
         let wide = DiffPair { width: Some(class_w * 2), ..pair };

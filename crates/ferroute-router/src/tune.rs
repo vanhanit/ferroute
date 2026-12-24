@@ -969,6 +969,7 @@ mod tests {
                 max_uncoupled: None,
                 skew_max: Some(100_000),
                 route_uncoupled: false,
+                zdiff_mohm: None,
             })
             .to_vec();
         board.match_groups = vec![group("eth", MatchBy::Length, mm(1) / 2, &ids)];

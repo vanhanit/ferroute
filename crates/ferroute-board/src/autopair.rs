@@ -125,6 +125,7 @@ pub fn resolve_auto_pairs(board: &mut Board) -> Vec<String> {
             max_uncoupled: None,
             skew_max,
             route_uncoupled: false,
+            zdiff_mohm: None,
         });
     }
     board.auto_pairs = found;
@@ -230,6 +231,7 @@ mod tests {
             max_uncoupled: None,
             skew_max: None,
             route_uncoupled: false,
+            zdiff_mohm: None,
         };
         b.diff_pairs.push(explicit);
         resolve_auto_pairs(&mut b);
