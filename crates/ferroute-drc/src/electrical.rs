@@ -6,7 +6,8 @@
 //!   changes without a way for the return current;
 //! * [`crosstalk`]: fast traces that run side by side for long;
 //! * [`impedance`]: pairs and nets far from the impedance they need;
-//! * [`decoupling`]: supply pins of ICs far from a decoupling capacitor.
+//! * [`decoupling`]: supply pins of ICs far from a decoupling capacitor, and capacitors far
+//!   from the vias to their planes.
 //!
 //! The estimates are first-order rules of thumb with their formula in each module, meant to
 //! rank and locate problems; only the impedance comes from a field solver.
@@ -96,6 +97,8 @@ pub struct AuditConfig {
     pub impedance: f64,
     /// Farthest decoupling capacitor from a supply pin (nm), pad edge to pad edge.
     pub decoupling: Coord,
+    /// Farthest via to the plane from a pad of a decoupling capacitor (nm), edge to edge.
+    pub capacitor_via: Coord,
 }
 
 impl Default for AuditConfig {
@@ -109,6 +112,7 @@ impl Default for AuditConfig {
             rise_time_ns: 1.0,
             impedance: 0.10,
             decoupling: 3_000_000,
+            capacitor_via: 1_500_000,
         }
     }
 }
@@ -150,7 +154,7 @@ pub fn audit(board: &Board, cfg: &AuditConfig) -> Vec<Finding> {
     let mut out = reference::check(board, &planes, cfg);
     out.extend(crosstalk::check(board, &planes, cfg));
     out.extend(impedance::check(board, &planes, cfg));
-    out.extend(decoupling::check(board, cfg));
+    out.extend(decoupling::check(board, &planes, cfg));
     out.sort_by_key(|f| (f.level, f.check, f.net, f.at.x, f.at.y));
     out
 }

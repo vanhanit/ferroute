@@ -579,6 +579,22 @@ impl<'a> Statics<'a> {
         false
     }
 
+    /// May a new straight track of `net` run from the pad or via centred at `a` to `b`, where
+    /// a via of its own will sit?
+    pub(crate) fn stub_legal(
+        &self,
+        net: NetId,
+        layer: LayerId,
+        (a, b): (Point, Point),
+        width: Coord,
+    ) -> bool {
+        let none = Dynamic::default();
+        let win = Window { net, layer, vi: a, vj: b, replaced: &[], adjacent: [None, None] };
+        self.entry_ok(net, layer, a, unit(b - a))
+            && !self.incident(&none, &win, a).iter().any(|&o| (b - a).dot(o) > 0)
+            && !self.scan(&none, &win, (a, b), width, false)
+    }
+
     /// Can `cand` (a polyline from vertex `i` to vertex `j`) replace that part of `ch`?
     pub(crate) fn admissible(
         &self,

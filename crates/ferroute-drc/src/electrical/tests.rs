@@ -156,7 +156,7 @@ fn a_capacitor_carries_the_return_between_two_planes() {
     fast_net(&mut board, a);
     pour(&mut board, gnd, 1, 0, 40);
     pour(&mut board, v33, 2, 0, 40);
-    assert!(run(&board).is_empty(), "{:?}", run(&board));
+    assert!(only(&run(&board), Check::ReturnVia).is_empty(), "{:?}", run(&board));
 }
 
 #[test]
@@ -223,6 +223,29 @@ fn supply_pins_want_a_capacitor_close_by() {
     assert!(far[0].message.starts_with("U1 pin 1 (+3V3)"), "{}", far[0].message);
     let none = found(None);
     assert_eq!(none[0].level, Level::Warning);
+}
+
+#[test]
+fn capacitors_want_a_short_way_down_to_their_planes() {
+    let found = |vias: &[i64], plane: bool| {
+        let (mut b, [gnd, v33, ..]) = board();
+        b.smd2("C1", pt10(100, 100), 0.0, v33, gnd);
+        for &x in vias {
+            b.via(pt10(x, 100), 600_000, 300_000, gnd, Origin::Existing);
+        }
+        let mut board = b.build();
+        if plane {
+            pour(&mut board, gnd, 1, 0, 40);
+        }
+        run(&board)
+    };
+    assert!(found(&[], false).is_empty(), "no plane, nothing to reach");
+    let none = found(&[], true);
+    assert_eq!((none.len(), none[0].check, none[0].level), (1, Check::Decoupling, Level::Note));
+    assert!(none[0].message.contains("(GND)") && none[0].message.contains("no via"), "{none:?}");
+    let far = found(&[200], true);
+    assert!(far[0].value > 5.0 && far[0].message.contains("nearest via"), "{far:?}");
+    assert!(found(&[200, 120], true).is_empty(), "{:?}", found(&[200, 120], true));
 }
 
 #[test]

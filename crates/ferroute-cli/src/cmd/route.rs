@@ -174,6 +174,10 @@ pub struct RouteArgs {
     /// where the return current has no way between two planes within 2 mm).
     #[arg(long)]
     pub no_return_vias: bool,
+    /// Do not give decoupling capacitors a via to their plane (default: one is added where
+    /// the next one is more than 1.5 mm from the pad).
+    #[arg(long)]
+    pub no_capacitor_vias: bool,
     /// Do not move fast traces that run side by side apart (default: they spread into free
     /// room at the same length and via count, for less crosstalk).
     #[arg(long)]
@@ -534,6 +538,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
         lns_rounds: a.lns_rounds,
         refill_zones: !a.no_refill_zones,
         return_vias: !a.no_return_vias,
+        capacitor_vias: !a.no_capacitor_vias,
         spread: !a.no_spread,
         fill: match a.fill {
             FillArg::Refill => ferroute_engine::FillMode::Refill,

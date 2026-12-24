@@ -20,13 +20,14 @@ pub mod portfolio;
 pub mod score;
 pub mod synth;
 
-use ferroute_board::{Board, BoardEdit, FootprintMove, NetId};
+use ferroute_board::{Board, BoardEdit, FootprintMove, LayerId, LayerSet, NetId};
 use ferroute_drc::rules::ConstraintIssue;
 use ferroute_drc::{DrcConfig, DrcReport};
 use ferroute_place::{MovePolicy, PlaceConfig, PlaceResult};
 use ferroute_router::deadline::Deadline;
 use ferroute_router::{RouteError, RouteOutcome, RouteStats, RouterConfig};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::time::Instant;
 
 /// Pipeline configuration.
@@ -52,6 +53,10 @@ pub struct PipelineConfig {
     /// (`ferroute_router::returnvia`).
     #[serde(default = "default_true")]
     pub return_vias: bool,
+    /// Gives each decoupling capacitor above a plane but far from the next via into it a via
+    /// of its own (`ferroute_router::capdrop`).
+    #[serde(default = "default_true")]
+    pub capacitor_vias: bool,
     /// Move fast traces that run side by side apart where there is room, at the same length
     /// and via count (`ferroute_router::spread`).
     #[serde(default = "default_true")]
@@ -111,6 +116,7 @@ impl Default for PipelineConfig {
             refill_zones: true,
             fill: FillMode::Refill,
             return_vias: true,
+            capacitor_vias: true,
             spread: true,
             run_deadline: RunDeadline::default(),
         }
@@ -402,6 +408,9 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
     if cfg.return_vias {
         add_return_vias(&mut res);
     }
+    if cfg.capacitor_vias {
+        add_capacitor_vias(&mut res);
+    }
     res.timed_out = deadline.expired();
     if res.timed_out {
         tracing::warn!("deadline reached: returning the best result so far");
@@ -421,32 +430,72 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
 }
 
 /// Gives the finished board's fast layer changes a return via each
-/// ([`ferroute_router::returnvia`]): all of them, or else those that the oracle accepts one
-/// by one. A via is kept only if the board has no new violation and no more open
+/// ([`ferroute_router::returnvia`]): all of them, or else those that the oracle accepts. A via is kept only if the board has no new violation and no more open
 /// connections with its pours cut back around it.
 fn add_return_vias(res: &mut PipelineResult) {
-    let mut refilled = vec![false; res.board_after.zones.len()];
-    for (zi, _) in &res.edit.zone_fills {
-        refilled[*zi as usize] = true;
-    }
+    let refilled = refilled_zones(res);
     let audit = ferroute_drc::electrical::AuditConfig::default();
     let vias = ferroute_router::returnvia::return_vias(&res.board_after, &refilled, &audit);
-    if vias.is_empty() {
-        return;
-    }
-    let mut kept = 0;
-    if try_vias(res, &refilled, &vias) {
-        kept = vias.len();
-    } else if vias.len() > 1 {
-        kept = vias.iter().filter(|v| try_vias(res, &refilled, std::slice::from_ref(v))).count();
-    }
+    let copper: Vec<BoardEdit> =
+        vias.into_iter().map(|v| BoardEdit { new_vias: vec![v], ..BoardEdit::default() }).collect();
+    let kept = add_copper(res, &refilled, &copper);
     if kept > 0 {
-        res.metrics.vias += kept;
-        res.route.vias += kept;
         res.rule_notes.push(format!(
             "{kept} via(s) added beside layer changes of fast nets for the return current"
         ));
     }
+}
+
+/// Gives decoupling capacitors far from their plane a via each
+/// ([`ferroute_router::capdrop`]), inside the same gate as [`add_return_vias`].
+fn add_capacitor_vias(res: &mut PipelineResult) {
+    let refilled = refilled_zones(res);
+    let audit = ferroute_drc::electrical::AuditConfig::default();
+    let drops = ferroute_router::capdrop::capacitor_drops(&res.board_after, &refilled, &audit);
+    let copper: Vec<BoardEdit> = drops
+        .into_iter()
+        .map(|d| BoardEdit { new_tracks: d.stub, new_vias: vec![d.via], ..BoardEdit::default() })
+        .collect();
+    let kept = add_copper(res, &refilled, &copper);
+    if kept > 0 {
+        res.rule_notes
+            .push(format!("{kept} via(s) added beside capacitors far from the way to their plane"));
+    }
+}
+
+/// Which zones of the finished board this run has refilled.
+fn refilled_zones(res: &PipelineResult) -> Vec<bool> {
+    let mut refilled = vec![false; res.board_after.zones.len()];
+    for (zi, _) in &res.edit.zone_fills {
+        refilled[*zi as usize] = true;
+    }
+    refilled
+}
+
+/// Adds the pieces of `copper` that the finished board accepts ([`try_copper`]), all at once
+/// or by halves, and returns how many.
+fn add_copper(res: &mut PipelineResult, refilled: &[bool], copper: &[BoardEdit]) -> usize {
+    if copper.is_empty() {
+        return 0;
+    }
+    let all = BoardEdit {
+        new_tracks: copper.iter().flat_map(|c| c.new_tracks.iter().cloned()).collect(),
+        new_vias: copper.iter().flat_map(|c| c.new_vias.iter().cloned()).collect(),
+        ..BoardEdit::default()
+    };
+    if try_copper(res, refilled, &all) {
+        let nm: f64 = all.new_tracks.iter().map(|t| t.start.dist(t.end)).sum();
+        res.metrics.wirelength_mm += nm / 1e6;
+        res.route.wirelength_nm += nm;
+        res.metrics.vias += all.new_vias.len();
+        res.route.vias += all.new_vias.len();
+        return copper.len();
+    }
+    if copper.len() == 1 {
+        return 0;
+    }
+    let (a, b) = copper.split_at(copper.len() / 2);
+    add_copper(res, refilled, a) + add_copper(res, refilled, b)
 }
 
 /// Spreads the edit's fast wires ([`ferroute_router::spread`]) and says what it gained
@@ -470,16 +519,40 @@ fn spread_fast_wires(board: &Board, edit: &mut BoardEdit) -> Option<(String, f64
     Some((format!("fast traces moved apart: coupled length {was:.1} → {now:.1} mm"), nm))
 }
 
-/// Adds `vias` to the result if its board stays as legal and as connected as it is.
-fn try_vias(res: &mut PipelineResult, refilled: &[bool], vias: &[ferroute_board::Via]) -> bool {
+/// The `(zone, layer)` fills of `board` that the tracks and vias of `add` come too close to.
+fn cut_by(board: &Board, add: &BoardEdit) -> BTreeSet<(u32, LayerId)> {
+    let tracks = add.new_tracks.iter().map(|t| (t.hull(), LayerSet::single(t.layer), t.net));
+    let vias = add.new_vias.iter().map(|v| (v.hull(), v.layers, v.net));
+    let copper: Vec<_> = tracks.chain(vias).collect();
+    ferroute_drc::zones::fill_polys(board)
+        .chunks(1)
+        .filter(|f| {
+            copper.iter().any(|(h, on, n)| ferroute_drc::zones::conflicts(board, f, h, *on, *n))
+        })
+        .map(|f| (f[0].zone, f[0].layer))
+        .collect()
+}
+
+/// Adds the tracks and vias of `add` to the result if its board stays as legal and as
+/// connected as it is.
+fn try_copper(res: &mut PipelineResult, refilled: &[bool], add: &BoardEdit) -> bool {
     let mut b = res.board_after.clone();
-    b.vias.extend_from_slice(vias);
+    b.tracks.extend_from_slice(&add.new_tracks);
+    b.vias.extend_from_slice(&add.new_vias);
     for (z, &r) in b.zones.iter_mut().zip(refilled) {
         z.yields = r;
     }
-    // Only cuts the finished fills, so repairs of starved reliefs stay as they are.
+    // Only cuts the finished fills, and only where the new copper needs room: recutting a
+    // whole pour may cost a connection that has nothing to do with it.
+    let cut = cut_by(&b, add);
     let mut fills = ferroute_drc::refill::refill_zones(&b).fills;
-    fills.retain(|(zi, _)| refilled[*zi as usize]);
+    fills.retain(|(zi, _)| refilled[*zi as usize] && cut.iter().any(|c| c.0 == *zi));
+    for (zi, zone) in &mut fills {
+        for f in zone.iter_mut().filter(|f| !cut.contains(&(*zi, f.layer))) {
+            let old = b.zones[*zi as usize].fills.iter().find(|o| o.layer == f.layer);
+            f.polys = old.map_or_else(Vec::new, |o| o.polys.clone());
+        }
+    }
     b.apply(&BoardEdit { zone_fills: fills.clone(), ..BoardEdit::default() });
     for z in &mut b.zones {
         z.yields = false;
@@ -493,7 +566,8 @@ fn try_vias(res: &mut PipelineResult, refilled: &[bool], vias: &[ferroute_board:
     {
         return false;
     }
-    res.edit.new_vias.extend_from_slice(vias);
+    res.edit.new_tracks.extend_from_slice(&add.new_tracks);
+    res.edit.new_vias.extend_from_slice(&add.new_vias);
     merge_fills(&mut res.edit.zone_fills, &fills);
     (res.board_after, res.drc, res.constraint_issues) = (b, drc, issues);
     true
@@ -2089,6 +2163,46 @@ fn finish(staged: Staged) -> Result<PipelineResult, RouteError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// New copper cuts only the pours of other nets it runs into: here a ground via beside
+    /// the edge of the supply pour on In2.Cu, over a ground plane on In1.Cu.
+    #[test]
+    fn new_copper_cuts_only_the_pours_it_touches() {
+        use ferroute_board::builder::{BoardBuilder, mm, pt10};
+        use ferroute_board::{IslandRemoval, Origin, PadConnection, Zone, ZoneFill};
+        use ferroute_geom::{Polygon, Rect};
+        let mut b = BoardBuilder::new(mm(40), mm(20), 4);
+        let (gnd, v33) = (b.net("GND"), b.net("+3V3"));
+        b.via(pt10(100, 100), 600_000, 300_000, gnd, Origin::Routed);
+        b.via(pt10(300, 100), 600_000, 300_000, gnd, Origin::Routed);
+        let mut board = b.build();
+        for (net, layer, x1) in [(gnd, 1, 395), (v33, 2, 200), (v33, 3, 50)] {
+            let layer = LayerId(layer);
+            let outline = Polygon::from_rect(Rect::new(pt10(5, 5), pt10(x1, 195)));
+            board.zones.push(Zone {
+                net,
+                layers: LayerSet::EMPTY.with(layer),
+                fills: vec![ZoneFill { layer, polys: vec![outline.clone()] }],
+                outline,
+                cutouts: Vec::new(),
+                clearance: 200_000,
+                min_thickness: 250_000,
+                priority: 0,
+                pad_connection: PadConnection::default(),
+                islands: IslandRemoval::default(),
+                yields: true,
+                fixed: false,
+                thermal_gap: 500_000,
+                thermal_bridge_width: 500_000,
+            });
+        }
+        let cut = |k: usize| {
+            let via = board.vias[k].clone();
+            cut_by(&board, &BoardEdit { new_vias: vec![via], ..BoardEdit::default() })
+        };
+        assert_eq!(cut(0), BTreeSet::from([(1, LayerId(2))]));
+        assert!(cut(1).is_empty(), "beside every supply pour");
+    }
 
     #[test]
     fn synthetic_suite_is_clean_and_deterministic() {

@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Decoupling: a supply pin of an IC draws its fast current from the nearest capacitor
 //! between that supply and ground; every millimetre between them adds about 1 nH of loop.
+//! So does every millimetre from the capacitor to the vias down to the planes.
 
+use super::planes::Planes;
 use super::{AuditConfig, Check, Finding, Level, has_token, mm, name};
-use ferroute_board::{Board, FootprintId, NetId, PadId, policy};
+use ferroute_board::{Board, FootprintId, LayerId, LayerSet, NetId, PadId, policy};
+use ferroute_geom::Point;
 use std::collections::BTreeMap;
 
 /// A capacitor between a supply net and ground.
@@ -12,6 +15,7 @@ pub struct Capacitor {
     pub supply: NetId,
     pub ground: NetId,
     pub supply_pad: PadId,
+    pub ground_pad: PadId,
 }
 
 /// `true` if the reference is `prefix` followed by digits (`U4`, `IC12`).
@@ -33,10 +37,10 @@ pub fn capacitors(board: &Board) -> Vec<Capacitor> {
             let gnd = |n: NetId| policy::is_ground_name(name(board, n));
             match (gnd(a), gnd(b)) {
                 (false, true) if a != NetId::NONE => {
-                    Some(Capacitor { supply: a, ground: b, supply_pad: v[0] })
+                    Some(Capacitor { supply: a, ground: b, supply_pad: v[0], ground_pad: v[1] })
                 }
                 (true, false) if b != NetId::NONE => {
-                    Some(Capacitor { supply: b, ground: a, supply_pad: v[1] })
+                    Some(Capacitor { supply: b, ground: a, supply_pad: v[1], ground_pad: v[0] })
                 }
                 _ => None,
             }
@@ -44,9 +48,97 @@ pub fn capacitors(board: &Board) -> Vec<Capacitor> {
         .collect()
 }
 
-/// Reports, per IC and supply net, the pin farthest from a capacitor.
+/// A pad of a decoupling capacitor above a plane of its net, far from the next way down.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct FarDrop {
+    pub pad: PadId,
+    /// Layer of the plane under the pad.
+    pub plane: LayerId,
+    /// Distance (nm, edge to edge) to the nearest via or plated hole into that plane;
+    /// infinite if the net has none.
+    pub away: f64,
+}
+
+/// Capacitor pads farther than `cfg.capacitor_via` from every via of their net that lands in
+/// a plane of it, where such a plane lies right below (or above) the pad. The straight
+/// distance bounds the copper between them from below.
 #[must_use]
-pub fn check(board: &Board, cfg: &AuditConfig) -> Vec<Finding> {
+pub fn far_drops(board: &Board, planes: &Planes<'_>, cfg: &AuditConfig) -> Vec<FarDrop> {
+    #[allow(clippy::cast_precision_loss)]
+    let limit = cfg.capacitor_via as f64;
+    let mut out = Vec::new();
+    for p in capacitors(board).iter().flat_map(|c| [c.supply_pad, c.ground_pad]) {
+        let pad = board.pad(p);
+        let (net, at) = (pad.net, board.pad_position(p));
+        let mut others = (0..board.layer_count()).map(LayerId).filter(|&l| !pad.layers.contains(l));
+        let Some(plane) = others.find(|&l| planes.net_at(l, at) == Some(net)) else { continue };
+        let lands = |on: LayerSet, q: Point| {
+            (0..board.layer_count()).map(LayerId).any(|l| {
+                !pad.layers.contains(l) && on.contains(l) && planes.net_at(l, q) == Some(net)
+            })
+        };
+        let hull = board.pad_hull(p);
+        let vias = board.vias.iter().filter(|v| v.net == net && lands(v.layers, v.pos));
+        let holes = board.pad_ids().filter(|&q| {
+            let h = board.pad(q);
+            h.net == net && h.drill.is_some() && lands(h.layers, board.pad_position(q))
+        });
+        let away = vias
+            .map(|v| v.hull().distance(&hull))
+            .chain(holes.map(|q| board.pad_hull(q).distance(&hull)))
+            .fold(f64::INFINITY, f64::min);
+        if away > limit {
+            out.push(FarDrop { pad: p, plane, away });
+        }
+    }
+    out
+}
+
+/// One finding per capacitor: its pad farthest from a via into the plane.
+fn plane_drops(board: &Board, planes: &Planes<'_>, cfg: &AuditConfig) -> Vec<Finding> {
+    let mut worst: BTreeMap<FootprintId, FarDrop> = BTreeMap::new();
+    for d in far_drops(board, planes, cfg) {
+        let w = worst.entry(board.pad(d.pad).footprint).or_insert(d);
+        if d.away > w.away {
+            *w = d;
+        }
+    }
+    worst
+        .into_iter()
+        .map(|(f, d)| {
+            let net = board.pad(d.pad).net;
+            let place = format!(
+                "{} pad {} ({}) is",
+                board.footprints[f.idx()].reference,
+                board.pad(d.pad).number,
+                name(board, net)
+            );
+            let plane = super::layer_name(board, d.plane);
+            Finding {
+                level: Level::Note,
+                check: Check::Decoupling,
+                net,
+                at: board.pad_position(d.pad),
+                layer: None,
+                value: if d.away.is_finite() { mm(d.away) } else { -1.0 },
+                limit: f64::from(u32::try_from(cfg.capacitor_via).unwrap_or(u32::MAX)) / 1e6,
+                message: if d.away.is_finite() {
+                    format!(
+                        "{place} {:.1} mm from the nearest via to its plane on {plane}",
+                        mm(d.away)
+                    )
+                } else {
+                    format!("{place} above its plane on {plane}, but no via joins them")
+                },
+            }
+        })
+        .collect()
+}
+
+/// Reports, per IC and supply net, the pin farthest from a capacitor, and capacitors far from
+/// the vias to their planes.
+#[must_use]
+pub fn check(board: &Board, planes: &Planes<'_>, cfg: &AuditConfig) -> Vec<Finding> {
     let caps = capacitors(board);
     #[allow(clippy::cast_precision_loss)]
     let limit = cfg.decoupling as f64;
@@ -103,5 +195,6 @@ pub fn check(board: &Board, cfg: &AuditConfig) -> Vec<Finding> {
                 message,
             }
         })
+        .chain(plane_drops(board, planes, cfg))
         .collect()
 }
