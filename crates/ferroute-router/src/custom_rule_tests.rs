@@ -94,3 +94,53 @@ fn existing_arcs_are_obstacles() {
     assert!(!allows(s, other), "another net must not cross an existing arc");
     assert!(allows(s, a), "the arc's own net may connect to it");
 }
+
+/// KiCad judges a track as a whole: once its far end enters the courtyard of `T1`, the
+/// wide clearance holds along all of it. Both cores must know that before the gate does.
+#[test]
+fn a_wide_clearance_at_a_part_never_reaches_the_gate() {
+    use ferroute_board::custom::{RuleSide, SpatialFn};
+    let mut routed = 0;
+    for (core, dy) in [Core::Lattice, Core::Topo].iter().flat_map(|c| (0..2).map(move |d| (c, d))) {
+        let mut b = BoardBuilder::new(mm(30), mm(20), 2);
+        let (h, k) = (b.net("HV"), b.net("K"));
+        b.smd2("T1", pt10(150, 100), 0.0, h, k);
+        b.smd2("J1", pt10(40, 60 + 10 * dy), 0.0, h, k);
+        let (p, q) = (b.net("P"), b.net("Q"));
+        for (i, x) in [75, 105].into_iter().enumerate() {
+            b.smd2(&format!("L{i}"), pt10(x, 87 + dy), 0.0, p, q);
+            b.smd2(&format!("M{i}"), pt10(x, 113 - dy), 0.0, q, p);
+        }
+        for i in 0..5 {
+            let n = b.net(&format!("S{i}"));
+            let g = b.net("G");
+            b.smd2(&format!("R{i}"), pt10(90 + 25 * i, 30), 90.0, n, g);
+            b.smd2(&format!("C{i}"), pt10(90 + 25 * i, 160 - 5 * dy), 90.0, n, g);
+        }
+        let mut board = b.build();
+        board.rules.custom = vec![CustomRule {
+            name: "hv".into(),
+            condition: Cond::Spatial {
+                side: RuleSide::A,
+                what: SpatialFn::Courtyard,
+                pattern: "T1".into(),
+            },
+            layer: None,
+            constraints: vec![(
+                ConstraintKind::Clearance,
+                Limits { min: Some(mm(1)), ..Limits::default() },
+            )],
+            severity: Severity::Error,
+        }];
+        assert!(check(&board, &DrcConfig::default()).is_clean());
+        ferroute_board::constraints::resolve(&mut board);
+        let cfg = RouterConfig { accel: Accel::None, core: *core, ..RouterConfig::default() };
+        let out = route(&board, &cfg).expect("route");
+        assert_eq!(out.stats.drc_gate_rips, 0, "{core:?} {dy}");
+        let mut after = board;
+        after.apply(&out.edit);
+        assert!(check(&after, &DrcConfig::default()).is_clean(), "{core:?} {dy}");
+        routed += out.edit.new_tracks.len();
+    }
+    assert!(routed > 40, "{routed}");
+}

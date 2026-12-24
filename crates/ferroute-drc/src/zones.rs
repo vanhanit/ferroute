@@ -66,17 +66,17 @@ pub fn obstacle_fills(board: &Board) -> Vec<FillPoly<'_>> {
 /// unknown: kind-dependent rules then apply conservatively). As KiCad 10
 /// (`DRC_ENGINE::EvalRules`): a custom rule that certainly matches wins outright; otherwise
 /// the zone's own clearance is max'ed with the rules engine value (net classes, pad and
-/// footprint overrides, rules that may match). The DRC and the refill both use this.
+/// footprint overrides, rules that may match). `within` is a box the copper does not leave,
+/// if known (for rules about places). The DRC and the refill both use this.
 #[must_use]
 pub fn zone_clearance(
     board: &Board,
     zone_net: NetId,
     zone_local: Coord,
-    layer: LayerId,
-    other: &ItemCtx,
+    (layer, within): (LayerId, Option<Rect>),
+    other: &ItemCtx<'_>,
 ) -> Coord {
-    let a =
-        ItemCtx { net: Some(zone_net), kind: Some(ItemType::Zone), ..ItemCtx::UNKNOWN }.on(layer);
+    let a = ItemCtx { within, ..ItemCtx::new(zone_net, ItemType::Zone) }.on(layer);
     let b = other.on(layer);
     let r = board.rules.clearance_for(board, &a, &b);
     if board.rules.clearance_rule_decides(board, &a, &b) { r } else { r.max(zone_local) }
@@ -94,8 +94,8 @@ pub fn zone_local_for(board: &Board, zone_local: Coord, item: ItemRef) -> Coord 
 
 /// Required gap between fill `f` and an item of net `other` (see [`zone_clearance`]).
 #[must_use]
-pub fn required_clearance(board: &Board, f: &FillPoly<'_>, other: &ItemCtx) -> Coord {
-    zone_clearance(board, f.net, f.clearance, f.layer, other)
+pub fn required_clearance(board: &Board, f: &FillPoly<'_>, other: &ItemCtx<'_>) -> Coord {
+    zone_clearance(board, f.net, f.clearance, (f.layer, Some(f.bbox)), other)
 }
 
 /// Fill-vs-copper clearance and short violations (other-net copper only).
@@ -105,8 +105,14 @@ pub fn check_fills(board: &Board, items: &[CopperItem]) -> Vec<Violation> {
     if fills.is_empty() || items.is_empty() {
         return Vec::new();
     }
-    let reach =
-        fills.iter().map(|f| f.clearance).max().unwrap_or(0).max(board.rules.max_clearance()) + 1;
+    let reach = fills
+        .iter()
+        .map(|f| f.clearance)
+        .max()
+        .unwrap_or(0)
+        .max(board.rules.max_clearance())
+        .max(board.rules.max_custom_min(ferroute_board::custom::ConstraintKind::Clearance))
+        + 1;
     let boxes: Vec<Rect> = items.iter().map(|it| it.bbox).collect();
     let grid = BucketGrid::new(&boxes, 2_000_000);
     fills
@@ -118,12 +124,15 @@ pub fn check_fills(board: &Board, items: &[CopperItem]) -> Vec<Violation> {
                 if (it.net == f.net && f.net != NetId::NONE) || !it.layers.contains(f.layer) {
                     continue;
                 }
+                if it.net != NetId::NONE && board.tied_net(f.zone, f.layer, &it.hull) == it.net {
+                    continue;
+                }
                 let req = zone_clearance(
                     board,
                     f.net,
                     zone_local_for(board, f.clearance, it.item),
-                    f.layer,
-                    &crate::item_ctx(board, it.item, it.net),
+                    (f.layer, Some(f.bbox)),
+                    &crate::item_ctx(board, it.item, it.net).shaped(&it.hull),
                 );
                 // KiCad's stored fill is a polygon approximation of the true pour (arc
                 // flattening, sub-micron rounding): pre-existing copper gets a small
@@ -217,6 +226,7 @@ pub fn fill_links(board: &Board, items: &[CopperItem]) -> Vec<(u32, u32)> {
 
 /// `true` when copper `hull` of `net` on any of `layers` comes closer than the pair
 /// clearance to a fill of another net (exact; for the router's optimisation passes).
+/// `at_least` is a clearance `hull` owes whatever the rules say about where it is.
 #[must_use]
 pub fn conflicts(
     board: &Board,
@@ -224,18 +234,21 @@ pub fn conflicts(
     hull: &ferroute_geom::Hull,
     layers: ferroute_board::LayerSet,
     net: NetId,
+    at_least: Coord,
 ) -> bool {
     if fills.is_empty() {
         return false;
     }
     let bb = hull.bbox();
     // The item's kind is unknown here: kind-dependent rules apply conservatively.
-    let other = ItemCtx { net: Some(net), ..ItemCtx::UNKNOWN };
+    let other = ItemCtx { net: Some(net), ..ItemCtx::UNKNOWN }.shaped(hull);
     fills.iter().any(|f| {
         if (f.net == net && net != NetId::NONE) || !layers.contains(f.layer) {
             return false;
         }
-        let req = required_clearance(board, f, &other);
-        f.bbox.inflate(req).intersects(bb) && f.index.hull_violates(hull, req)
+        let req = required_clearance(board, f, &other).max(at_least);
+        f.bbox.inflate(req).intersects(bb)
+            && f.index.hull_violates(hull, req)
+            && (net == NetId::NONE || board.tied_net(f.zone, f.layer, hull) != net)
     })
 }

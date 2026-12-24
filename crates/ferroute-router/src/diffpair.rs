@@ -1247,6 +1247,7 @@ fn route_pair(
             via_drill: big.via_drill,
             micro_diameter: big.microvia_diameter,
             micro_drill: big.microvia_drill,
+            class: work.nets[pair.p.idx()].class,
         },
         via: via_ok.then(|| ViaSpec {
             diameter: big.via_diameter,

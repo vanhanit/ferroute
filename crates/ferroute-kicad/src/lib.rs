@@ -89,7 +89,9 @@ pub fn read_board(src: &str, opts: &ReadOptions) -> Result<KicadBoard, KicadErro
     if let Some(dru) = &opts.dru {
         let parsed = dru::parse_dru(dru)?;
         board.rules.custom = parsed.rules;
+        board.rules.disallow = parsed.disallow;
         rules_warnings = parsed.warnings;
+        rules_warnings.extend(ferroute_board::regions::compile_disallow(&mut board));
     }
     let doc = KicadDocument::new(
         root,

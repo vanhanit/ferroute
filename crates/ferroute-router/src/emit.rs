@@ -139,6 +139,7 @@ mod tests {
             via_drill: 300_000,
             micro_diameter: 300_000,
             micro_drill: 100_000,
+            class: 0,
         };
         let stub = |layer: u8| Stub {
             path: vec![at, at],

@@ -1,0 +1,13 @@
+(version 1)
+# Rules about places: courtyards, named areas and what may not be there.
+(rule "no_vias_under_U1"
+  (condition "A.intersectsCourtyard('U1')")
+  (constraint disallow via))
+# The nets S1 and S2 stay out of the quiet area on both layers.
+(rule "quiet"
+  (condition "A.intersectsArea('quiet') && (A.NetName == 'S1' || A.NetName == 'S2')")
+  (constraint disallow track via))
+# U2 has finer pads than the net class allows elsewhere.
+(rule "fine_U2"
+  (condition "A.insideCourtyard('U2') && B.insideCourtyard('U2')")
+  (constraint clearance (min 0.09mm)))

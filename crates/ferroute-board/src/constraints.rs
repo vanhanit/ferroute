@@ -987,6 +987,15 @@ pub fn resolve(board: &mut Board) -> Vec<String> {
         );
         board.diff_pairs[k].skew_max = crate::autopair::tighter(board.diff_pairs[k].skew_max, skew);
     }
+    let confined = crate::regions::confine_clearances(board);
+    // A place's keep-outs do not move with its part.
+    let fixed: Vec<_> = board.anchored_footprints().collect();
+    for f in fixed {
+        let fp = &mut board.footprints[f.idx()];
+        if matches!(fp.mobility, crate::Mobility::Movable { .. }) {
+            fp.mobility = crate::Mobility::Fixed;
+        }
+    }
     for i in 1..board.nets.len() {
         let net = NetId(u32::try_from(i).unwrap_or(u32::MAX));
         if !board.rules.custom.is_empty() {
@@ -999,7 +1008,7 @@ pub fn resolve(board: &mut Board) -> Vec<String> {
         let need_w = required_width(board, net)
             .max(board.rules.min_width_for_net(board, net))
             .max(crate::pairs::pair_min_width(board, net));
-        let need_c = board.rules.max_clearance_for_net(board, net);
+        let need_c = board.rules.routing_clearance_for_net(board, net, &confined);
         let need_drill = base.via_drill.max(board.rules.min_hole_for_net(board, net));
         let need_via =
             base.via_diameter.max(board.rules.min_via_diameter_for_net(board, net, need_drill));
@@ -1044,10 +1053,40 @@ pub fn resolve(board: &mut Board) -> Vec<String> {
                 format_mm(derived.clearance)
             ));
         }
-        board.rules.classes.push(derived);
-        board.nets[i].class = u16::try_from(board.rules.classes.len() - 1).unwrap_or(u16::MAX);
+        let from = board.nets[i].class;
+        board.nets[i].class = board.rules.derive_class(derived, from);
     }
+    split_classes_by_keepouts(board);
     notes
+}
+
+/// The router keeps one legality table per class, so nets of one class that `disallow`
+/// rules treat differently get classes of their own.
+fn split_classes_by_keepouts(board: &mut Board) {
+    let bars = |net: NetId| -> Vec<usize> {
+        (0..board.rule_keepouts.len())
+            .filter(|&k| {
+                board.rule_keepouts[k].nets.is_some() && board.rule_keepouts[k].bars_net(net)
+            })
+            .collect()
+    };
+    let mut groups: BTreeMap<u16, BTreeMap<Vec<usize>, Vec<usize>>> = BTreeMap::new();
+    if board.rule_keepouts.iter().any(|k| k.nets.is_some()) {
+        for (i, n) in board.nets.iter().enumerate().skip(1) {
+            let net = NetId(u32::try_from(i).unwrap_or(u32::MAX));
+            groups.entry(n.class).or_default().entry(bars(net)).or_default().push(i);
+        }
+    }
+    for (class, by_rules) in groups {
+        for nets in by_rules.into_values().skip(1) {
+            let base = board.rules.classes[usize::from(class)].clone();
+            let name = format!("{}/{}", base.name, board.nets[nets[0]].name);
+            let new = board.rules.derive_class(NetClass { name, ..base }, class);
+            for i in nets {
+                board.nets[i].class = new;
+            }
+        }
+    }
 }
 
 #[cfg(test)]

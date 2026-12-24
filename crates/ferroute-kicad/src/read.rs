@@ -9,6 +9,7 @@ use crate::pad::{build_shape, offset_shape, shape_offset};
 use crate::sexpr::SExpr;
 use crate::util::{circumscribed_polygon, float, mm, same_angle};
 use ferroute_board::constraints::{Dielectric, Stackup};
+use ferroute_board::regions::{NamedArea, PartCopper};
 use ferroute_board::{
     ArcTrack, Board, Drill, Footprint, FootprintId, IslandRemoval, Keepout, LayerId, LayerSet,
     Mobility, Net, NetId, Origin, Pad, PadConnection, PadId, Placement, Side, Track, Via, ViaKind,
@@ -203,6 +204,16 @@ impl Reader {
         owner: &str,
     ) -> Result<(), KicadError> {
         let layers = self.layers.mask_of(node);
+        let name = node.child("name").and_then(|n| n.atom(1)).unwrap_or("");
+        if !name.is_empty()
+            && let Some(pts) = node.child("polygon").and_then(|p| p.child("pts"))
+        {
+            self.board.areas.push(NamedArea {
+                name: name.to_owned(),
+                layers,
+                area: Polygon::new(poly_points(pts)?),
+            });
+        }
         let Some(ko) = node.child("keepout") else {
             return self.read_copper_zone(node, fp.is_some(), owner, layers);
         };
@@ -365,7 +376,7 @@ impl Reader {
         }
         if pl.is_some() {
             self.warnings.push(format!(
-                "copper graphic inside {owner} is treated as static at the footprint's original placement"
+                "copper graphic inside {owner} is treated as static; {owner} is never nudged"
             ));
         }
         let net = self.net_of(node);
@@ -431,6 +442,8 @@ impl Reader {
 
         // Courtyard (any side) and Edge.Cuts shapes inside the footprint.
         let mut court: Vec<Point> = Vec::new();
+        let mut court_edges = [Some(Vec::new()), Some(Vec::new())];
+        let first_graphic = self.fixed_zones.len();
         for g in node.items().unwrap_or(&[]).iter().skip(1) {
             let Some(h) = g.head() else { continue };
             if !h.starts_with("fp_") {
@@ -438,7 +451,10 @@ impl Reader {
             }
             let layer = g.child("layer").and_then(|l| l.atom(1)).unwrap_or("");
             match layer {
-                "F.CrtYd" | "B.CrtYd" => collect_courtyard(g, &mut court)?,
+                "F.CrtYd" | "B.CrtYd" => {
+                    collect_courtyard(g, &mut court)?;
+                    straight_edges(g, &mut court_edges[usize::from(layer == "B.CrtYd")])?;
+                }
                 "Edge.Cuts" => {
                     if let Some(gfx) = parse_gfx(g)? {
                         self.edge.add(&gfx, Some(placement));
@@ -451,6 +467,10 @@ impl Reader {
             }
         }
         let has_courtyard = court.len() >= 3;
+        let courtyard_exact = has_courtyard && {
+            let hull = Polygon::new(convex_hull(&court));
+            traces_hull(&hull, &court_edges)
+        };
         let courtyard_local = if has_courtyard {
             Polygon::new(convex_hull(&court))
         } else {
@@ -481,12 +501,41 @@ impl Reader {
             mobility: if locked { Mobility::Locked } else { Mobility::Fixed },
             courtyard_local,
             has_courtyard,
+            courtyard_exact,
             pads: pad_ids,
             zone_connect: zone_connect_of(node),
             thermal_gap: opt_mm(node, "thermal_gap")?,
             thermal_bridge_width: opt_mm(node, "thermal_width")?,
         });
+        self.tie_copper(node, id, first_graphic);
         Ok(())
+    }
+
+    /// Records the copper graphics of footprint `id` (fixed zones from `first` on) and the
+    /// pads its net-tie groups let them join.
+    fn tie_copper(&mut self, node: &SExpr, id: FootprintId, first: usize) {
+        let groups = node.child("net_tie_pad_groups");
+        let tied: Vec<&str> = (1..groups.and_then(SExpr::items).map_or(0, <[_]>::len))
+            .filter_map(|i| groups.and_then(|g| g.atom(i)))
+            .flat_map(|g| g.split(',').map(str::trim))
+            .collect();
+        for (i, z) in self.fixed_zones.iter().enumerate().skip(first) {
+            let touches = |p: PadId| {
+                let (pad, hull) = (self.board.pad(p), self.board.pad_hull(p));
+                z.fills.iter().any(|f| {
+                    pad.layers.contains(f.layer)
+                        && f.polys.iter().any(|q| q.hull_violates(&hull, 0))
+                })
+            };
+            let pads = self.board.footprint(id).pads.iter().copied();
+            self.board.part_copper.push(PartCopper {
+                zone: u32::try_from(i).unwrap_or(u32::MAX),
+                footprint: id,
+                pads: pads
+                    .filter(|&p| tied.contains(&self.board.pad(p).number.as_str()) && touches(p))
+                    .collect(),
+            });
+        }
     }
 
     fn read_track(&mut self, node: &SExpr) -> Result<(), KicadError> {
@@ -584,6 +633,44 @@ impl Reader {
         });
         Ok(())
     }
+}
+
+/// Adds the edges of a straight-sided courtyard graphic to `out`; `None` for a curved one.
+fn straight_edges(g: &SExpr, out: &mut Option<Vec<(Point, Point)>>) -> Result<(), KicadError> {
+    let ring = |v: &[Point]| -> Vec<(Point, Point)> {
+        (0..v.len()).map(|i| (v[i], v[(i + 1) % v.len()])).collect()
+    };
+    let more = match parse_gfx(g)? {
+        Some(Gfx::Line(a, b)) => vec![(a, b)],
+        Some(Gfx::Rect(a, b)) => ring(&Rect::new(a, b).corners()),
+        Some(Gfx::Poly(v)) => ring(&v),
+        None => Vec::new(),
+        Some(_) => {
+            *out = None;
+            return Ok(());
+        }
+    };
+    if let Some(v) = out {
+        v.extend(more);
+    }
+    Ok(())
+}
+
+/// `true` when the edges of each side trace the convex `hull` once and nothing else.
+fn traces_hull(hull: &Polygon, sides: &[Option<Vec<(Point, Point)>>]) -> bool {
+    let len =
+        |it: &mut dyn Iterator<Item = (Point, Point)>| it.map(|(a, b)| a.dist(b)).sum::<f64>();
+    let around = len(&mut hull.edges().map(|e| (e.a, e.b)));
+    sides.iter().all(|s| {
+        s.as_ref().is_some_and(|v| {
+            v.is_empty()
+                || ((len(&mut v.iter().copied()) - around).abs() < 100.0
+                    && v.iter().all(|&(a, b)| {
+                        hull.edges()
+                            .any(|e| [a, b].iter().all(|&p| (e.b - e.a).cross(p - e.a) == 0))
+                    }))
+        })
+    })
 }
 
 /// Points of a courtyard graphic (a superset of the drawn shape).
@@ -812,6 +899,8 @@ pub(crate) fn parse_board(root: &SExpr) -> Result<Parsed, KicadError> {
     let (outline, edge_warn) = std::mem::take(&mut r.edge).finish()?;
     r.warnings.extend(edge_warn);
     let mut board = r.board;
+    let first = u32::try_from(board.zones.len()).unwrap_or(u32::MAX);
+    board.part_copper.iter_mut().for_each(|c| c.zone += first);
     board.zones.append(&mut r.fixed_zones);
     board.copper_layers = layers.copper;
     board.nets = r.nets;

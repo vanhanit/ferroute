@@ -81,6 +81,12 @@ pub struct DesignRules {
     /// KiCad custom rules (`.kicad_dru`), in file order (later rules win).
     #[serde(default)]
     pub custom: Vec<crate::custom::CustomRule>,
+    /// `disallow` rules ([`crate::regions::compile_disallow`] applies them).
+    #[serde(default)]
+    pub disallow: Vec<crate::regions::DisallowRule>,
+    /// Classes made by [`crate::constraints::resolve`] → the class each came from.
+    #[serde(default)]
+    pub derived_from: std::collections::BTreeMap<u16, u16>,
     /// Spokes a thermal relief needs (KiCad `min_resolved_spokes`, default 2).
     #[serde(default = "default_min_resolved_spokes")]
     pub min_resolved_spokes: u32,
@@ -104,6 +110,8 @@ impl Default for DesignRules {
             min_microvia_diameter: default_min_microvia_diameter(),
             min_microvia_drill: default_min_microvia_drill(),
             custom: Vec::new(),
+            disallow: Vec::new(),
+            derived_from: std::collections::BTreeMap::new(),
             min_resolved_spokes: default_min_resolved_spokes(),
         }
     }
@@ -115,6 +123,25 @@ impl DesignRules {
     pub fn class_of<'a>(&'a self, board: &Board, net: NetId) -> &'a NetClass {
         let idx = board.nets.get(net.idx()).map_or(0, |n| usize::from(n.class));
         self.classes.get(idx).unwrap_or(&self.classes[0])
+    }
+
+    /// The class `net` has in the project file (see [`Self::derived_from`]).
+    #[must_use]
+    pub fn file_class_of<'a>(&'a self, board: &Board, net: NetId) -> &'a NetClass {
+        let mut idx = board.nets.get(net.idx()).map_or(0, |n| n.class);
+        while let Some(&from) = self.derived_from.get(&idx).filter(|&&from| from < idx) {
+            idx = from;
+        }
+        let idx = usize::from(idx);
+        self.classes.get(idx).unwrap_or(&self.classes[0])
+    }
+
+    /// Adds `class`, made from class `from` for the needs of some nets; returns its index.
+    pub fn derive_class(&mut self, class: NetClass, from: u16) -> u16 {
+        self.classes.push(class);
+        let idx = u16::try_from(self.classes.len() - 1).unwrap_or(u16::MAX);
+        self.derived_from.insert(idx, from);
+        idx
     }
 
     /// Largest clearance over all classes.

@@ -139,7 +139,7 @@ fn layer_fill(
         if !it.layers.contains(layer) {
             continue;
         }
-        let ictx = crate::item_ctx(b, it.item, it.net);
+        let ictx = crate::item_ctx(b, it.item, it.net).shaped(&it.hull);
         if same(it.net) {
             let ItemRef::Pad(p) = it.item else { continue };
             let pad = b.pad(p);
@@ -163,7 +163,7 @@ fn layer_fill(
                     b,
                     z.net,
                     crate::zones::zone_local_for(b, z.clearance, it.item),
-                    layer,
+                    (layer, None),
                     &ictx,
                 );
                 relief.push(circumscribed(&it.hull, req));
@@ -174,7 +174,7 @@ fn layer_fill(
             b,
             z.net,
             crate::zones::zone_local_for(b, z.clearance, it.item),
-            layer,
+            (layer, None),
             &ictx,
         );
         clr.push(circumscribed(&it.hull, req));
@@ -195,14 +195,18 @@ fn layer_fill(
     }
     // Other zones' copper.
     for (oi, o) in b.zones.iter().enumerate() {
-        if oi == zi || same(o.net) || !o.layers.contains(layer) && !o.fixed {
+        if oi == zi
+            || same(o.net)
+            || b.ties_net(u32::try_from(oi).unwrap_or(u32::MAX), z.net)
+            || !o.layers.contains(layer) && !o.fixed
+        {
             continue;
         }
         let req = crate::zones::zone_clearance(
             b,
             z.net,
             z.clearance,
-            layer,
+            (layer, None),
             &ItemCtx::new(o.net, ItemType::Zone),
         )
         .max(o.clearance);

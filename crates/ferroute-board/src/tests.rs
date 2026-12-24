@@ -33,6 +33,7 @@ pub(crate) fn tiny_board() -> Board {
             Point::new(1_500_000, 800_000),
         )),
         has_courtyard: true,
+        courtyard_exact: true,
         pads: vec![PadId(0), PadId(1)],
         zone_connect: None,
         thermal_gap: None,

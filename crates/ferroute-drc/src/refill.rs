@@ -149,8 +149,8 @@ impl Ctx<'_> {
                     self.board,
                     self.zone.net,
                     crate::zones::zone_local_for(self.board, self.zone.clearance, it.item),
-                    layer,
-                    &crate::item_ctx(self.board, it.item, it.net),
+                    (layer, None),
+                    &crate::item_ctx(self.board, it.item, it.net).shaped(&it.hull),
                 );
                 let c = circumscribed(&it.hull, req);
                 (c.bbox()?.intersects(bb) && poly.intersects(&c)).then_some(c)
@@ -231,8 +231,8 @@ impl Ctx<'_> {
                     self.board,
                     self.zone.net,
                     crate::zones::zone_local_for(self.board, self.zone.clearance, it.item),
-                    layer,
-                    &crate::item_ctx(self.board, it.item, it.net),
+                    (layer, None),
+                    &crate::item_ctx(self.board, it.item, it.net).shaped(&it.hull),
                 );
                 let c = circumscribed(&it.hull, req);
                 c.bbox()?.intersects(bb).then_some(c)
@@ -287,7 +287,11 @@ impl Ctx<'_> {
             .collect();
         // Other nets' pours on this layer, grown by the largest clearance (mitred: a superset).
         let clr = self.reach();
-        for other in b.zones.iter().filter(|o| o.net != z.net || z.net == NetId::NONE) {
+        for (oi, other) in b.zones.iter().enumerate() {
+            let own = other.net == z.net && z.net != NetId::NONE;
+            if own || b.ties_net(u32::try_from(oi).unwrap_or(u32::MAX), z.net) {
+                continue;
+            }
             for f in other.fills.iter().filter(|f| f.layer == layer) {
                 let grown = offset(&regions_of(&f.polys), clr);
                 out.extend(grown.into_iter().map(|r| Polygon::new(r.outer)));
@@ -546,8 +550,8 @@ pub fn pour_splits(board: &Board, refill: &Refill) -> Vec<PourSplit> {
                     board,
                     net,
                     crate::zones::zone_local_for(board, zone.clearance, it.item),
-                    layer,
-                    &crate::item_ctx(board, it.item, it.net),
+                    (layer, None),
+                    &crate::item_ctx(board, it.item, it.net).shaped(&it.hull),
                 ) + zone.min_thickness;
                 if !it.bbox.intersects(bb.inflate(reach))
                     || !new_index[pi].hull_violates(&it.hull, reach)

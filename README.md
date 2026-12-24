@@ -37,8 +37,11 @@ when moving one resistor half a millimetre would open a channel. ferroute combin
 * **Per-net electrical rules:** current (IPC-2221), impedance, frequency, via limits,
   length; unmet rules are reported, `--strict-rules` fails the run.
 * **KiCad custom rules (`.kicad_dru`):** clearance, track width, via, hole, edge, annular
-  and diff-pair gap rules, `max` limits, `hole_to_hole`, severities; unsupported conditions
-  apply conservatively and are reported.
+  and diff-pair gap rules, `max` limits, `hole_to_hole`, severities; **places**
+  (`insideCourtyard`, `intersectsArea`, `enclosedByArea`, …) and **`disallow`** for tracks,
+  vias, pads and footprints; unsupported conditions apply conservatively and are reported.
+* **Net ties** (`net_tie_pad_groups`): each net reaches its own pad of the tie, and nothing
+  else may touch the copper between them.
 * **Copper pours:** zones are exact obstacles; other-net pours are refilled around the
   routed copper (`--no-refill-zones` to keep them as obstacles); a **ground via beside each layer change
   of a fast net** for its return current (`--no-return-vias` turns it off); a **via of its own for a decoupling capacitor** far from the

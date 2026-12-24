@@ -22,6 +22,7 @@ pub mod electrical;
 pub mod netrules;
 pub mod pairs;
 pub mod policy;
+pub mod regions;
 pub mod ripup;
 pub mod rules;
 pub mod stitch;
@@ -220,6 +221,9 @@ pub struct Footprint {
     /// KiCad only flags a missing courtyard).
     #[serde(default = "default_true")]
     pub has_courtyard: bool,
+    /// `true` when `courtyard_local` is exactly the drawn courtyard, not a superset of it.
+    #[serde(default)]
+    pub courtyard_exact: bool,
     pub pads: Vec<PadId>,
     /// Footprint-level zone connection override (`(zone_connect N)`); pads inherit it.
     #[serde(default)]
@@ -851,6 +855,15 @@ pub struct Board {
     pub arcs: Vec<ArcTrack>,
     pub vias: Vec<Via>,
     pub keepouts: Vec<Keepout>,
+    /// Named zones and rule areas, for rule conditions.
+    #[serde(default)]
+    pub areas: Vec<regions::NamedArea>,
+    /// Where `disallow` rules bar items ([`regions::compile_disallow`]).
+    #[serde(default)]
+    pub rule_keepouts: Vec<regions::RuleKeepout>,
+    /// Copper graphics inside footprints, net ties among them.
+    #[serde(default)]
+    pub part_copper: Vec<regions::PartCopper>,
     /// Copper pours (stored fills only).
     #[serde(default)]
     pub zones: Vec<Zone>,

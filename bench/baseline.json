@@ -378,6 +378,42 @@
         "constraint_issues": 0,
         "runtime_ms": 100.0
       }
+    },
+    {
+      "board": "place_rules",
+      "seed": 1,
+      "metrics": {
+        "drc_clean": true,
+        "introduced_violations": 0,
+        "total_violations": 0,
+        "completion": 1.0,
+        "connections_total": 13,
+        "connections_missing": 0,
+        "wirelength_mm": 246.71315376282917,
+        "vias": 6,
+        "moved_footprints": 0,
+        "displacement_mm": 0.0,
+        "constraint_issues": 0,
+        "runtime_ms": 9861.0
+      }
+    },
+    {
+      "board": "place_rules-fixed",
+      "seed": 1,
+      "metrics": {
+        "drc_clean": true,
+        "introduced_violations": 0,
+        "total_violations": 0,
+        "completion": 1.0,
+        "connections_total": 13,
+        "connections_missing": 0,
+        "wirelength_mm": 246.71315376282917,
+        "vias": 6,
+        "moved_footprints": 0,
+        "displacement_mm": 0.0,
+        "constraint_issues": 0,
+        "runtime_ms": 8670.0
+      }
     }
   ]
 }

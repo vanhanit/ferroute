@@ -517,6 +517,7 @@ impl<'a> Statics<'a> {
                 .keepouts
                 .iter()
                 .any(|k| k.no_tracks && k.layers.contains(layer) && k.area.hull_violates(&hull, 0))
+                || base.bars_track(net, layer, &hull)
             {
                 return true;
             }
@@ -526,6 +527,7 @@ impl<'a> Statics<'a> {
                 &hull,
                 LayerSet::single(layer),
                 net,
+                0,
             ) {
                 return true;
             }

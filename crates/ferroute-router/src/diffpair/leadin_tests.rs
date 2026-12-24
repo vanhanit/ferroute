@@ -225,6 +225,7 @@ fn a_lead_reaches_a_goal_off_its_lattice_in_octilinear_steps() {
         via_drill: 300_000,
         micro_diameter: 300_000,
         micro_drill: 100_000,
+        class: 0,
     };
     let net = NetId(0);
     let probe = Probe { obs: &obs, avoid: &[], cg, layer: LayerId(0), nets: [net, net] };

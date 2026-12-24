@@ -394,7 +394,7 @@ fn dedup_arc_pieces(violations: &mut Vec<Violation>) {
 
 /// Rule-evaluation context of a board item (`A.Type`, `A.NetName`, ...).
 #[must_use]
-pub fn item_ctx(board: &Board, item: ItemRef, net: NetId) -> ItemCtx {
+pub fn item_ctx(board: &Board, item: ItemRef, net: NetId) -> ItemCtx<'static> {
     let kind = match item {
         ItemRef::Pad(_) => ItemType::Pad,
         ItemRef::Via(_) => ItemType::Via,
@@ -446,6 +446,7 @@ pub fn check(board: &Board, cfg: &DrcConfig) -> DrcReport {
     }
     if cfg.keepouts {
         violations.extend(check_keepouts(board, &items));
+        violations.extend(check_disallow(board, &items));
     }
     if cfg.courtyards {
         violations.extend(check_courtyards(board));
@@ -582,8 +583,8 @@ fn copper_violation(
     } else {
         board.rules.clearance_for_layers(
             board,
-            &item_ctx(board, a.item, a.net),
-            &item_ctx(board, b.item, b.net),
+            &item_ctx(board, a.item, a.net).shaped(&a.hull),
+            &item_ctx(board, b.item, b.net).shaped(&b.hull),
             LayerSet(a.layers.0 & b.layers.0),
         )
     };
@@ -609,7 +610,7 @@ fn check_edges(board: &Board, items: &[CopperItem]) -> Vec<Violation> {
         if board.rules.custom.is_empty() {
             board.rules.edge_clearance
         } else {
-            let ctx = item_ctx(board, it.item, it.net);
+            let ctx = item_ctx(board, it.item, it.net).shaped(&it.hull);
             let mut ls = it.layers.iter();
             let first = ls.next().map_or(ctx, |l| ctx.on(l));
             std::iter::once(board.rules.edge_clearance_for(board, &first))
@@ -695,8 +696,8 @@ fn check_holes(board: &Board, items: &[CopperItem]) -> Vec<Violation> {
         } else {
             r.hole_to_hole_for(
                 board,
-                &item_ctx(board, a.item, a.net),
-                &item_ctx(board, b.item, b.net),
+                &item_ctx(board, a.item, a.net).shaped(&a.hull),
+                &item_ctx(board, b.item, b.net).shaped(&b.hull),
             )
         };
         if a.hull.clearance_violated(&b.hull, req) {
@@ -731,8 +732,8 @@ fn check_holes(board: &Board, items: &[CopperItem]) -> Vec<Violation> {
             } else {
                 r.hole_clearance_for(
                     board,
-                    &item_ctx(board, h.item, h.net),
-                    &item_ctx(board, it.item, it.net),
+                    &item_ctx(board, h.item, h.net).shaped(&h.hull),
+                    &item_ctx(board, it.item, it.net).shaped(&it.hull),
                 )
             };
             // KiCad tests a pad's copper against another item's hole only for a positive
@@ -802,6 +803,50 @@ fn check_keepouts(board: &Board, items: &[CopperItem]) -> Vec<Violation> {
                         severity: Severity::Error,
                     });
                 }
+            }
+        }
+    }
+    out
+}
+
+/// Items where a `disallow` rule bars them. Reported as keep-outs numbered after the
+/// board's own ([`Board::keepouts`]).
+fn check_disallow(board: &Board, items: &[CopperItem]) -> Vec<Violation> {
+    let mut out = Vec::new();
+    for (ki, k) in board.rule_keepouts.iter().enumerate().filter(|(_, k)| !k.routing_only) {
+        let index = u32::try_from(board.keepouts.len() + ki).unwrap_or(u32::MAX);
+        let mut hit = |a: ItemRef, layer: Option<LayerId>, at: Point, introduced: bool| {
+            out.push(Violation {
+                kind: ViolationKind::Keepout,
+                a,
+                b: Some(ItemRef::Keepout(index)),
+                layer,
+                at,
+                actual: 0.0,
+                required: 0,
+                introduced,
+                severity: k.severity,
+            });
+        };
+        for it in items {
+            let barred = match it.item {
+                ItemRef::Track(_) | ItemRef::Arc(_) => k.items.tracks,
+                ItemRef::Via(_) => k.items.vias,
+                ItemRef::Pad(_) => k.items.pads,
+                _ => false,
+            };
+            if barred && it.layers.intersects(k.layers) && k.bars_net(it.net) && k.touches(&it.hull)
+            {
+                let layer = first_common_layer(it.layers, k.layers);
+                hit(it.item, layer, it.bbox.center(), it.introduced);
+            }
+        }
+        for (fi, fp) in board.footprints.iter().enumerate().filter(|_| k.items.footprints) {
+            let fid = FootprintId(u32::try_from(fi).unwrap_or(u32::MAX));
+            if k.bars_footprint(fid, fp.side, board.layer_count())
+                && fp.courtyard().intersects(&k.area)
+            {
+                hit(ItemRef::Footprint(fid), None, fp.placement.pos, fp.placement != fp.original);
             }
         }
     }
@@ -993,7 +1038,7 @@ fn check_sizes(board: &Board) -> Vec<Violation> {
 /// Annular-ring `min` / `max` custom-rule violations for one ring width.
 fn annular_violations(
     board: &Board,
-    ctx: &ItemCtx,
+    ctx: &ItemCtx<'_>,
     item: ItemRef,
     at: Point,
     ring: Coord,

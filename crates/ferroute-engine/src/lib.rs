@@ -527,7 +527,7 @@ fn cut_by(board: &Board, add: &BoardEdit) -> BTreeSet<(u32, LayerId)> {
     ferroute_drc::zones::fill_polys(board)
         .chunks(1)
         .filter(|f| {
-            copper.iter().any(|(h, on, n)| ferroute_drc::zones::conflicts(board, f, h, *on, *n))
+            copper.iter().any(|(h, on, n)| ferroute_drc::zones::conflicts(board, f, h, *on, *n, 0))
         })
         .map(|f| (f[0].zone, f[0].layer))
         .collect()

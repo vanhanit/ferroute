@@ -127,10 +127,11 @@ pub(crate) fn via_legal(
             .keepouts
             .iter()
             .any(|k| k.no_vias && k.layers.intersects(via.layers) && k.area.hull_violates(&hull, 0))
+        || base.bars_via(via.net, via.layers, &hull)
     {
         return false;
     }
-    if ferroute_drc::zones::conflicts(base, &st.fills, &hull, via.layers, via.net) {
+    if ferroute_drc::zones::conflicts(base, &st.fills, &hull, via.layers, via.net, 0) {
         return false;
     }
     let same = |n: NetId| n == via.net && n != NetId::NONE;

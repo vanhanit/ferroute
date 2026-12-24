@@ -11,8 +11,9 @@
 
 use crate::grid::{FORWARD, Grid, NodeIdx};
 use crate::vspan::ViaModel;
-use ferroute_board::custom::{ItemCtx, ItemType};
-use ferroute_board::{Board, DesignRules, LayerId, LayerSet, NetId, Origin};
+use ferroute_board::custom::{ConstraintKind, ItemCtx, ItemType};
+use ferroute_board::regions::{RuleKeepout, TrackDues};
+use ferroute_board::{Board, DesignRules, FootprintId, LayerId, LayerSet, NetId, Origin};
 use ferroute_drc::BucketGrid;
 use ferroute_geom::polyindex::PolyIndex;
 use ferroute_geom::{Coord, Hull, Point, Polygon, Rect, point_segment_dist};
@@ -66,6 +67,8 @@ pub struct Obstacle {
     pub layers: LayerSet,
     pub net: NetId,
     pub kind: ObsKind,
+    /// The part a pad belongs to.
+    pub part: Option<FootprintId>,
 }
 
 /// A keep-out area for containment tests.
@@ -77,6 +80,35 @@ pub struct KeepArea {
     pub no_vias: bool,
 }
 
+/// Where a `disallow` rule bars tracks or vias.
+#[derive(Clone, Debug)]
+pub struct RuleArea {
+    pub keep: RuleKeepout,
+    /// Per net class: whether it holds a barred net (`constraints::resolve` gives nets a
+    /// rule treats differently their own class).
+    pub classes: Vec<bool>,
+}
+
+impl RuleArea {
+    fn bars(&self, cg: &ClassGeom) -> bool {
+        self.classes.get(usize::from(cg.class)).copied().unwrap_or(true)
+    }
+
+    fn of_board(board: &Board) -> Vec<Self> {
+        let keeps = board.rule_keepouts.iter().filter(|k| k.items.tracks || k.items.vias);
+        keeps
+            .map(|k| {
+                let mut classes = vec![k.nets.is_none(); board.rules.classes.len()];
+                for &n in k.nets.iter().flatten().filter(|&&n| n != NetId::NONE) {
+                    let c = usize::from(board.nets[n.idx()].class).min(classes.len() - 1);
+                    classes[c] = true;
+                }
+                Self { keep: k.clone(), classes }
+            })
+            .collect()
+    }
+}
+
 /// One stored copper-pour fill polygon (non-convex, tested exactly).
 #[derive(Clone, Debug)]
 pub struct FillObs {
@@ -86,6 +118,51 @@ pub struct FillObs {
     pub net: NetId,
     /// Required gap to other-net copper: the zone clearance or the net class, the larger.
     pub clearance: Coord,
+    /// Pads this copper ties together (a net tie; empty for a pour): net and shape.
+    pub tied: Vec<(NetId, Hull)>,
+}
+
+impl FillObs {
+    /// The net that may have copper `h` here: the fill's, or in a net tie that of the
+    /// tied pad `h` lies on (see `Board::tied_net`).
+    fn owner(&self, h: &Hull) -> NetId {
+        let mut net = self.net;
+        for (n, pad) in &self.tied {
+            if pad.clearance_violated(h, 0) {
+                if net != NetId::NONE && net != *n {
+                    return NetId::NONE;
+                }
+                net = *n;
+            }
+        }
+        net
+    }
+}
+
+/// What [`Obstacles`] keeps to ask clearance rules about places.
+#[derive(Debug)]
+struct Places {
+    board: Box<Board>,
+    /// Largest clearance any custom rule asks for.
+    widest: Coord,
+    /// Per class: the nets to ask for (one, unless a rule names nets).
+    nets: Vec<Vec<(NetId, TrackDues)>>,
+}
+
+impl Places {
+    fn of(board: &Board) -> Self {
+        let mut nets = vec![Vec::new(); board.rules.classes.len()];
+        let every = board.rules.clearance_varies_by_net();
+        for (i, n) in board.nets.iter().enumerate().skip(1) {
+            let of = &mut nets[usize::from(n.class).min(board.rules.classes.len() - 1)];
+            if every || of.is_empty() {
+                let net = NetId(u32::try_from(i).unwrap_or(u32::MAX));
+                of.push((net, TrackDues::of(board, net)));
+            }
+        }
+        let widest = board.rules.max_custom_min(ConstraintKind::Clearance);
+        Self { board: Box::new(board.clone()), widest, nets }
+    }
 }
 
 /// Geometry of a net class as the router uses it.
@@ -100,6 +177,8 @@ pub struct ClassGeom {
     /// Microvia size and drill of the class (used for `ViaKind::Micro`).
     pub micro_diameter: Coord,
     pub micro_drill: Coord,
+    /// Index into `DesignRules::classes` (which `disallow` rules apply).
+    pub class: u16,
 }
 
 /// Spatially indexed fixed obstacles of a board.
@@ -109,6 +188,10 @@ pub struct Obstacles {
     boxes: Vec<Rect>,
     index: BucketGrid,
     pub keep_areas: Vec<KeepArea>,
+    /// `disallow` rules of the `.kicad_dru`.
+    pub rule_areas: Vec<RuleArea>,
+    /// What rules about places need, when a clearance rule is about one.
+    places: Option<Places>,
     /// Stored zone fills (copper pours).
     pub fills: Vec<FillObs>,
     fill_boxes: Vec<Rect>,
@@ -149,6 +232,7 @@ impl Obstacles {
                     layers: pad.layers,
                     net: pad.net,
                     kind: ObsKind::Copper { clearance: class_c(pad.net), pad: true },
+                    part: Some(pad.footprint),
                 });
             }
             if let Some(d) = pad.drill {
@@ -157,6 +241,7 @@ impl Obstacles {
                     layers: all,
                     net: pad.net,
                     kind: ObsKind::Hole { h2h: h2h(pad.net, ItemType::Pad) },
+                    part: Some(pad.footprint),
                 });
             }
         }
@@ -166,6 +251,7 @@ impl Obstacles {
                 layers: LayerSet::single(t.layer),
                 net: t.net,
                 kind: ObsKind::Copper { clearance: class_c(t.net), pad: false },
+                part: None,
             });
         }
         // Arcs as capsule covers (a convex superset of the arc's copper, INV-DRC-1).
@@ -176,6 +262,7 @@ impl Obstacles {
                     layers: LayerSet::single(a.layer),
                     net: a.net,
                     kind: ObsKind::Copper { clearance: class_c(a.net), pad: false },
+                    part: None,
                 });
             }
         }
@@ -185,12 +272,14 @@ impl Obstacles {
                 layers: v.layers,
                 net: v.net,
                 kind: ObsKind::Copper { clearance: class_c(v.net), pad: false },
+                part: None,
             });
             items.push(Obstacle {
                 hull: Hull::disk(v.pos, v.drill / 2),
                 layers: v.layers,
                 net: v.net,
                 kind: ObsKind::Hole { h2h: h2h(v.net, ItemType::Via) },
+                part: None,
             });
         }
         let edge_poly = std::iter::once(&board.outline.outer).chain(board.outline.holes.iter());
@@ -201,6 +290,7 @@ impl Obstacles {
                     layers: all,
                     net: NetId::NONE,
                     kind: ObsKind::Edge,
+                    part: None,
                 });
             }
         }
@@ -215,6 +305,7 @@ impl Obstacles {
                     layers: k.layers,
                     net: NetId::NONE,
                     kind: ObsKind::KeepoutEdge { no_tracks: k.no_tracks, no_vias: k.no_vias },
+                    part: None,
                 });
             }
             keep_areas.push(KeepArea {
@@ -231,6 +322,13 @@ impl Obstacles {
                 layer: f.layer,
                 net: f.net,
                 clearance: f.clearance.max(class_c(f.net)),
+                tied: board
+                    .copper_graphic(f.zone)
+                    .iter()
+                    .flat_map(|t| &t.pads)
+                    .filter(|&&p| board.pad(p).layers.contains(f.layer))
+                    .map(|&p| (board.pad(p).net, board.pad_hull(p)))
+                    .collect(),
             })
             .collect();
         let fill_boxes: Vec<Rect> = fills.iter().filter_map(|f| f.index.polygon().bbox()).collect();
@@ -242,6 +340,11 @@ impl Obstacles {
             .max(r.effective_hole_to_hole())
             .max(r.edge_clearance)
             .max(fills.iter().map(|f| f.clearance).max().unwrap_or(0))
+            .max(if r.clearance_varies_by_place() {
+                r.max_custom_min(ConstraintKind::Clearance)
+            } else {
+                0
+            })
             + 1;
         let boxes: Vec<Rect> = items.iter().map(|o| o.hull.bbox()).collect();
         let index = BucketGrid::new(&boxes, 2_000_000);
@@ -250,6 +353,8 @@ impl Obstacles {
             boxes,
             index,
             keep_areas,
+            rule_areas: RuleArea::of_board(board),
+            places: board.rules.clearance_varies_by_place().then(|| Places::of(board)),
             fills,
             fill_boxes,
             fill_index,
@@ -284,6 +389,43 @@ impl Obstacles {
         })
     }
 
+    /// Is new copper `h` of kind `kind` and class `cg` on `layers` too near the copper `o`,
+    /// where the net classes ask for `class`? Rules about places are asked for this place.
+    fn too_near(
+        &self,
+        h: &Hull,
+        kind: ItemType,
+        layers: LayerSet,
+        o: &Obstacle,
+        cg: &ClassGeom,
+    ) -> bool {
+        let ObsKind::Copper { clearance, .. } = o.kind else { return false };
+        let class = cg.clearance.max(clearance);
+        let Some(p) = &self.places else { return h.clearance_violated(&o.hull, class) };
+        if !h.clearance_violated(&o.hull, class.max(p.widest)) {
+            return false;
+        }
+        let other = ItemCtx {
+            net: Some(o.net),
+            kind: o.part.map(|_| ItemType::Pad),
+            footprint: o.part,
+            ..ItemCtx::UNKNOWN
+        }
+        .shaped(&o.hull);
+        let on = LayerSet(layers.0 & o.layers.0);
+        let nets = p.nets.get(usize::from(cg.class)).map_or(&[][..], Vec::as_slice);
+        let need = nets
+            .iter()
+            .filter(|(n, _)| *n != o.net)
+            .map(|(n, dues)| {
+                let me = ItemCtx::new(*n, kind).shaped(h);
+                let here = p.board.rules.clearance_for_layers(&p.board, &me, &other, on);
+                if kind == ItemType::Track { here.max(dues.along(h)) } else { here }
+            })
+            .max();
+        h.clearance_violated(&o.hull, need.unwrap_or(class))
+    }
+
     fn inside_board(&self, p: Point) -> bool {
         self.outline_outer.contains(p) && !self.outline_holes.iter().any(|h| h.contains(p))
     }
@@ -300,6 +442,11 @@ impl Obstacles {
                 return BLOCKED;
             }
         }
+        if self.rule_areas.iter().any(|a| {
+            a.keep.items.tracks && a.keep.layers.contains(layer) && a.bars(cg) && a.keep.touches(h)
+        }) {
+            return BLOCKED;
+        }
         let mut state = FREE;
         for i in self.near(h.bbox()) {
             let o = &self.items[i as usize];
@@ -314,9 +461,9 @@ impl Obstacles {
                         return BLOCKED;
                     }
                 }
-                ObsKind::Copper { clearance, .. } => {
+                ObsKind::Copper { .. } => {
                     if o.layers.contains(layer)
-                        && h.clearance_violated(&o.hull, cg.clearance.max(clearance))
+                        && self.too_near(h, ItemType::Track, LayerSet::single(layer), o, cg)
                     {
                         state = merge(state, o.net);
                     }
@@ -336,7 +483,7 @@ impl Obstacles {
         for i in self.near_fills(h.bbox()) {
             let f = &self.fills[i as usize];
             if f.layer == layer && f.index.hull_violates(h, cg.clearance.max(f.clearance)) {
-                state = merge(state, f.net);
+                state = merge(state, f.owner(h));
                 if state == BLOCKED {
                     return BLOCKED;
                 }
@@ -392,6 +539,11 @@ impl Obstacles {
             return BLOCKED;
         }
         let copper = Hull::disk(p, cg.via_radius);
+        if self.rule_areas.iter().any(|a| {
+            a.keep.items.vias && on_span(a.keep.layers) && a.bars(cg) && a.keep.touches(&copper)
+        }) {
+            return BLOCKED;
+        }
         let drill = Hull::disk(p, cg.via_drill / 2);
         let mut state = FREE;
         for i in self.near(copper.bbox()) {
@@ -410,12 +562,12 @@ impl Obstacles {
                 ObsKind::Copper { .. } if !on_span(o.layers) => {}
                 ObsKind::Copper { pad: true, .. }
                     if own.is_some_and(|(h, n)| o.net == n && &o.hull == h) => {}
-                ObsKind::Copper { clearance, pad } => {
+                ObsKind::Copper { pad, .. } => {
                     // Policy: no via-in-pad (any net) unless explicitly allowed above.
                     if pad && copper.clearance_violated(&o.hull, 0) {
                         return BLOCKED;
                     }
-                    if copper.clearance_violated(&o.hull, cg.clearance.max(clearance))
+                    if self.too_near(&copper, ItemType::Via, span.unwrap_or(o.layers), o, cg)
                         || drill.clearance_violated(&o.hull, self.rules.hole_clearance)
                     {
                         state = merge(state, o.net);
@@ -441,7 +593,7 @@ impl Obstacles {
             if span.is_none_or(|s| s.contains(f.layer))
                 && f.index.hull_violates(&copper, cg.clearance.max(f.clearance))
             {
-                state = merge(state, f.net);
+                state = merge(state, f.owner(&copper));
                 if state == BLOCKED {
                     return BLOCKED;
                 }
@@ -466,6 +618,11 @@ impl Obstacles {
         // *inside* a fill are never skipped, see `compute`).
         for f in self.fills.iter().filter(|f| f.layer == layer) {
             for e in f.index.polygon().edges() {
+                caps.push(bounding_capsule(&Hull::capsule(e.a, e.b, 0)));
+            }
+        }
+        for k in self.rule_areas.iter().map(|a| &a.keep).filter(|k| k.layers.contains(layer)) {
+            for e in std::iter::once(&k.area).chain(&k.holes).flat_map(Polygon::edges) {
                 caps.push(bounding_capsule(&Hull::capsule(e.a, e.b, 0)));
             }
         }
@@ -589,7 +746,11 @@ pub fn compute_with(
 ) -> ClassLegality {
     let reach = {
         let r = &obs.rules;
-        r.max_clearance().max(cg.clearance).max(r.hole_clearance).max(r.edge_clearance)
+        r.max_clearance()
+            .max(cg.clearance)
+            .max(r.hole_clearance)
+            .max(r.edge_clearance)
+            .max(obs.places.as_ref().map_or(0, |p| p.widest))
     };
     #[allow(clippy::cast_precision_loss)]
     let node_thr = (cg.track_radius + reach) as f64;
@@ -613,6 +774,12 @@ pub fn compute_with(
                         .keep_areas
                         .iter()
                         .any(|k| k.no_tracks && k.layers.contains(layer) && k.area.contains(p))
+                    && !obs.rule_areas.iter().any(|a| {
+                        a.keep.items.tracks
+                            && a.keep.layers.contains(layer)
+                            && a.bars(cg)
+                            && a.keep.contains(p)
+                    })
                 {
                     FREE
                 } else {

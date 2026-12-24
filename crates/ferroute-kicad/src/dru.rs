@@ -5,10 +5,13 @@
 //! (constraint TYPE (min ..) (max ..) (opt ..)))` for clearance, track_width,
 //! via_diameter, hole_size, hole_to_hole, hole_clearance, edge_clearance, annular_width, diff_pair_gap,
 //! length and skew. Conditions: `A.`/`B.` `NetClass`, `NetName`, `Type`, `Layer` compared
-//! with `==`/`!=` (KiCad `*`/`?` wildcards), combined with `&&`, `||`, `!`, parentheses.
+//! with `==`/`!=` (KiCad `*`/`?` wildcards), `memberOfFootprint`, `inDiffPair`, `hasNetclass`,
+//! and the places `intersectsCourtyard` / `intersectsArea` / `enclosedByArea` (also the old
+//! names `insideCourtyard`, `insideArea`), combined with `&&`, `||`, `!`, parentheses.
 //! `(severity error|warning|ignore|exclusion)` is honoured: warnings are reported as
 //! non-error violations, `ignore`/`exclusion` suppress; an unknown severity is an error.
-//! Anything else (`insideArea`, `Pad_Type`, ...) becomes [`Cond::Unsupported`] and is
+//! `(constraint disallow track via ..)` becomes a [`DisallowRule`].
+//! Anything else (`Pad_Type`, ...) becomes [`Cond::Unsupported`] and is
 //! reported in the returned warnings; unsupported constraint types are skipped with a
 //! warning.
 
@@ -16,7 +19,9 @@ use crate::KicadError;
 use crate::sexpr::{SExpr, parse};
 use ferroute_board::custom::{
     CmpOp, Cond, ConstraintKind, CustomRule, Field, LayerFilter, Limits, RuleSide, Severity,
+    SpatialFn,
 };
+use ferroute_board::regions::{DisallowItems, DisallowRule};
 use ferroute_geom::Coord;
 use ferroute_geom::units::mm_to_nm;
 
@@ -24,6 +29,7 @@ use ferroute_geom::units::mm_to_nm;
 #[derive(Debug, Default, PartialEq)]
 pub struct DruRules {
     pub rules: Vec<CustomRule>,
+    pub disallow: Vec<DisallowRule>,
     pub warnings: Vec<String>,
 }
 
@@ -58,6 +64,7 @@ fn parse_rule(node: &SExpr, out: &mut DruRules) {
         constraints: Vec::new(),
         severity: Severity::Error,
     };
+    let mut disallow: Option<DisallowItems> = None;
     let warn = |out: &mut DruRules, m: String| out.warnings.push(format!("rule '{name}': {m}"));
     for c in node.items().unwrap_or_default().iter().skip(2) {
         match c.head() {
@@ -85,6 +92,14 @@ fn parse_rule(node: &SExpr, out: &mut DruRules) {
             }
             Some("constraint") => {
                 let ty = c.atom(1).unwrap_or("");
+                if ty == "disallow" {
+                    let (items, open) = parse_disallow(c);
+                    if !open.is_empty() {
+                        warn(out, format!("disallow {} is not enforced", open.join(", ")));
+                    }
+                    disallow = Some(items);
+                    continue;
+                }
                 let Some(kind) = ConstraintKind::from_keyword(ty) else {
                     warn(out, format!("constraint '{ty}' is not supported and is not enforced"));
                     continue;
@@ -97,11 +112,47 @@ fn parse_rule(node: &SExpr, out: &mut DruRules) {
             other => warn(out, format!("unrecognised item '{}' ignored", other.unwrap_or("?"))),
         }
     }
-    if rule.constraints.is_empty() {
-        warn(out, "no supported constraint; rule dropped".into());
-    } else {
-        out.rules.push(rule);
+    if let Some(items) = disallow {
+        out.disallow.push(DisallowRule {
+            name: name.clone(),
+            condition: rule.condition.clone(),
+            layer: rule.layer.clone(),
+            severity: rule.severity,
+            items,
+        });
     }
+    if !rule.constraints.is_empty() {
+        out.rules.push(rule);
+    } else if disallow.is_none() {
+        warn(out, "no supported constraint; rule dropped".into());
+    }
+}
+
+/// The items of `(constraint disallow ..)` ferroute places, and those it cannot check.
+/// Text and graphics are neither: ferroute never adds them.
+fn parse_disallow(c: &SExpr) -> (DisallowItems, Vec<&'static str>) {
+    let (mut items, mut open) = (DisallowItems::default(), Vec::new());
+    for i in 2..c.items().unwrap_or_default().len() {
+        match c.atom(i).unwrap_or("") {
+            "track" => items.tracks = true,
+            "via" | "through_via" => items.vias = true,
+            "pad" => items.pads = true,
+            "footprint" => items.footprints = true,
+            "hole" => {
+                items.vias = true;
+                open.push("hole (pads)");
+            }
+            "micro_via" => open.push("micro_via"),
+            "blind_via" | "buried_via" => open.push("blind or buried via"),
+            "zone" => open.push("zone"),
+            _ => {}
+        }
+    }
+    if items.vias {
+        // Every via kind counts as a via here.
+        open.retain(|o| !o.ends_with("via"));
+    }
+    (items, open)
 }
 
 fn parse_limits(c: &SExpr) -> Result<Limits, String> {
@@ -276,6 +327,11 @@ impl Parser {
         self.term()
     }
 
+    fn skip_from(&mut self, start: usize) -> Cond {
+        self.i = start;
+        self.skip_term(start)
+    }
+
     /// Consumes tokens up to the next boolean operator at paren depth 0 as one opaque term.
     fn skip_term(&mut self, start: usize) -> Cond {
         let mut depth = 0i32;
@@ -304,13 +360,7 @@ impl Parser {
                     "B" => RuleSide::B,
                     _ => return None,
                 };
-                let f = if f.eq_ignore_ascii_case("memberOfFootprint") {
-                    Fn::MemberOfFootprint
-                } else if f.eq_ignore_ascii_case("inDiffPair") {
-                    Fn::InDiffPair
-                } else {
-                    return None;
-                };
+                let f = Fn::from_name(f)?;
                 Some((side, f))
             })
             && matches!(self.t.get(start + 4), None | Some(Tok::And | Tok::Or | Tok::RParen))
@@ -321,6 +371,12 @@ impl Parser {
             return match f {
                 Fn::MemberOfFootprint => Cond::MemberOfFootprint { side, pattern },
                 Fn::InDiffPair => Cond::InDiffPair { side, pattern },
+                Fn::HasNetclass => {
+                    Cond::Cmp { side, field: Field::NetClass, op: CmpOp::Eq, value: pattern }
+                }
+                // `'A'` / `'B'` name an item under test, not a part.
+                Fn::Spatial(_) if pattern == "A" || pattern == "B" => self.skip_from(start),
+                Fn::Spatial(what) => Cond::Spatial { side, what, pattern },
             };
         }
         if let (Some(Tok::Ident(id)), Some(op), Some(Tok::Str(v))) =
@@ -358,13 +414,35 @@ fn tok_text(t: &Tok) -> String {
     }
 }
 
-/// Parses a condition; the second value lists the unsupported terms.
 /// Condition functions taking one string argument.
+#[derive(Copy, Clone)]
 enum Fn {
     MemberOfFootprint,
     InDiffPair,
+    HasNetclass,
+    Spatial(SpatialFn),
 }
 
+impl Fn {
+    fn from_name(name: &str) -> Option<Self> {
+        Some(match name.to_ascii_lowercase().as_str() {
+            "memberoffootprint" => Self::MemberOfFootprint,
+            "indiffpair" => Self::InDiffPair,
+            "hasnetclass" => Self::HasNetclass,
+            "insidecourtyard"
+            | "insidefrontcourtyard"
+            | "insidebackcourtyard"
+            | "intersectscourtyard"
+            | "intersectsfrontcourtyard"
+            | "intersectsbackcourtyard" => Self::Spatial(SpatialFn::Courtyard),
+            "insidearea" | "intersectsarea" | "intersectskeepout" => Self::Spatial(SpatialFn::Area),
+            "enclosedbyarea" => Self::Spatial(SpatialFn::EnclosedByArea),
+            _ => return None,
+        })
+    }
+}
+
+/// Parses a condition; the second value lists the unsupported terms.
 fn parse_condition(s: &str) -> (Cond, Vec<String>) {
     if s.trim().is_empty() {
         return (Cond::True, Vec::new());
@@ -390,7 +468,7 @@ mod tests {
   (constraint clearance (min 1.5mm)))
 (rule "hv names" (condition "A.NetName == '/HV*'") (constraint clearance (min 40mil)))
 (rule outer_w (layer outer) (constraint track_width (min 0.3) (opt 0.4mm)))
-(rule area (condition "A.insideArea('X') && A.NetName != 'GND'")
+(rule area (condition "A.fromTo('X') && A.NetName != 'GND'")
   (constraint clearance (min 1mm)))
 (rule weird (constraint courtyard_clearance (min 1mm)))
 (rule len (condition "A.Type == 'track' || !(A.Layer == 'inner')") (constraint length (max 100mm)))
@@ -416,9 +494,9 @@ mod tests {
         let d = parse_dru(DOC).unwrap();
         let area = &d.rules[3];
         assert!(matches!(&area.condition, Cond::And(v)
-            if matches!(v[0], Cond::Unsupported(ref s) if s.contains("insideArea"))
+            if matches!(v[0], Cond::Unsupported(ref s) if s.contains("fromTo"))
             && matches!(v[1], Cond::Cmp { op: CmpOp::Ne, .. })));
-        assert!(d.warnings.iter().any(|w| w.contains("insideArea")), "{:?}", d.warnings);
+        assert!(d.warnings.iter().any(|w| w.contains("fromTo")), "{:?}", d.warnings);
         assert!(d.warnings.iter().any(|w| w.contains("courtyard_clearance")));
     }
 

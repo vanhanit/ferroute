@@ -162,6 +162,7 @@ mod tests {
             via_drill: class.via_drill,
             micro_diameter: class.microvia_diameter,
             micro_drill: class.microvia_drill,
+            class: 0,
         };
         let spec = ViaSpec {
             diameter: class.via_diameter,

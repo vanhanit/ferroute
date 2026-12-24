@@ -83,6 +83,11 @@ pub fn apply_policy(board: &mut Board, policy: &MovePolicy) -> usize {
             *t = true;
         }
     }
+    for f in board.anchored_footprints().collect::<Vec<_>>() {
+        if let Some(t) = touched.get_mut(f.idx()) {
+            *t = true;
+        }
+    }
     // An invalid list (reported by `pattern_sets`) moves nothing.
     let (include, exclude) = policy.pattern_sets().unwrap_or_default();
     let mut n = 0;
@@ -636,6 +641,9 @@ pub fn legal_with(
         .keepouts
         .iter()
         .any(|k| k.bars_footprint(fid, fp.side, board.layer_count()) && k.area.intersects(&court))
+        || board.rule_keepouts.iter().any(|k| {
+            k.bars_footprint(fid, fp.side, board.layer_count()) && k.area.intersects(&court)
+        })
     {
         return false;
     }
@@ -654,6 +662,12 @@ pub fn legal_with(
             .keepouts
             .iter()
             .any(|k| k.no_pads && k.layers.intersects(pad.layers) && k.area.hull_violates(&h, 0))
+            || board.rule_keepouts.iter().any(|k| {
+                k.items.pads
+                    && k.layers.intersects(pad.layers)
+                    && k.bars_net(pad.net)
+                    && k.touches(&h)
+            })
         {
             return false;
         }

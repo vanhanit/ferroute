@@ -231,6 +231,11 @@ pub fn pieces(space: &Space<'_>, sample: Coord) -> Vec<Piece> {
     for k in board.keepouts.iter().filter(|k| k.no_tracks) {
         segs(&k.area, k.layers, NetId::NONE, PieceKind::Keepout);
     }
+    for k in board.rule_keepouts.iter().filter(|k| k.items.tracks && k.nets.is_none()) {
+        for ring in std::iter::once(&k.area).chain(&k.holes) {
+            segs(ring, k.layers, NetId::NONE, PieceKind::Keepout);
+        }
+    }
     for f in &space.st.fills {
         segs(f.poly, LayerSet::single(f.layer), f.net, PieceKind::Fill);
     }
@@ -271,10 +276,22 @@ fn region(space: &Space<'_>, layer: LayerId, p: Point) -> Open {
     {
         return Open::Closed;
     }
+    if board
+        .rule_keepouts
+        .iter()
+        .any(|k| k.items.tracks && k.nets.is_none() && k.layers.contains(layer) && k.contains(p))
+    {
+        return Open::Closed;
+    }
     let mut open = Open::All;
     for f in &space.st.fills {
         if f.layer == layer && f.bbox.contains(p) && f.index.contains(p) {
-            open = open.and(Open::Net(f.net));
+            let net = if f.net == NetId::NONE {
+                board.tied_net(f.zone, layer, &Hull::disk(p, 0))
+            } else {
+                f.net
+            };
+            open = open.and(Open::Net(net));
         }
     }
     open

@@ -121,6 +121,7 @@ impl BoardBuilder {
             mobility: Mobility::Fixed,
             courtyard_local: Polygon::from_rect(court),
             has_courtyard: true,
+            courtyard_exact: true,
             pads: pad_ids,
             zone_connect: None,
             thermal_gap: None,

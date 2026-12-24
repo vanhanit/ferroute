@@ -18,6 +18,7 @@
 
 use crate::straighten::{Dynamic, Seg, Statics, covers};
 use ferroute_board::custom::{ItemCtx, ItemType};
+use ferroute_board::regions::TrackDues;
 use ferroute_board::{Board, BoardEdit, LayerId, LayerSet, NetId, Track, Via};
 use ferroute_drc::ItemRef;
 use ferroute_drc::item_ctx;
@@ -64,6 +65,8 @@ pub struct Space<'a> {
     reservation: Vec<bool>,
     via_cells: BTreeMap<(i64, i64), Vec<u32>>,
     custom: bool,
+    /// Per net (empty when no rule is about a place).
+    dues: Vec<TrackDues>,
     /// Largest clearance any rule may ask for (query margin).
     reach: Coord,
 }
@@ -93,6 +96,14 @@ impl<'a> Space<'a> {
                 .max(rules.max_custom_min(K::HoleClearance))
                 .max(rules.max_custom_min(K::HoleToHole));
         }
+        let dues = if rules.clearance_varies_by_place() {
+            (0..board.nets.len())
+                .map(|i| NetId(u32::try_from(i).unwrap_or(u32::MAX)))
+                .map(|n| TrackDues::of(board, n))
+                .collect()
+        } else {
+            Vec::new()
+        };
         Self {
             st,
             tracks: Dynamic::default(),
@@ -101,6 +112,7 @@ impl<'a> Space<'a> {
             reservation: Vec::new(),
             via_cells: BTreeMap::new(),
             custom,
+            dues,
             reach,
         }
     }
@@ -116,16 +128,22 @@ impl<'a> Space<'a> {
         self.reach
     }
 
-    fn clearance(&self, me: &ItemCtx, other: &ItemCtx, layers: LayerSet) -> Coord {
+    fn clearance(&self, me: &ItemCtx<'_>, other: &ItemCtx<'_>, layers: LayerSet) -> Coord {
         let b = self.board();
         if self.custom {
-            b.rules.clearance_for_layers(b, me, other, layers)
+            let along = |c: &ItemCtx<'_>| match (c.kind, c.net, c.hull) {
+                (Some(ItemType::Track), Some(n), Some(h)) => {
+                    self.dues.get(n.idx()).map_or(0, |d| d.along(h))
+                }
+                _ => 0,
+            };
+            b.rules.clearance_for_layers(b, me, other, layers).max(along(me)).max(along(other))
         } else {
             b.clearance_between(me.net.unwrap_or(NetId::NONE), other.net.unwrap_or(NetId::NONE))
         }
     }
 
-    fn hole_clearance(&self, hole_net: NetId, copper: &ItemCtx) -> Coord {
+    fn hole_clearance(&self, hole_net: NetId, copper: &ItemCtx<'_>) -> Coord {
         let b = self.board();
         if self.custom {
             b.rules.hole_clearance_for(
@@ -138,7 +156,7 @@ impl<'a> Space<'a> {
         }
     }
 
-    fn edge_clearance(&self, me: &ItemCtx, layers: LayerSet) -> Coord {
+    fn edge_clearance(&self, me: &ItemCtx<'_>, layers: LayerSet) -> Coord {
         let b = self.board();
         if self.custom {
             layers.iter().map(|l| b.rules.edge_clearance_for(b, &me.on(l))).max().unwrap_or(0)
@@ -196,7 +214,7 @@ impl<'a> Space<'a> {
     ) -> bool {
         let board = self.board();
         let hull = Hull::capsule(a, b, width / 2);
-        let me = ItemCtx::new(net, ItemType::Track);
+        let me = ItemCtx::new(net, ItemType::Track).shaped(&hull);
         let one = LayerSet::single(layer);
         if !board.outline.admits(&hull, self.edge_clearance(&me, one)) {
             return false;
@@ -205,10 +223,12 @@ impl<'a> Space<'a> {
             .keepouts
             .iter()
             .any(|k| k.no_tracks && k.layers.contains(layer) && k.area.hull_violates(&hull, 0))
+            || board.bars_track(net, layer, &hull)
         {
             return false;
         }
-        if ferroute_drc::zones::conflicts(board, &self.st.fills, &hull, one, net) {
+        let owed = self.dues.get(net.idx()).map_or(0, |d| d.along(&hull));
+        if ferroute_drc::zones::conflicts(board, &self.st.fills, &hull, one, net, owed) {
             return false;
         }
         let anchored = |h: &Hull| anchors.iter().any(|&p| covers(h, p));
@@ -238,7 +258,7 @@ impl<'a> Space<'a> {
                     return false;
                 }
             } else {
-                let other = item_ctx(board, it.item, it.net);
+                let other = item_ctx(board, it.item, it.net).shaped(&it.hull);
                 if hull.clearance_violated(&it.hull, self.clearance(&me, &other, one)) {
                     return false;
                 }
@@ -262,7 +282,7 @@ impl<'a> Space<'a> {
                     return false;
                 }
             } else {
-                let other = ItemCtx::new(s.net, ItemType::Track);
+                let other = ItemCtx::new(s.net, ItemType::Track).shaped(&sh);
                 if hull.clearance_violated(&sh, self.clearance(&me, &other, one)) {
                     return false;
                 }
@@ -279,7 +299,7 @@ impl<'a> Space<'a> {
                 }
                 continue;
             }
-            let other = ItemCtx::new(v.net, ItemType::Via);
+            let other = ItemCtx::new(v.net, ItemType::Via).shaped(&vh);
             if v.layers.contains(layer)
                 && hull.clearance_violated(&vh, self.clearance(&me, &other, one))
             {
@@ -302,7 +322,7 @@ impl<'a> Space<'a> {
         let rules = &board.rules;
         let hull = via.hull();
         let hole = Hull::disk(via.pos, via.drill / 2);
-        let me = ItemCtx::new(via.net, ItemType::Via);
+        let me = ItemCtx::new(via.net, ItemType::Via).shaped(&hull);
         if !board.outline.admits(&hull, self.edge_clearance(&me, via.layers)) {
             return false;
         }
@@ -310,10 +330,11 @@ impl<'a> Space<'a> {
             .keepouts
             .iter()
             .any(|k| k.no_vias && k.layers.intersects(via.layers) && k.area.hull_violates(&hull, 0))
+            || board.bars_via(via.net, via.layers, &hull)
         {
             return false;
         }
-        if ferroute_drc::zones::conflicts(board, &self.st.fills, &hull, via.layers, via.net) {
+        if ferroute_drc::zones::conflicts(board, &self.st.fills, &hull, via.layers, via.net, 0) {
             return false;
         }
         let anchored = |h: &Hull| anchors.iter().any(|&p| covers(h, p));
@@ -355,7 +376,7 @@ impl<'a> Space<'a> {
                 }
                 continue;
             }
-            let other = item_ctx(board, it.item, it.net);
+            let other = item_ctx(board, it.item, it.net).shaped(&it.hull);
             if !shared.is_empty()
                 && hull.clearance_violated(&it.hull, self.clearance(&me, &other, shared))
             {
@@ -380,7 +401,7 @@ impl<'a> Space<'a> {
                 }
                 continue;
             }
-            let other = ItemCtx::new(s.net, ItemType::Track);
+            let other = ItemCtx::new(s.net, ItemType::Track).shaped(&sh);
             if via.layers.contains(s.layer)
                 && hull
                     .clearance_violated(&sh, self.clearance(&me, &other, LayerSet::single(s.layer)))
@@ -407,7 +428,7 @@ impl<'a> Space<'a> {
                 }
                 continue;
             }
-            let other = ItemCtx::new(v.net, ItemType::Via);
+            let other = ItemCtx::new(v.net, ItemType::Via).shaped(&vh);
             if !shared.is_empty()
                 && hull.clearance_violated(&vh, self.clearance(&me, &other, shared))
             {

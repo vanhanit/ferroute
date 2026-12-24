@@ -36,3 +36,31 @@ fn board_without_dru_has_no_custom_rules() {
     assert!(kb.board.rules.custom.is_empty());
     assert!(kb.rules_warnings.is_empty());
 }
+
+#[test]
+fn disallow_rules_places_and_net_ties_are_read() {
+    let b = read_board_file(&fixture("place_rules.kicad_pcb")).unwrap().board;
+    let rules: Vec<_> = b.rule_keepouts.iter().map(|k| (k.rule.as_str(), k.nets.clone())).collect();
+    let only = |n| Some(vec![b.net_by_name(n).unwrap()]);
+    assert_eq!(rules, [("no_vias_under_U1", None), ("quiet", only("S1")), ("quiet", only("S2"))]);
+    assert!(b.rule_keepouts[1].items.tracks && b.rule_keepouts[1].items.vias);
+    assert_eq!(b.areas.len(), 1, "an area that forbids nothing by itself still has a name");
+    let tie = &b.part_copper[0];
+    assert_eq!((b.footprint(tie.footprint).reference.as_str(), tie.pads.len()), ("NT1", 2));
+    assert!(b.zones[tie.zone as usize].fixed);
+    assert!(b.footprints.iter().all(|f| f.courtyard_exact));
+}
+
+#[test]
+fn what_a_disallow_rule_cannot_check_is_said() {
+    let r = ferroute_kicad::dru::parse_dru(
+        "(version 1)\n(rule a (condition \"A.fromTo('x','y')\") (constraint disallow zone via))\n\
+         (rule b (condition \"A.insideCourtyard('A')\") (constraint disallow micro_via))",
+    )
+    .unwrap();
+    assert_eq!(r.disallow.len(), 2);
+    let said = r.warnings.join("\n");
+    for part in ["fromTo", "disallow zone is not", "insideCourtyard", "disallow micro_via is not"] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+}

@@ -52,7 +52,8 @@ pub fn class_geoms(rules: &DesignRules) -> Vec<ClassGeom> {
     rules
         .classes
         .iter()
-        .map(|c| ClassGeom {
+        .zip(0..)
+        .map(|(c, class)| ClassGeom {
             track_width: c.track_width,
             track_radius: c.track_width / 2,
             clearance: c.clearance,
@@ -61,6 +62,7 @@ pub fn class_geoms(rules: &DesignRules) -> Vec<ClassGeom> {
             via_drill: c.via_drill,
             micro_diameter: c.microvia_diameter,
             micro_drill: c.microvia_drill,
+            class,
         })
         .collect()
 }

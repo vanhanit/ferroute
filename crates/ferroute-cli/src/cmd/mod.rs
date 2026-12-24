@@ -48,7 +48,13 @@ pub fn item_label(board: &Board, it: ItemRef) -> String {
         ItemRef::Arc(a) => format!("arc#{a}"),
         ItemRef::Via(v) => format!("via#{v}"),
         ItemRef::Footprint(f) => board.footprint(f).reference.clone(),
-        ItemRef::Keepout(k) => format!("keepout#{k}"),
+        ItemRef::Keepout(k) => {
+            let of_rule = (k as usize).checked_sub(board.keepouts.len());
+            match of_rule.and_then(|i| board.rule_keepouts.get(i)) {
+                Some(r) => format!("rule '{}'", r.rule),
+                None => format!("keepout#{k}"),
+            }
+        }
         ItemRef::Zone(z) => format!("zone#{z}"),
         ItemRef::BoardEdge => "board-edge".into(),
     }

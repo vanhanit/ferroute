@@ -42,6 +42,7 @@ fn test_board() -> Board {
             Point::new(1_500_000, 2_500_000),
         )),
         has_courtyard: true,
+        courtyard_exact: true,
         pads: vec![PadId(0), PadId(1), PadId(2)],
         zone_connect: None,
         thermal_gap: None,

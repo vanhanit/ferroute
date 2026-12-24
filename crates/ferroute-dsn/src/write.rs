@@ -228,6 +228,25 @@ pub fn write_dsn(board: &Board, out: &mut dyn std::io::Write) -> Result<(), DsnE
             .unwrap_or(());
         }
     }
+    // `disallow` rules: DSN has no per-net keep-out, so a rule for some nets bars all.
+    for k in &board.rule_keepouts {
+        let kind = match (k.items.tracks, k.items.vias) {
+            (true, true) => "keepout",
+            (true, false) => "wire_keepout",
+            (false, true) => "via_keepout",
+            (false, false) => continue,
+        };
+        for l in k.layers.iter() {
+            ko += 1;
+            writeln!(
+                s,
+                "    ({kind} KO{ko} (polygon {} 0 {}))",
+                tok(&layer_names[l.0 as usize])?,
+                pts(&k.area.pts)
+            )
+            .unwrap_or(());
+        }
+    }
     // Copper pours: KiCad's own export uses `(plane net polygon)` on the zone outline, so the
     // pour is a conduction area (own-net pins connect, other nets keep clear) instead of
     // invisible copper that Freerouting routes straight through.

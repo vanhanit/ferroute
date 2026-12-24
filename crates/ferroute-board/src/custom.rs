@@ -9,7 +9,7 @@
 //! they are applied only where that makes a check stricter (never lowers a requirement).
 
 use crate::{Board, FootprintId, LayerId, LayerSet, NetId, glob};
-use ferroute_geom::Coord;
+use ferroute_geom::{Coord, Hull, Rect};
 use serde::{Deserialize, Serialize};
 
 /// Constraint types we understand.
@@ -152,6 +152,17 @@ pub enum CmpOp {
     Ne,
 }
 
+/// Place an item is compared with.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SpatialFn {
+    /// `intersectsCourtyard('REF')` (also `inside..`, `..Front..`, `..Back..`).
+    Courtyard,
+    /// `intersectsArea('name')` (also `insideArea`, `intersectsKeepout`).
+    Area,
+    /// `enclosedByArea('name')`.
+    EnclosedByArea,
+}
+
 /// Condition AST.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Cond {
@@ -182,6 +193,12 @@ pub enum Cond {
     /// [`dp_base_name`]).
     InDiffPair {
         side: RuleSide,
+        pattern: String,
+    },
+    /// `A.intersectsCourtyard('U1')`, `A.intersectsArea('RF')`, ... (see [`crate::regions`]).
+    Spatial {
+        side: RuleSide,
+        what: SpatialFn,
         pattern: String,
     },
     /// An expression we cannot evaluate (kept for diagnostics); maybe-matches.
@@ -224,28 +241,39 @@ impl ItemType {
 
 /// One side of an evaluated pair. `None` fields are *unknown* (maybe-matching).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct ItemCtx {
+pub struct ItemCtx<'a> {
     pub net: Option<NetId>,
     pub kind: Option<ItemType>,
     pub layer: Option<LayerId>,
     /// Owning footprint (pads, footprint graphics and holes); `None` = unknown, which
     /// `memberOfFootprint` treats as a maybe for footprint-borne kinds.
     pub footprint: Option<FootprintId>,
+    /// The item's copper (or hole); courtyard and area conditions need it.
+    pub hull: Option<&'a Hull>,
+    /// Without `hull`: a box the item does not leave.
+    pub within: Option<Rect>,
 }
 
-impl ItemCtx {
+impl<'a> ItemCtx<'a> {
     /// Nothing known about the item.
-    pub const UNKNOWN: Self = Self { net: None, kind: None, layer: None, footprint: None };
+    pub const UNKNOWN: Self =
+        Self { net: None, kind: None, layer: None, footprint: None, hull: None, within: None };
 
     #[must_use]
     pub const fn new(net: NetId, kind: ItemType) -> Self {
-        Self { net: Some(net), kind: Some(kind), layer: None, footprint: None }
+        Self { net: Some(net), kind: Some(kind), ..Self::UNKNOWN }
     }
 
     /// The item belongs to footprint `fp` (`memberOfFootprint` is then decided exactly).
     #[must_use]
     pub const fn in_footprint(self, fp: FootprintId) -> Self {
         Self { footprint: Some(fp), ..self }
+    }
+
+    /// The item's shape.
+    #[must_use]
+    pub const fn shaped(self, hull: &'a Hull) -> Self {
+        Self { hull: Some(hull), ..self }
     }
 
     #[must_use]
@@ -263,14 +291,14 @@ pub enum Tri {
 }
 
 impl Tri {
-    const fn and(self, o: Self) -> Self {
+    pub(crate) const fn and(self, o: Self) -> Self {
         match (self, o) {
             (Self::False, _) | (_, Self::False) => Self::False,
             (Self::True, Self::True) => Self::True,
             _ => Self::Maybe,
         }
     }
-    const fn or(self, o: Self) -> Self {
+    pub(crate) const fn or(self, o: Self) -> Self {
         match (self, o) {
             (Self::True, _) | (_, Self::True) => Self::True,
             (Self::False, Self::False) => Self::False,
@@ -284,7 +312,7 @@ impl Tri {
             Self::Maybe => Self::Maybe,
         }
     }
-    const fn from(b: bool) -> Self {
+    pub(crate) const fn from(b: bool) -> Self {
         if b { Self::True } else { Self::False }
     }
 }
@@ -292,12 +320,7 @@ impl Tri {
 /// Class name of `net` as KiCad's `A.NetClass` sees it (derived `<class>/<net>` classes
 /// created by ferroute map back to the original class).
 fn class_name(board: &Board, net: NetId) -> &str {
-    let name = board.rules.class_of(board, net).name.as_str();
-    let net_name = board.nets.get(net.idx()).map_or("", |n| n.name.as_str());
-    name.strip_suffix(net_name)
-        .and_then(|s| s.strip_suffix('/'))
-        .filter(|_| !net_name.is_empty())
-        .unwrap_or(name)
+    board.rules.file_class_of(board, net).name.as_str()
 }
 
 fn layer_is_outer(board: &Board, l: LayerId) -> bool {
@@ -341,7 +364,7 @@ impl Cond {
         }
     }
 
-    fn cmp(board: &Board, field: Field, op: CmpOp, value: &str, ctx: &ItemCtx) -> Tri {
+    fn cmp(board: &Board, field: Field, op: CmpOp, value: &str, ctx: &ItemCtx<'_>) -> Tri {
         let r = match field {
             Field::NetClass => ctx.net.map(|n| {
                 let name = class_name(board, n);
@@ -364,10 +387,32 @@ impl Cond {
         }
     }
 
+    /// `true` when the condition compares an item with a courtyard or area.
+    #[must_use]
+    pub fn names_a_place(&self) -> bool {
+        match self {
+            Self::And(v) | Self::Or(v) => v.iter().any(Self::names_a_place),
+            Self::Not(c) => c.names_a_place(),
+            Self::Spatial { .. } => true,
+            _ => false,
+        }
+    }
+
+    /// `true` when the condition may tell two nets of one class apart.
+    fn names_a_net(&self) -> bool {
+        match self {
+            Self::And(v) | Self::Or(v) => v.iter().any(Self::names_a_net),
+            Self::Not(c) => c.names_a_net(),
+            Self::Cmp { field, .. } => *field == Field::NetName,
+            Self::InDiffPair { .. } => true,
+            _ => false,
+        }
+    }
+
     /// Evaluates the condition for the ordered pair `(a, b)`; `b = None` is an absent item
     /// (unary constraints), for which every `B.` comparison is false.
     #[must_use]
-    pub fn eval(&self, board: &Board, a: &ItemCtx, b: Option<&ItemCtx>) -> Tri {
+    pub fn eval(&self, board: &Board, a: &ItemCtx<'_>, b: Option<&ItemCtx<'_>>) -> Tri {
         match self {
             Self::True => Tri::True,
             Self::And(v) => v.iter().fold(Tri::True, |t, c| t.and(c.eval(board, a, b))),
@@ -386,6 +431,13 @@ impl Cond {
                         .map(|f| f.reference.as_str());
                     Self::member_of_footprint(pattern, c.kind, owner)
                 })
+            }
+            Self::Spatial { side, what, pattern } => {
+                let ctx = match side {
+                    RuleSide::A => Some(a),
+                    RuleSide::B => b,
+                };
+                ctx.map_or(Tri::False, |c| what.eval(board, pattern, c))
             }
             Self::InDiffPair { side, pattern } => {
                 let ctx = match side {
@@ -417,7 +469,7 @@ impl Cond {
 
     /// Commutative evaluation (KiCad tries `(a, b)` and then `(b, a)`).
     #[must_use]
-    pub fn eval_commutative(&self, board: &Board, a: &ItemCtx, b: Option<&ItemCtx>) -> Tri {
+    pub fn eval_commutative(&self, board: &Board, a: &ItemCtx<'_>, b: Option<&ItemCtx<'_>>) -> Tri {
         let t = self.eval(board, a, b);
         match b {
             Some(bb) if t != Tri::True => t.or(self.eval(board, bb, Some(a))),
@@ -441,7 +493,7 @@ impl CustomRule {
 
     /// Whether the rule applies to the pair on the layer under test.
     #[must_use]
-    pub fn matches(&self, board: &Board, a: &ItemCtx, b: Option<&ItemCtx>) -> Tri {
+    pub fn matches(&self, board: &Board, a: &ItemCtx<'_>, b: Option<&ItemCtx<'_>>) -> Tri {
         let layer = a.layer.or_else(|| b.and_then(|x| x.layer));
         self.layer_tri(board, layer).and(self.condition.eval_commutative(board, a, b))
     }
@@ -472,8 +524,8 @@ impl crate::DesignRules {
         &self,
         board: &Board,
         kind: ConstraintKind,
-        a: &ItemCtx,
-        b: Option<&ItemCtx>,
+        a: &ItemCtx<'_>,
+        b: Option<&ItemCtx<'_>>,
         base: Coord,
     ) -> Coord {
         let mut cur = base;
@@ -495,8 +547,8 @@ impl crate::DesignRules {
         &self,
         board: &Board,
         kind: ConstraintKind,
-        a: &ItemCtx,
-        b: Option<&ItemCtx>,
+        a: &ItemCtx<'_>,
+        b: Option<&ItemCtx<'_>>,
     ) -> Option<Coord> {
         let mut cur: Option<Coord> = None;
         for r in &self.custom {
@@ -540,8 +592,8 @@ impl crate::DesignRules {
         &self,
         board: &Board,
         kind: ConstraintKind,
-        a: &ItemCtx,
-        b: Option<&ItemCtx>,
+        a: &ItemCtx<'_>,
+        b: Option<&ItemCtx<'_>>,
     ) -> Severity {
         let mut cur = Severity::Error;
         for r in &self.custom {
@@ -563,15 +615,15 @@ impl crate::DesignRules {
         &self,
         board: &Board,
         kind: ConstraintKind,
-        a: &ItemCtx,
-        b: Option<&ItemCtx>,
+        a: &ItemCtx<'_>,
+        b: Option<&ItemCtx<'_>>,
     ) -> Coord {
         self.resolve(board, kind, a, b, 0)
     }
 
     /// Drill-edge to drill-edge distance required between two holes.
     #[must_use]
-    pub fn hole_to_hole_for(&self, board: &Board, a: &ItemCtx, b: &ItemCtx) -> Coord {
+    pub fn hole_to_hole_for(&self, board: &Board, a: &ItemCtx<'_>, b: &ItemCtx<'_>) -> Coord {
         self.resolve(board, ConstraintKind::HoleToHole, a, Some(b), self.hole_to_hole)
     }
 
@@ -584,9 +636,14 @@ impl crate::DesignRules {
 
     /// Required copper clearance between two items on the layer in their contexts.
     #[must_use]
-    pub fn clearance_for(&self, board: &Board, a: &ItemCtx, b: &ItemCtx) -> Coord {
+    pub fn clearance_for(&self, board: &Board, a: &ItemCtx<'_>, b: &ItemCtx<'_>) -> Coord {
         let base = match (a.net, b.net) {
-            (Some(x), Some(y)) => board.clearance_between(x, y),
+            // Rules raise the derived classes for every pair of a net; here each pair is
+            // asked by itself.
+            (Some(x), Some(y)) => {
+                let own = |n| self.file_class_of(board, n).clearance;
+                own(x).max(own(y))
+            }
             (Some(x), None) | (None, Some(x)) => {
                 board.rules.class_of(board, x).clearance.max(self.max_clearance())
             }
@@ -599,11 +656,27 @@ impl crate::DesignRules {
     /// then takes that rule's value outright; otherwise local clearances (a zone's own
     /// clearance) are max'ed with the implicit net-class value.
     #[must_use]
-    pub fn clearance_rule_decides(&self, board: &Board, a: &ItemCtx, b: &ItemCtx) -> bool {
+    pub fn clearance_rule_decides(&self, board: &Board, a: &ItemCtx<'_>, b: &ItemCtx<'_>) -> bool {
         self.custom.iter().any(|r| {
             r.limits(ConstraintKind::Clearance).and_then(|l| l.min).is_some()
                 && r.matches(board, a, Some(b)) == Tri::True
         })
+    }
+
+    /// `true` when some clearance rule is about a place.
+    #[must_use]
+    pub fn clearance_varies_by_place(&self) -> bool {
+        self.custom
+            .iter()
+            .any(|r| r.limits(ConstraintKind::Clearance).is_some() && r.condition.names_a_place())
+    }
+
+    /// `true` when a clearance rule may treat nets of one class differently.
+    #[must_use]
+    pub fn clearance_varies_by_net(&self) -> bool {
+        self.custom
+            .iter()
+            .any(|r| r.limits(ConstraintKind::Clearance).is_some() && r.condition.names_a_net())
     }
 
     /// [`Self::clearance_for`], maximised over `layers` (each layer is tested separately by
@@ -612,8 +685,8 @@ impl crate::DesignRules {
     pub fn clearance_for_layers(
         &self,
         board: &Board,
-        a: &ItemCtx,
-        b: &ItemCtx,
+        a: &ItemCtx<'_>,
+        b: &ItemCtx<'_>,
         layers: LayerSet,
     ) -> Coord {
         let mut it = layers.iter();
@@ -627,37 +700,42 @@ impl crate::DesignRules {
 
     /// Copper-to-hole clearance for `hole` (owner of the hole) and `copper`.
     #[must_use]
-    pub fn hole_clearance_for(&self, board: &Board, hole: &ItemCtx, copper: &ItemCtx) -> Coord {
+    pub fn hole_clearance_for(
+        &self,
+        board: &Board,
+        hole: &ItemCtx<'_>,
+        copper: &ItemCtx<'_>,
+    ) -> Coord {
         self.resolve(board, ConstraintKind::HoleClearance, hole, Some(copper), self.hole_clearance)
     }
 
     /// Copper-to-board-edge clearance of one item.
     #[must_use]
-    pub fn edge_clearance_for(&self, board: &Board, a: &ItemCtx) -> Coord {
+    pub fn edge_clearance_for(&self, board: &Board, a: &ItemCtx<'_>) -> Coord {
         self.resolve(board, ConstraintKind::EdgeClearance, a, None, self.edge_clearance)
     }
 
     /// Minimum track width of one track.
     #[must_use]
-    pub fn min_track_width_for(&self, board: &Board, a: &ItemCtx) -> Coord {
+    pub fn min_track_width_for(&self, board: &Board, a: &ItemCtx<'_>) -> Coord {
         self.resolve(board, ConstraintKind::TrackWidth, a, None, self.min_track_width)
     }
 
     /// Minimum via (copper) diameter of one via.
     #[must_use]
-    pub fn min_via_diameter_for(&self, board: &Board, a: &ItemCtx) -> Coord {
+    pub fn min_via_diameter_for(&self, board: &Board, a: &ItemCtx<'_>) -> Coord {
         self.resolve(board, ConstraintKind::ViaDiameter, a, None, self.min_via_diameter)
     }
 
     /// Minimum hole (drill) size of one via.
     #[must_use]
-    pub fn min_hole_size_for(&self, board: &Board, a: &ItemCtx) -> Coord {
+    pub fn min_hole_size_for(&self, board: &Board, a: &ItemCtx<'_>) -> Coord {
         self.resolve(board, ConstraintKind::HoleSize, a, None, self.min_via_drill)
     }
 
     /// Minimum annular ring width (0 = unchecked unless a rule demands one).
     #[must_use]
-    pub fn min_annular_for(&self, board: &Board, a: &ItemCtx) -> Coord {
+    pub fn min_annular_for(&self, board: &Board, a: &ItemCtx<'_>) -> Coord {
         self.resolve(board, ConstraintKind::AnnularWidth, a, None, 0)
     }
 
@@ -689,6 +767,26 @@ impl crate::DesignRules {
         let class = self.class_of(board, net).clearance;
         self.bound_for_net(board, ConstraintKind::Clearance, net, None, true)
             .map_or(class, |v| v.max(class))
+    }
+
+    /// [`Self::max_clearance_for_net`] while routing: rules in `confined` (see
+    /// `regions::confine_clearances`) count for the nets listed there only.
+    pub(crate) fn routing_clearance_for_net(
+        &self,
+        board: &Board,
+        net: NetId,
+        confined: &std::collections::BTreeMap<usize, Vec<NetId>>,
+    ) -> Coord {
+        let me = ItemCtx { net: Some(net), ..ItemCtx::UNKNOWN };
+        let rules = self.custom.iter().enumerate().filter_map(|(i, r)| {
+            let v = r.limits(ConstraintKind::Clearance)?.min?;
+            let counts = match confined.get(&i) {
+                Some(nets) => nets.binary_search(&net).is_ok(),
+                None => r.matches(board, &me, Some(&ItemCtx::UNKNOWN)) != Tri::False,
+            };
+            counts.then_some(v)
+        });
+        rules.max().unwrap_or(0).max(self.class_of(board, net).clearance)
     }
 
     /// Conservative minimum track width of `net` imposed by custom rules (0 when none).
