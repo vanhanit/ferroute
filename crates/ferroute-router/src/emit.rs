@@ -96,17 +96,75 @@ pub fn emit(
             ..via(pos)
         }
     };
-    // Lattice vias, then the vias of via-in-pad break-outs (at their pad centres).
-    let vias = r
-        .via_sites
+    // The vias of via-in-pad break-outs, at their pad centres: one through via per pad, however
+    // many break-outs it feeds, and in place of a lattice via that happens to sit there.
+    let mut in_pad: Vec<Point> = r
+        .stubs
         .iter()
-        .map(lattice)
-        .chain(
-            r.stubs
-                .iter()
-                .filter(|&&s| stubs[s as usize].is_via())
-                .map(|&s| via(stubs[s as usize].path[0])),
-        )
+        .map(|&s| &stubs[s as usize])
+        .filter(|st| st.is_via())
+        .map(|st| st.path[0])
         .collect();
+    in_pad.sort_unstable();
+    in_pad.dedup();
+    let mut vias: Vec<Via> = r.via_sites.iter().map(lattice).collect();
+    vias.retain(|v| in_pad.binary_search(&v.pos).is_err());
+    vias.extend(in_pad.into_iter().map(via));
     (tracks, vias)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::access::Stub;
+    use ferroute_board::builder::{BoardBuilder, mm};
+    use ferroute_board::{LayerId, PadId};
+    use ferroute_geom::{Dir8, Rect};
+
+    /// A pad via used by break-outs on two layers, and by a layer change of the lattice right
+    /// at the pad centre, is one through via.
+    #[test]
+    fn a_pad_via_is_written_once() {
+        let board = BoardBuilder::new(mm(10), mm(10), 4).build();
+        let area = Rect::new(Point::ORIGIN, Point::new(mm(10), mm(10)));
+        let layers = (0..4).map(LayerId).collect();
+        let grid = Grid::covering(area, 500_000, layers);
+        let (net, at) = (NetId(0), grid.pos_ij(5, 5));
+        let cg = ClassGeom {
+            track_width: 200_000,
+            track_radius: 100_000,
+            clearance: 200_000,
+            via_diameter: 600_000,
+            via_radius: 300_000,
+            via_drill: 300_000,
+            micro_diameter: 300_000,
+            micro_drill: 100_000,
+        };
+        let stub = |layer: u8| Stub {
+            path: vec![at, at],
+            layer: LayerId(layer),
+            reserved: Vec::new(),
+            node: grid.idx(5, 5, u32::from(layer)),
+            net,
+            radius: 100_000,
+            clearance: 200_000,
+            pad: PadId(0),
+            dir: Dir8::ALL[0],
+            keepout_nodes: Vec::new(),
+            keepout_edges: Vec::new(),
+            bend: 0,
+            kink: false,
+            via_radius: 300_000,
+        };
+        let site = |i: u32, kind| ViaSite { planar: 5 * grid.nx + i, lo: 0, hi: 3, kind };
+        let route = NetRoute {
+            stubs: vec![0, 1],
+            via_sites: vec![site(5, ViaKind::Buried), site(9, ViaKind::Through)],
+            ..NetRoute::default()
+        };
+        let (_, vias) = emit(&board, &grid, &[stub(0), stub(2)], net, &cg, &route);
+        let found: Vec<_> = vias.iter().map(|v| (v.pos, v.kind)).collect();
+        let want = [(grid.pos_ij(9, 5), ViaKind::Through), (at, ViaKind::Through)];
+        assert_eq!(found, want);
+    }
 }
