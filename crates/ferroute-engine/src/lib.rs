@@ -1104,7 +1104,7 @@ fn finish_refill(
         return Ok(with_open_pours_note(board, first, None));
     }
     let mut poured: Vec<NetId> =
-        board.zones.iter().filter(|z| !z.is_unfilled()).map(|z| z.net).collect();
+        board.zones.iter().filter(|z| z.is_refillable()).map(|z| z.net).collect();
     poured.sort_unstable();
     poured.dedup();
     let nets = first.disconnected_nets.clone();
@@ -1328,7 +1328,7 @@ fn reroute_around_relief(
     w.arcs.iter_mut().for_each(|t| t.origin = ferroute_board::Origin::Existing);
     w.vias.iter_mut().for_each(|v| v.origin = ferroute_board::Origin::Existing);
     for z in &mut w.zones {
-        z.yields = !z.is_unfilled() && !obstacle_nets.contains(&z.net);
+        z.yields = z.is_refillable() && !obstacle_nets.contains(&z.net);
     }
     for area in ferroute_drc::thermal::spoke_corridors(&b, at.zi as usize, at.pad) {
         w.keepouts.push(ferroute_board::Keepout {
@@ -1401,7 +1401,7 @@ fn drop_to_pour(
     w.arcs.iter_mut().for_each(|t| t.origin = ferroute_board::Origin::Existing);
     w.vias.iter_mut().for_each(|v| v.origin = ferroute_board::Origin::Existing);
     for z in &mut w.zones {
-        z.yields = !z.is_unfilled() && !obstacle_nets.contains(&z.net);
+        z.yields = z.is_refillable() && !obstacle_nets.contains(&z.net);
     }
     let rc = RouterConfig {
         seed: router.seed.wrapping_add(0xd209),
@@ -1440,6 +1440,59 @@ fn drop_to_pour(
     let ok = rep.connectivity.connections_missing < before.connectivity.connections_missing
         && rep.introduced().count() <= before.introduced().count();
     Ok(ok.then_some(Rerouted { board: b, edit: e, drc: rep, via_delta, wl_delta_nm }))
+}
+
+/// What [`drop_illegal`] took out.
+#[derive(Debug, Default)]
+struct Removed {
+    nets: Vec<NetId>,
+    vias: usize,
+    length_nm: f64,
+}
+
+/// The last gate: nets whose new copper breaks a rule lose what this run added for them. That
+/// is a bug in the pass that added it, but the rest of the board is still worth writing.
+fn drop_illegal(board: &mut Board, edit: &mut BoardEdit, drc: &mut DrcReport) -> Removed {
+    use ferroute_board::Origin::Routed;
+    use ferroute_drc::ItemRef;
+    let mut out = Removed::default();
+    loop {
+        let routed = |item: ItemRef| {
+            let (net, origin) = match item {
+                ItemRef::Track(t) => {
+                    (board.tracks[t as usize].net, board.tracks[t as usize].origin)
+                }
+                ItemRef::Arc(t) => (board.arcs[t as usize].net, board.arcs[t as usize].origin),
+                ItemRef::Via(v) => (board.vias[v as usize].net, board.vias[v as usize].origin),
+                _ => return None,
+            };
+            (origin == Routed).then_some(net)
+        };
+        let bad: BTreeSet<NetId> =
+            drc.introduced().filter_map(|v| routed(v.a).or_else(|| v.b.and_then(routed))).collect();
+        if bad.is_empty() {
+            return out;
+        }
+        let has = |n: NetId| bad.contains(&n);
+        out.vias += edit.new_vias.iter().filter(|v| has(v.net)).count();
+        out.length_nm += edit
+            .new_tracks
+            .iter()
+            .filter(|t| has(t.net))
+            .map(|t| t.start.dist(t.end))
+            .chain(
+                edit.new_arcs.iter().filter(|a| has(a.net)).map(ferroute_board::ArcTrack::length),
+            )
+            .sum::<f64>();
+        edit.new_tracks.retain(|t| !has(t.net));
+        edit.new_arcs.retain(|t| !has(t.net));
+        edit.new_vias.retain(|v| !has(v.net));
+        board.tracks.retain(|t| t.origin != Routed || !has(t.net));
+        board.arcs.retain(|t| t.origin != Routed || !has(t.net));
+        board.vias.retain(|v| v.origin != Routed || !has(v.net));
+        out.nets.extend(bad);
+        *drc = ferroute_drc::check(board, &DrcConfig::default());
+    }
 }
 
 fn missing_per_net(c: &ferroute_drc::Connectivity) -> std::collections::BTreeMap<NetId, usize> {
@@ -1555,7 +1608,7 @@ fn pours_close_connections(cfg: &PipelineConfig, board: &Board) -> bool {
     cfg.refill_zones
         && connections(board) > LARGE_BOARD_CONNECTIONS
         && !board.tracks.is_empty()
-        && board.zones.iter().any(|z| !z.is_unfilled() && z.net != NetId::NONE)
+        && board.zones.iter().any(|z| z.is_refillable() && z.net != NetId::NONE)
         && routed()
 }
 
@@ -1646,8 +1699,7 @@ fn stage(
         }
     }
     for z in &mut policy_board.zones {
-        z.yields =
-            cfg.refill_zones && !z.is_unfilled() && !z.fixed && !obstacle_nets.contains(&z.net);
+        z.yields = cfg.refill_zones && z.is_refillable() && !obstacle_nets.contains(&z.net);
     }
     // Per-net electrical rules → derived widths, before anything routes (INV-RULE-1).
     // Auto-discovered diff pairs (respects `[routing] auto_pairs`; idempotent when a rules
@@ -1931,7 +1983,7 @@ fn finish(staged: Staged) -> Result<PipelineResult, RouteError> {
         // off from the start gets a via into the net's plane), but only the nets the refill
         // disconnected may rip other copper or decide the obstacle-mode fallback.
         let poured: std::collections::BTreeSet<NetId> =
-            policy_board.zones.iter().filter(|z| !z.is_unfilled()).map(|z| z.net).collect();
+            policy_board.zones.iter().filter(|z| z.is_refillable()).map(|z| z.net).collect();
         for round in 0..RESTITCH_ROUNDS {
             let mut stitch: Vec<NetId> = after
                 .iter()
@@ -1999,7 +2051,7 @@ fn finish(staged: Staged) -> Result<PipelineResult, RouteError> {
             b.arcs.iter_mut().for_each(|t| t.origin = ferroute_board::Origin::Existing);
             b.vias.iter_mut().for_each(|v| v.origin = ferroute_board::Origin::Existing);
             for z in &mut b.zones {
-                z.yields = !z.is_unfilled() && !obstacle_nets.contains(&z.net);
+                z.yields = z.is_refillable() && !obstacle_nets.contains(&z.net);
             }
             let mut nets = stitch.clone();
             nets.extend(rip.iter().copied());
@@ -2065,7 +2117,7 @@ fn finish(staged: Staged) -> Result<PipelineResult, RouteError> {
         let refilled: Vec<bool> = board_after
             .zones
             .iter()
-            .map(|z| !z.is_unfilled() && !obstacle_nets.contains(&z.net))
+            .map(|z| z.is_refillable() && !obstacle_nets.contains(&z.net))
             .collect();
         let vias = if router.deadline.expired() {
             Vec::new()
@@ -2264,10 +2316,24 @@ fn finish(staged: Staged) -> Result<PipelineResult, RouteError> {
             break;
         }
     }
-    let introduced = drc.introduced().count();
     for v in drc.introduced() {
         tracing::error!(?v.kind, ?v.a, ?v.b, ?v.layer, ?v.at, v.actual, v.required, "introduced violation");
     }
+    let removed = drop_illegal(&mut board_after, &mut edit, &mut drc);
+    if !removed.nets.is_empty() {
+        via_delta -= i64::try_from(removed.vias).unwrap_or(0);
+        wl_delta_nm -= removed.length_nm;
+        let names: Vec<&str> =
+            removed.nets.iter().map(|n| board_after.nets[n.idx()].name.as_str()).collect();
+        rule_notes.push(format!(
+            "{}: new copper taken out again, the final check found it illegal (please report this)",
+            names.join(", ")
+        ));
+        failed_nets.extend(removed.nets);
+        failed_nets.sort_unstable();
+        failed_nets.dedup();
+    }
+    let introduced = drc.introduced().count();
     let constraint_issues = ferroute_drc::rules::check_constraints(&board_after);
     rule_notes.extend(ferroute_drc::stitching::pour_via_warnings(&board_after));
     let metrics = Metrics {
@@ -2331,6 +2397,35 @@ mod tests {
         assert_eq!(split_pours(grown_nets(&before, &ripped), &[gnd].into()), []);
         let split = [(gnd, 2), (mdio, 1)].into();
         assert_eq!(split_pours(grown_nets(&before, &split), &[gnd].into()), [gnd]);
+    }
+
+    #[test]
+    fn illegal_copper_costs_its_net_and_not_the_result() {
+        use ferroute_board::builder::{BoardBuilder, mm, pt10};
+        let mut b = BoardBuilder::new(mm(20), mm(20), 2);
+        let (x, y) = (b.net("X"), b.net("Y"));
+        b.smd2("R1", pt10(100, 100), 0.0, x, NetId::NONE);
+        let mut board = b.build();
+        let track = |net, y| ferroute_board::Track {
+            start: pt10(40, y),
+            end: pt10(160, y),
+            width: 200_000,
+            layer: LayerId(0),
+            net,
+            locked: false,
+            origin: ferroute_board::Origin::Routed,
+        };
+        let mut edit =
+            BoardEdit { new_tracks: vec![track(y, 100), track(x, 40)], ..Default::default() };
+        board.apply(&edit);
+        let mut drc = ferroute_drc::check(&board, &DrcConfig::default());
+        assert!(drc.introduced().count() > 0);
+        let removed = drop_illegal(&mut board, &mut edit, &mut drc);
+        assert_eq!(removed.nets, vec![y]);
+        assert!((removed.length_nm - 12e6).abs() < 1.0);
+        assert_eq!(drc.introduced().count(), 0);
+        assert_eq!(edit.new_tracks, vec![track(x, 40)]);
+        assert_eq!(board.tracks, edit.new_tracks);
     }
 
     #[test]

@@ -59,3 +59,29 @@ fn an_island_gets_its_via_far_from_its_pad() {
     assert_eq!(r.edit.new_vias.len(), 1);
     assert!(r.edit.new_vias[0].pos.x > mm(50));
 }
+
+/// A copper area drawn on the board stays where it is: nothing is routed through it, as if
+/// it were a pour that gives way, and a net that cannot get past it is reported open.
+#[test]
+fn drawn_copper_does_not_give_way_to_a_stitch() {
+    let mut board = board();
+    for t in board.tracks.iter_mut().filter(|t| t.layer == LayerId(3)) {
+        t.end.x = mm(22);
+    }
+    let hv = NetId(u32::try_from(board.nets.len()).expect("few nets"));
+    board.nets.push(ferroute_board::Net { name: "HV".into(), ..board.nets[1].clone() });
+    let area = Polygon::from_rect(Rect::new(pt10(120, 5), pt10(200, 95)));
+    board.zones.push(Zone {
+        outline: area.clone(),
+        fills: vec![ZoneFill { layer: LayerId(0), polys: vec![area] }],
+        clearance: 0,
+        fixed: true,
+        ..pour(hv, 0)
+    });
+    // The pours as KiCad fills them round the area.
+    let zone_fills = ferroute_drc::fill::fill_zones(&board).fills;
+    board.apply(&ferroute_board::BoardEdit { zone_fills, ..Default::default() });
+    let r = run(&board, &PipelineConfig::default()).expect("run");
+    assert!(r.metrics.drc_clean, "{:?}", r.drc.introduced().collect::<Vec<_>>());
+    assert_eq!(r.metrics.connections_missing, 1);
+}

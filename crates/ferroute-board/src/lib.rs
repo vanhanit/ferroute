@@ -793,6 +793,13 @@ impl Zone {
         self.thermal_for(board, pad).connection.joins(board.pad(pad).drill.is_some())
     }
 
+    /// `true` for a filled pour, which can be cut anew around other copper; drawn copper
+    /// (`fixed`) stays as it is.
+    #[must_use]
+    pub fn is_refillable(&self) -> bool {
+        !self.fixed && !self.is_unfilled()
+    }
+
     /// `true` when the zone carries no stored copper (never filled).
     #[must_use]
     pub fn is_unfilled(&self) -> bool {
