@@ -1071,6 +1071,44 @@ fn window_reroute_completes_a_connection_only_a_neighbour_rip_up_frees() {
     assert_clean_and_complete(&board, &out, true);
 }
 
+/// A wall with one gap, 8 mm away from the open connection and just wide enough for two
+/// traces, which another net takes the middle of. No window reaches that trace; it is what a
+/// probe of the connection runs into, so it moves aside.
+#[test]
+fn a_trace_far_away_makes_room_for_the_connection_it_blocks() {
+    let mut b = BoardBuilder::new(mm(40), mm(20), 1);
+    let (open, other) = (b.net("OPEN"), b.net("OTHER"));
+    for (name, x, y, net) in [
+        ("A1", 100, 50, open),
+        ("A2", 300, 50, open),
+        ("B1", 100, 1360, other),
+        ("B2", 300, 1360, other),
+    ] {
+        let y = if y > 1000 { y * 10_000 } else { y * 100_000 };
+        let pad = ferroute_board::builder::PadSpec {
+            number: "1".into(),
+            local_pos: Point::new(0, 0),
+            shape: ferroute_board::PadShape::Rect { w: 1_000_000, h: 1_000_000 },
+            drill: None,
+            net,
+        };
+        let at = Point::new(x * 100_000, y);
+        b.footprint(name, at, 0.0, ferroute_board::Side::Front, &[pad]);
+    }
+    let wall = |y0, y1| Rect::new(Point::new(mm(19), y0), Point::new(mm(21), y1));
+    b.keepout(wall(0, mm(13)), true, true).keepout(wall(14_200_000, mm(20)), true, true);
+    let board = b.build();
+    let only = RouterConfig { nets: Some(vec![other]), ..no_lns() };
+    let mut start = route(&board, &only).expect("route");
+    assert_eq!(missing(&board, &start.edit), 1);
+    start.failed = vec![open];
+    let lns = lns::LnsConfig { window_local: true, ..Default::default() };
+    let cfg = RouterConfig { lns, ..no_lns() };
+    let out = window::improve_windows(&board, &cfg, start).expect("windows");
+    assert_eq!(missing(&board, &out.edit), 0, "{:?}", out.stats);
+    assert_clean_and_complete(&board, &out, true);
+}
+
 #[test]
 fn window_reroute_never_loses_connections() {
     for seed in 0..6 {

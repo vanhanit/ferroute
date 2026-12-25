@@ -14,6 +14,10 @@
 //! lattice row fits. Power and ground nets (more than 16 pads) stay fixed in it, and their
 //! own open connections get none.
 //!
+//! With [`crate::LnsConfig::window_local`] only the traces that cross the window are ripped,
+//! and before its windows a connection is probed without the traces of other nets: those its
+//! path then runs into move, wherever they are ([`crate::blockers`]).
+//!
 //! * Acceptance: strictly more connections complete, none lost by a critical net
 //!   (tier ≤ 1), no new acute angle, oracle gate clean; on equal completion the Pareto rule
 //!   of [`crate::lns`]. A result is never worse than the input.
@@ -30,9 +34,10 @@
 //!   because it makes the result machine dependent).
 //! * Deterministic: fixed candidate order, first accepted order in sequence wins.
 
+use crate::blockers::{Way, probe};
 use crate::lns::{
-    Accept, Accepted, Gate, centre, copper_boxes, coupled_free, gate, measure, refresh_stats,
-    replan_local, replan_topo, replan_with,
+    Accept, Accepted, Crossing, Gate, centre, copper_boxes, coupled_free, fixed_board, gate,
+    measure, refresh_stats, replan_local, replan_topo, replan_with,
 };
 use crate::plan::default_pitch;
 use crate::{RouteError, RouteOutcome, RouterConfig};
@@ -40,8 +45,11 @@ use ferroute_board::policy::criticality;
 use ferroute_board::{Board, NetId, PadId};
 use ferroute_drc::connectivity::Unconnected;
 use ferroute_geom::{Coord, Rect};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
+
+/// Ways past the traces of other nets that are tried per open connection.
+const WAYS: usize = 3;
 
 /// Window growth in lattice pitches on successive retries.
 pub const GROWTH: [Coord; 3] = [2, 6, 12];
@@ -129,10 +137,16 @@ fn exposed_end(board: &Board, cfg: &RouterConfig, conn: &Unconnected) -> Option<
     })
 }
 
+/// An open connection: its net and ends.
+type Hole = (NetId, [Coord; 4]);
+
+fn hole(u: &Unconnected) -> Hole {
+    (u.net, [u.a.x, u.a.y, u.b.x, u.b.y])
+}
+
 /// Which connections a result leaves open.
-fn holes(g: &Gate) -> Vec<(NetId, [Coord; 4])> {
-    let ends = |u: &Unconnected| (u.net, [u.a.x, u.a.y, u.b.x, u.b.y]);
-    let mut v: Vec<_> = g.unconnected.iter().map(ends).collect();
+fn holes(g: &Gate) -> Vec<Hole> {
+    let mut v: Vec<_> = g.unconnected.iter().map(hole).collect();
     v.sort_unstable();
     v
 }
@@ -154,7 +168,14 @@ pub fn improve_windows(
     let Some(first) = gate(board, &out.edit) else { return Ok(out) };
     let metrics = measure(board, &out.edit, &out.failed);
     let accepted = out.stats.lns_accepted;
-    let mut search = Search { board, cfg, start: Instant::now(), aside: Vec::new() };
+    let mut search = Search {
+        board,
+        cfg,
+        start: Instant::now(),
+        aside: Vec::new(),
+        weight: BTreeMap::new(),
+        moved: BTreeSet::new(),
+    };
     let mut best = search.run(Accepted { out, metrics, gate: first })?;
     let mut seen = BTreeSet::from([holes(&best.gate)]);
     let mut moves = lc.window_sideways;
@@ -193,6 +214,10 @@ struct Search<'a> {
     start: Instant,
     /// Refused re-routes that left as many connections open, latest last.
     aside: Vec<Accepted>,
+    /// How often moving a net's traces out of the way gained nothing.
+    weight: BTreeMap<NetId, u32>,
+    /// Connections and the nets moved out of their way so far.
+    moved: BTreeSet<(Hole, Vec<NetId>)>,
 }
 
 impl Search<'_> {
@@ -240,6 +265,9 @@ impl Search<'_> {
         // may now take a via.
         let exposed = exposed_end(board, cfg, conn);
         let wcfg = &RouterConfig { exposed_via_pad: exposed, ..cfg.clone() };
+        if lc.window_local && self.unblock(cur, conn, attempts, wcfg)? {
+            return Ok(true);
+        }
         for &k in &GROWTH {
             let window = window_of(conn, k, pitch);
             let hood = hood_of(board, &cur.out, conn, window, lc.window_max_nets);
@@ -261,7 +289,7 @@ impl Search<'_> {
             let mut aside = (lc.window_sideways > 0).then_some(&mut self.aside);
             let side = aside.as_deref_mut();
             let mut acc = if lc.window_local {
-                replan_local(board, wcfg, cur, &hood, &tries, window, side)?
+                replan_local(board, wcfg, cur, &hood, &tries, &Crossing::Window(window), side)?
             } else {
                 replan_with(board, wcfg, cur, &hood, &tries, Accept::Completion, side)?
             };
@@ -284,6 +312,66 @@ impl Search<'_> {
                 *cur = acc;
                 return Ok(true);
             }
+        }
+        Ok(false)
+    }
+
+    /// Re-routes the traces that are in the way of `conn`, and only those: the connection is
+    /// probed without the traces of other nets, and what it then runs into moves. Where that
+    /// gains nothing, the net that most often refused to move is held in place, and the
+    /// probe looks for another way (weights, as in local search for satisfiability).
+    fn unblock(
+        &mut self,
+        cur: &mut Accepted,
+        conn: &Unconnected,
+        attempts: &mut u32,
+        cfg: &RouterConfig,
+    ) -> Result<bool, RouteError> {
+        let (board, lc) = (self.board, self.cfg.lns);
+        let nets: BTreeSet<NetId> = copper_boxes(&cur.out.edit).iter().map(|b| b.0).collect();
+        let critical = tier_of(board, conn.net) <= 1;
+        let mut loose: Vec<NetId> = nets
+            .into_iter()
+            .filter(|&n| n != conn.net && (critical || tier_of(board, n) > 1))
+            .collect();
+        loose = coupled_free(board, &cur.out, &loose);
+        for _ in 0..WAYS {
+            if *attempts >= lc.window_rounds || self.over_time() {
+                break;
+            }
+            let t_try = Instant::now();
+            let way = probe(&fixed_board(board, &cur.out.edit, &loose), conn, cfg)?;
+            let way = Way::of(conn.net, &way);
+            let edit = &cur.out.edit;
+            let hit = way.nets(board, &edit.new_tracks, &edit.new_arcs, &edit.new_vias);
+            let Some(bbox) = way.bbox().filter(|_| !hit.is_empty()) else { break };
+            let hood: Vec<NetId> = std::iter::once(conn.net).chain(hit.iter().copied()).collect();
+            if self.moved.insert((hole(conn), hood.clone())) {
+                *attempts += 1;
+                cur.out.stats.lns_rounds_run += 1;
+                let tries = orders(board, conn.net, &hood);
+                let side = (lc.window_sideways > 0).then_some(&mut self.aside);
+                let crossing = Crossing::Way(way, bbox);
+                let acc = replan_local(board, cfg, cur, &hood, &tries, &crossing, side)?;
+                tracing::info!(
+                    net = conn.net.0,
+                    nets = hood.len(),
+                    missing_before = cur.gate.missing,
+                    missing_after = acc.as_ref().map(|a| a.gate.missing),
+                    ms = t_try.elapsed().as_millis() as u64,
+                    "blockers {}",
+                    if acc.is_some() { "moved" } else { "stay" }
+                );
+                if let Some(mut acc) = acc {
+                    acc.out.stats.lns_accepted = cur.out.stats.lns_accepted + 1;
+                    acc.out.stats.lns_rounds_run = cur.out.stats.lns_rounds_run;
+                    *cur = acc;
+                    return Ok(true);
+                }
+            }
+            hit.iter().for_each(|&n| *self.weight.entry(n).or_default() += 1);
+            let Some(&held) = hit.iter().max_by_key(|n| (self.weight[n], n.0)) else { break };
+            loose.retain(|&n| n != held);
         }
         Ok(false)
     }

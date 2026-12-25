@@ -16,6 +16,7 @@
 
 pub mod access;
 pub mod batch;
+pub mod blockers;
 pub mod capdrop;
 pub mod chamfer;
 pub mod crit;

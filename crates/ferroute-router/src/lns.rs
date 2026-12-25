@@ -16,6 +16,7 @@
 //! losing topological result such refinements against the lattice's), optionally grafting
 //! a donor routing's copper onto neighbourhoods its re-routes cannot improve.
 
+use crate::blockers::Way;
 use crate::detour;
 use crate::plan::default_pitch;
 use crate::{RouteError, RouteOutcome, RouterConfig, prepare, route_prepared_if, splitmix64};
@@ -826,21 +827,47 @@ pub fn add_branches(
 /// Room around a local window's ripped copper that its lattice covers, in pitches.
 const LOCAL_MARGIN: Coord = 24;
 
-/// `edit` without the copper of `hood` that touches `window`, and without the dead ends that
+/// The traces a local re-route gives up.
+pub(crate) enum Crossing {
+    /// Those that touch a box.
+    Window(Rect),
+    /// Those in the way of a connection, which would take the box.
+    Way(Way, Rect),
+}
+
+impl Crossing {
+    fn bbox(&self) -> Rect {
+        let (Self::Window(r) | Self::Way(_, r)) = *self;
+        r
+    }
+
+    fn hits(&self, board: &Board, net: NetId, hull: &Hull, layers: LayerSet) -> bool {
+        match self {
+            Self::Window(r) => {
+                hull.bbox().intersects(*r)
+                    && hull.clearance_violated(&Hull::polygon(&r.corners(), 0), 0)
+            }
+            Self::Way(w, _) => w.meets(board, net, hull, layers),
+        }
+    }
+}
+
+/// `edit` without the copper of `hood` that `crossing` hits, and without the dead ends that
 /// leaves: branches go from junction to junction. Also the box of what went.
 fn without_crossing(
     board: &Board,
     edit: &BoardEdit,
     hood: &[NetId],
-    window: Rect,
+    crossing: &Crossing,
 ) -> Option<(BoardEdit, Rect)> {
-    let hit = |n: NetId, h: &Hull| hood.contains(&n) && h.bbox().intersects(window);
-    let area = Hull::polygon(&window.corners(), 0);
-    let hit = |n: NetId, h: &Hull| hit(n, h) && h.clearance_violated(&area, 0);
+    let hit = |n: NetId, h: &Hull, layers: LayerSet| {
+        hood.contains(&n) && crossing.hits(board, n, h, layers)
+    };
+    let on = LayerSet::single;
     let mut left = edit.clone();
-    left.new_tracks.retain(|t| !hit(t.net, &t.hull()));
-    left.new_arcs.retain(|a| !a.hulls().iter().any(|h| hit(a.net, h)));
-    left.new_vias.retain(|v| !hit(v.net, &v.hull()));
+    left.new_tracks.retain(|t| !hit(t.net, &t.hull(), on(t.layer)));
+    left.new_arcs.retain(|a| !a.hulls().iter().any(|h| hit(a.net, h, on(a.layer))));
+    left.new_vias.retain(|v| !hit(v.net, &v.hull(), v.layers));
     let (left, ..) = crate::topology::trim_dangling(board, &left);
     // Dead ends of other nets are not this window's business.
     let ours = |n: NetId| hood.contains(&n);
@@ -859,7 +886,7 @@ fn without_crossing(
         .map(|gone| (out, gone))
 }
 
-/// Re-routes the branches of `hood` that cross `window` together with the open connection
+/// Re-routes the branches of `hood` that `crossing` hits together with the open connection
 /// there, all other copper being fixed: [`replan_with`] for [`LnsConfig::window_local`]. New
 /// traces may join what is left of their nets.
 pub(crate) fn replan_local(
@@ -868,12 +895,12 @@ pub(crate) fn replan_local(
     now: &Accepted,
     hood: &[NetId],
     tries: &[Vec<NetId>],
-    window: Rect,
+    crossing: &Crossing,
     mut side: Option<&mut Vec<Accepted>>,
 ) -> Result<Option<Accepted>, RouteError> {
     let Accepted { out: cur, metrics: cur_m, gate: cur_gate } = now;
     let hood = coupled_free(board, cur, hood);
-    let Some((left, gone)) = without_crossing(board, &cur.edit, &hood, window) else {
+    let Some((left, gone)) = without_crossing(board, &cur.edit, &hood, crossing) else {
         return Ok(None);
     };
     let pitch = if cur.stats.pitch > 0 { cur.stats.pitch } else { default_pitch(&board.rules) };
@@ -881,7 +908,7 @@ pub(crate) fn replan_local(
     let sub = RouterConfig {
         nets: Some(hood),
         keep_branches: true,
-        area: Some(window.union(gone).inflate(LOCAL_MARGIN * pitch)),
+        area: Some(crossing.bbox().union(gone).inflate(LOCAL_MARGIN * pitch)),
         order_rounds: 0,
         lns: LnsConfig { rounds: 0, ..cfg.lns },
         batch: None,
