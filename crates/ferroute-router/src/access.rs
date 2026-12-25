@@ -297,7 +297,8 @@ const MAX_TAPS: usize = 24;
 /// one of `tracks` (indices into `board`) square to it, on either side, and ends on the first
 /// lattice node clear of its copper. Whatever turns off there meets the trace at 90° and
 /// cannot run over it. `pads` are the island's pads, `goals` the places the net still has to
-/// reach. Feet that other copper of the net covers are left out.
+/// reach. Feet that other copper of the net covers are left out. The island's `vias` are left
+/// along any axis at least 90° from the traces that end there.
 #[allow(clippy::too_many_arguments)]
 pub fn trace_terminals(
     board: &Board,
@@ -307,6 +308,7 @@ pub fn trace_terminals(
     cp: &ClassPlan,
     plan: &Plan,
     tracks: &[usize],
+    vias: &[usize],
     pads: &[PadId],
     goals: &[Point],
     stubs: &mut Vec<Stub>,
@@ -382,6 +384,52 @@ pub fn trace_terminals(
                 if free {
                     let far = goals.iter().map(|&g| (g - q).norm2()).min().unwrap_or(0);
                     cands.push((far, node, foot, l, d));
+                }
+            }
+        }
+    }
+    for &k in vias {
+        let v = &board.vias[k];
+        let clear = v.diameter / 2 + r + 1;
+        // Closest lattice node outside the via on each of its axes.
+        let mut axes = [None::<(u128, u32, u32)>; 8];
+        let around = Rect::new(v.pos, v.pos).inflate(clear + 2 * grid.pitch);
+        let Some((i0, j0, i1, j1)) = grid.index_range(around) else { continue };
+        for j in j0..=j1 {
+            for i in i0..=i1 {
+                let leg = grid.pos_ij(i, j) - v.pos;
+                let Some(d) = Dir8::from_vector(leg) else { continue };
+                let far = leg.norm2();
+                let nearer = axes[d.index()].is_none_or(|(b, ..)| far < b);
+                if far >= u128::from(clear.unsigned_abs()).pow(2) && nearer {
+                    axes[d.index()] = Some((far, i, j));
+                }
+            }
+        }
+        for (l, &layer) in (0u32..).zip(&grid.layers).filter(|(_, l)| v.layers.contains(**l)) {
+            for d in Dir8::ALL {
+                let Some((_, i, j)) = axes[d.index()] else { continue };
+                let (node, q) = (grid.idx(i, j, l), grid.pos_ij(i, j));
+                let body = Hull::capsule(v.pos, q, r);
+                let square = |t: &ferroute_board::Track| {
+                    let away = match v.pos {
+                        p if p == t.start => t.end - t.start,
+                        p if p == t.end => t.start - t.end,
+                        _ => return false,
+                    };
+                    Dir8::from_vector(away).is_some_and(|a| a.turn(d) >= 2)
+                };
+                let free = allows(leg.node[node as usize], net)
+                    && allows(obs.classify_track(&body, layer, &cp.geom), net)
+                    && !copper.iter().any(|(o, on, h)| {
+                        on.contains(layer)
+                            && h.clearance_violated(&body, 0)
+                            && !o.is_some_and(|o| square(&board.tracks[o]))
+                            && !(o.is_none() && *h == v.hull())
+                    });
+                if free {
+                    let far = goals.iter().map(|&g| (g - q).norm2()).min().unwrap_or(0);
+                    cands.push((far, node, v.pos, l, d));
                 }
             }
         }
@@ -642,6 +690,32 @@ pub fn stub_keepout(
     (nodes, edges)
 }
 
+/// Lattice nodes and edges whose track copper (radius `r`) would touch one of `tracks`: the
+/// new traces of a net must neither run over nor cross the ones it already has, or they
+/// leave them at sharp angles. [`trace_terminals`] are the places to join them.
+#[must_use]
+pub fn trace_keepout<'a>(
+    grid: &Grid,
+    tracks: impl Iterator<Item = &'a ferroute_board::Track>,
+    r: Coord,
+) -> (Vec<NodeIdx>, Vec<(NodeIdx, NodeIdx)>) {
+    let (mut nodes, mut edges) = (Vec::new(), Vec::new());
+    for t in tracks {
+        let Some(l) = grid.layers.iter().position(|&x| x == t.layer) else { continue };
+        let l = u32::try_from(l).unwrap_or(u32::MAX);
+        // Half the sum of both radii, as both sides count alike there.
+        let r = (t.width / 2 + r) / 2;
+        let (n, e) = stub_keepout(grid, l, NodeIdx::MAX, &[Segment::new(t.start, t.end)], r);
+        nodes.extend(n);
+        edges.extend(e);
+    }
+    nodes.sort_unstable();
+    nodes.dedup();
+    edges.sort_unstable();
+    edges.dedup();
+    (nodes, edges)
+}
+
 /// Lattice nodes strictly inside pad copper (on the pad's layers). Routes must not run
 /// across pads; pads are entered only through their stubs.
 #[must_use]
@@ -778,6 +852,24 @@ pub fn stub_clashes(stubs: &[Stub]) -> Vec<Vec<u32>> {
         }
     }
     out
+}
+
+/// Whether break-out `s` runs over `old`, a trace its net has on the board already. A trace
+/// that ends in the same pad shares the pad's copper with it, so there the directions count.
+#[must_use]
+pub fn runs_over(board: &Board, s: &Stub, old: &ferroute_board::Track) -> bool {
+    if s.layer != old.layer || s.net != old.net {
+        return false;
+    }
+    let trace = old.hull();
+    let mut legs = s.path.windows(2).map(|w| Hull::capsule(w[0], w[1], s.radius));
+    if !legs.any(|l| l.clearance_violated(&trace, 0)) {
+        return false;
+    }
+    let pad = board.pad_hull(s.pad);
+    let ends = [(old.start, old.end), (old.end, old.start)];
+    let mut leaves = ends.iter().filter(|(a, _)| pad.contains_disk(*a, 0)).peekable();
+    leaves.peek().is_none() || leaves.any(|&(a, b)| Dir8::from_vector(b - a) == Some(s.dir))
 }
 
 /// Exact: does the disk of radius `s` centred at `q` lie inside the pad copper `h`?

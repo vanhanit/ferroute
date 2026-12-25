@@ -442,10 +442,14 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
             "core guard"
         );
         if keep || weighted { topo } else { lat }
-    } else if cfg.router.core == ferroute_router::Core::Topo && cfg.router.topo.best_of {
-        run_passes(board, &guard_pipelines(cfg).1)?
     } else {
-        run_passes(board, cfg)?
+        let topo = cfg.router.core == ferroute_router::Core::Topo && cfg.router.topo.best_of;
+        let own = if topo { &guard_pipelines(cfg).1 } else { cfg };
+        if pours_close_connections(cfg, board) {
+            open::pours_first(board, own)?
+        } else {
+            run_passes(board, own)?
+        }
     };
     if cfg.return_vias && !cfg.only_open && !deadline.expired() {
         add_return_vias(&mut res, &deadline);
@@ -1538,6 +1542,25 @@ fn guards(cfg: &PipelineConfig, board: &Board) -> bool {
         && cfg.router.topo.best_of
         && connections(board) <= LARGE_BOARD_CONNECTIONS
 }
+
+/// Do the window re-routes wait until the pours are cut and stitched? On a large, partly
+/// routed board with pours: most of what is open before that is ground and power walled in by
+/// copper that may not move. The stitching closes it, and every window there is minutes for
+/// nothing. From scratch the windows leave tidier copper than the stitching (`bga_484_6l`).
+fn pours_close_connections(cfg: &PipelineConfig, board: &Board) -> bool {
+    let routed = || {
+        let c = ferroute_drc::connectivity::analyse(board, &ferroute_drc::copper_items(board));
+        (c.connections_total - c.connections_missing) * PARTLY_ROUTED >= c.connections_total
+    };
+    cfg.refill_zones
+        && connections(board) > LARGE_BOARD_CONNECTIONS
+        && !board.tracks.is_empty()
+        && board.zones.iter().any(|z| !z.is_unfilled() && z.net != NetId::NONE)
+        && routed()
+}
+
+/// A board is partly routed once one in this many connections is complete.
+const PARTLY_ROUTED: usize = 5;
 
 /// On a large board the topological core ranks the nudged placements by lattice routes (an
 /// order of magnitude cheaper there) and routes only the winner topologically.

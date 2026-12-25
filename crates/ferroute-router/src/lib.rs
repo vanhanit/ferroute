@@ -553,6 +553,8 @@ pub(crate) struct IslandDetail {
     /// Per board track: index of the island (in its net's `groups`) it belongs to, if its
     /// copper reaches a pad of its net.
     pub(crate) track_island: Vec<Option<usize>>,
+    /// The same per board via.
+    pub(crate) via_island: Vec<Option<usize>>,
 }
 
 /// Islands of `board`. For the nets in `stitch`, `on_plane` is true only for islands joined
@@ -638,17 +640,30 @@ fn island_detail(board: &Board, stitch: &[NetId]) -> IslandDetail {
             })
             .collect();
     let mut track_island: Vec<Option<usize>> = vec![None; board.tracks.len()];
+    let mut via_island: Vec<Option<usize>> = vec![None; board.vias.len()];
     for (k, it) in items.iter().enumerate() {
-        let ItemRef::Track(t) = it.item else { continue };
+        let slot = match it.item {
+            ItemRef::Track(t) => track_island.get_mut(t as usize),
+            ItemRef::Via(v) => via_island.get_mut(v as usize),
+            _ => None,
+        };
         if it.net == NetId::NONE {
             continue;
         }
         let r = uf.find(u32::try_from(k).unwrap_or(u32::MAX));
-        if let Some(slot) = track_island.get_mut(t as usize) {
+        if let Some(slot) = slot {
             *slot = root_of[it.net.idx()].iter().position(|&x| x == r);
         }
     }
-    IslandDetail { groups, on_plane, group_root: root_of, fill_root, main_root, track_island }
+    IslandDetail {
+        groups,
+        on_plane,
+        group_root: root_of,
+        fill_root,
+        main_root,
+        track_island,
+        via_island,
+    }
 }
 
 /// Routes `board` (pads at their current placements; existing copper is kept fixed).
@@ -768,6 +783,8 @@ pub struct Prepared {
     work: Board,
     /// Tracks of the input board: the first ones of `work`.
     given_tracks: usize,
+    /// Vias the board had before this call.
+    given_vias: usize,
     links: Vec<direct::Link>,
     taken: Vec<(PadId, ferroute_geom::Dir8)>,
     /// Planned area-array escapes (already part of `work`).
@@ -1027,6 +1044,7 @@ pub(crate) fn prestage(
 /// [`RouteError`] for invalid boards or impossible lattices.
 pub fn prepare(board: &Board, cfg: &RouterConfig) -> Result<Prepared, RouteError> {
     let given_tracks = board.tracks.len();
+    let given_vias = board.vias.len();
     let Setup { grid, pitch, vm, plan } = setup(board, cfg)?;
     let t0 = Instant::now();
     let Prestage { stage, pair_tracks, pre, work, links, taken, escapes, .. } =
@@ -1057,6 +1075,7 @@ pub fn prepare(board: &Board, cfg: &RouterConfig) -> Result<Prepared, RouteError
         pre,
         work,
         given_tracks,
+        given_vias,
         links,
         taken,
         escapes,
@@ -1146,6 +1165,11 @@ pub(crate) fn route_prepared_if(
         let class = usize::from(board.nets[net.idx()].class).min(plan.classes.len() - 1);
         let cp = &plan.classes[class];
         let on_plane = &island_on_plane[net.idx()];
+        let given = |k: &usize| board.tracks[*k].net == net;
+        let old: Vec<&ferroute_board::Track> =
+            (0..prep.given_tracks).filter(given).map(|k| &board.tracks[k]).collect();
+        let (old_nodes, old_edges) =
+            access::trace_keepout(grid, old.iter().copied(), cp.geom.track_radius);
         let group_terms = |stubs: &mut Vec<Stub>, gi: usize| -> Vec<Terminal> {
             let mut ts = Vec::new();
             for &pad in &groups[gi] {
@@ -1189,11 +1213,14 @@ pub(crate) fn route_prepared_if(
                     stubs[first..].iter_mut().for_each(|s| s.capped = !free);
                 }
             }
-            // Traces the net had on the board before are as good to join as its pads.
+            // Traces and vias the net had on the board before are as good to join as its pads.
             let mine: Vec<usize> = (0..prep.given_tracks)
                 .filter(|&k| board.tracks[k].net == net && detail.track_island[k] == Some(gi))
                 .collect();
-            if !mine.is_empty() {
+            let my_vias: Vec<usize> = (0..prep.given_vias)
+                .filter(|&k| board.vias[k].net == net && detail.via_island[k] == Some(gi))
+                .collect();
+            if !mine.is_empty() || !my_vias.is_empty() {
                 let others = groups.iter().enumerate().filter(|&(o, _)| o != gi);
                 let goals: Vec<Point> =
                     others.flat_map(|(_, g)| g).map(|&p| board.pad_position(p)).collect();
@@ -1205,10 +1232,23 @@ pub(crate) fn route_prepared_if(
                     cp,
                     plan,
                     &mine,
+                    &my_vias,
                     &groups[gi],
                     &goals,
                     stubs,
                 ));
+            }
+            // A break-out over a trace the net already has leads nowhere new; where there is
+            // nothing else, it is still better than an open connection.
+            let new = |t: &Terminal| {
+                old_nodes.binary_search(&t.node).is_err()
+                    && t.stub.is_none_or(|s| {
+                        let s = &stubs[s as usize];
+                        s.tap || !old.iter().any(|o| access::runs_over(board, s, o))
+                    })
+            };
+            if ts.iter().any(new) {
+                ts.retain(new);
             }
             ts
         };
@@ -1236,11 +1276,12 @@ pub(crate) fn route_prepared_if(
                 .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
                 .unwrap_or((0, 0, 0, 0));
             let mine: Vec<&escape::Escape> = escapes.iter().filter(|e| e.net == net).collect();
-            let (fixed_nodes, fixed_edges) = if mine.is_empty() {
-                (Vec::new(), Vec::new())
-            } else {
-                escape::keepout(grid, &mine, cp.geom.track_radius)
-            };
+            let (mut fixed_nodes, mut fixed_edges) = (old_nodes.clone(), old_edges.clone());
+            if !mine.is_empty() {
+                let (nodes, edges) = escape::keepout(grid, &mine, cp.geom.track_radius);
+                fixed_nodes.extend(nodes);
+                fixed_edges.extend(edges);
+            }
             jobs.push(NetJob {
                 net,
                 class,
@@ -1876,6 +1917,8 @@ mod via_span_tests;
 
 #[cfg(test)]
 mod escape_tests;
+#[cfg(test)]
+mod own_copper_tests;
 
 #[cfg(test)]
 mod custom_rule_tests;

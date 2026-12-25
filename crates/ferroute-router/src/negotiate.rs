@@ -21,7 +21,7 @@ use crate::vspan::{ViaModel, ViaSite};
 use ferroute_board::{NetId, ViaKind};
 use ferroute_geom::Dir8;
 use rayon::prelude::*;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 /// One net to route.
 #[derive(Clone, Debug)]
@@ -1107,12 +1107,26 @@ pub fn negotiate(
             let heads = used_stub_heads(job, &routes[j]);
             let head_at = |n: NodeIdx| heads.iter().find(|&&(m, _)| m == n).map(|&(_, h)| h);
             let near = near_field(grid, jobs, &routes, j);
+            let fixed = (!job.fixed_nodes.is_empty() || !job.fixed_edges.is_empty()).then(|| {
+                let nodes: FxHashSet<NodeIdx> = job.fixed_nodes.iter().copied().collect();
+                let edges: FxHashSet<(NodeIdx, NodeIdx)> =
+                    job.fixed_edges.iter().copied().collect();
+                (nodes, edges)
+            });
+            // The search kept off the copper the net already has; so must the shortcuts.
+            let runs_over = |p: &[NodeIdx]| {
+                fixed.as_ref().is_some_and(|(nodes, edges)| {
+                    p.windows(2).any(|w| {
+                        nodes.contains(&w[1]) || edges.contains(&(w[0].min(w[1]), w[0].max(w[1])))
+                    })
+                })
+            };
             let mut cand = routes[j].clone();
             cand.paths = routes[j]
                 .paths
                 .iter()
                 .map(|p| {
-                    crate::smooth::smooth_path(
+                    let short = crate::smooth::smooth_path(
                         grid,
                         &legal[job.class],
                         job.net,
@@ -1123,7 +1137,8 @@ pub fn negotiate(
                         head_at(p[p.len() - 1]),
                         cfg.pour.as_ref().map(|c| crate::pour::PourView::new(c, job.net)),
                         near.as_deref(),
-                    )
+                    );
+                    if runs_over(&short) { p.clone() } else { short }
                 })
                 .collect();
             // Never trade a jog for an acid trap.

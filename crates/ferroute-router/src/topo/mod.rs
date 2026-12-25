@@ -1337,4 +1337,4 @@ fn grade(board: &Board, edit: &BoardEdit) -> Grade {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

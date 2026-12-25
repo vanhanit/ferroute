@@ -9,6 +9,10 @@
 //! Only nets whose copper a window changed are taken off the board (INV-EDIT-1: the caller
 //! asked for it), and only if more connections are complete in the end.
 //!
+//! An ordinary run of a large board with pours goes the same way ([`pours_first`]), but only
+//! copper of its own moves: many ground and power connections that are open after the
+//! routing are closed by the pours and their stitching, and need no window.
+//!
 //! Fixed as ever: locked copper, parts, differential pairs, nets with length rules, and nets
 //! whose copper already breaks a rule (the oracle would blame the run for it).
 
@@ -102,6 +106,21 @@ fn fixed_nets(board: &Board) -> BTreeSet<NetId> {
     fixed
 }
 
+/// Whether the windows may move the copper that was on the board before.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OldCopper {
+    Moves,
+    Stays,
+}
+
+/// An ordinary run with the window re-routes after the pours, see the module docs.
+pub(super) fn pours_first(
+    board: &Board,
+    cfg: &PipelineConfig,
+) -> Result<PipelineResult, RouteError> {
+    windows_last(board, cfg, OldCopper::Stays)
+}
+
 /// Routes the open connections of `board`, see the module docs.
 pub(super) fn finish_open(
     board: &Board,
@@ -110,6 +129,15 @@ pub(super) fn finish_open(
     let mut cfg = if cfg.router.core == Core::Topo { guard_pipelines(cfg).1 } else { cfg.clone() };
     cfg.nudge = None;
     cfg.spread = false;
+    cfg.router.lns.window_local = true;
+    windows_last(board, &cfg, OldCopper::Moves)
+}
+
+fn windows_last(
+    board: &Board,
+    cfg: &PipelineConfig,
+    old: OldCopper,
+) -> Result<PipelineResult, RouteError> {
     // Round the copper there is; the windows come afterwards, with it.
     let mut first = cfg.clone();
     first.router.lns.window_rounds = 0;
@@ -117,24 +145,36 @@ pub(super) fn finish_open(
     let open: BTreeSet<NetId> = around.drc.connectivity.unconnected.iter().map(|u| u.net).collect();
     let missing = around.metrics.connections_missing;
     let Some(staged) = around.staged.clone().filter(|_| missing > 0) else { return Ok(around) };
-    let policy = &staged.policy_board;
+    let policy = &staged.best.placed;
     let fixed = fixed_nets(policy);
-    let loose = RemovedItems::of_nets(policy, |n| !fixed.contains(&n));
+    let new = Copper::of_edit(&around.edit);
+    // Lengths are tuned by now: nets with such rules keep what this run gave them.
+    let (loose, held) = match old {
+        OldCopper::Moves => {
+            (RemovedItems::of_nets(policy, |n| !fixed.contains(&n)), Copper::default())
+        }
+        OldCopper::Stays => (RemovedItems::default(), new.only(|n| fixed.contains(&n))),
+    };
     let mut base = loose.taken_from(policy);
     // The pours as the first pass left them tell which pads they join.
     for (z, now) in base.zones.iter_mut().zip(&around.board_after.zones) {
         z.fills.clone_from(&now.fills);
     }
+    base.tracks.extend(held.tracks.iter().cloned());
+    base.arcs.extend(held.arcs.iter().cloned());
+    base.vias.extend(held.vias.iter().cloned());
     let mut before = Copper::of_removed(policy, &loose);
-    before.extend(Copper::of_edit(&around.edit));
+    before.extend(match old {
+        OldCopper::Moves => new.clone(),
+        OldCopper::Stays => new.only(|n| !fixed.contains(&n)),
+    });
     let mut out = staged.best.out.clone();
     out.edit = before.clone().into_edit();
     out.failed = open.into_iter().collect();
     // Every open connection gets its windows.
     let n = u32::try_from(missing).unwrap_or(u32::MAX);
-    let mut router = RouterConfig { seed: cfg.seed, ..cfg.router };
+    let mut router = RouterConfig { seed: cfg.seed, ..cfg.router.clone() };
     router.lns.window_patience = router.lns.window_patience.max(n);
-    router.lns.window_local = true;
     router.lns.window_rounds = router.lns.window_rounds.max(n.saturating_mul(4));
     let out = ferroute_router::window::improve_windows(&base, &router, out)?;
     let out = ferroute_router::lns::add_branches(&base, &router, out)?;
@@ -149,19 +189,24 @@ pub(super) fn finish_open(
     if changed.is_empty() {
         return Ok(around);
     }
+    if old == OldCopper::Stays {
+        let mut s = (*staged).clone();
+        let mut own = after;
+        own.extend(held);
+        s.best.out = out;
+        s.best.out.edit = own.into_edit();
+        ferroute_router::lns::recount(&s.best.placed, &mut s.best.out);
+        let res = finish(s)?;
+        return Ok(if pass_key(&res) < pass_key(&around) { res } else { around });
+    }
     // The finishing stage sees the board without the old copper of those nets alone.
     let removed = RemovedItems::of_nets(policy, |n| changed.contains(&n));
-    let new = around.edit.new_tracks.iter().map(|t| t.net);
-    let routed: BTreeSet<NetId> = new
-        .chain(around.edit.new_vias.iter().map(|v| v.net))
-        .filter(|n| !changed.contains(n))
-        .collect();
     let mut s = (*staged).clone();
     s.policy_board = removed.taken_from(policy);
     s.best.placed = s.policy_board.clone();
     s.best.out = out;
     s.best.out.edit = after.only(|n| changed.contains(&n)).into_edit();
-    let kept = Copper::of_edit(&around.edit).only(|n| routed.contains(&n));
+    let kept = new.only(|n| !changed.contains(&n));
     s.best.out.edit.new_tracks.extend(kept.tracks);
     s.best.out.edit.new_arcs.extend(kept.arcs);
     s.best.out.edit.new_vias.extend(kept.vias);
