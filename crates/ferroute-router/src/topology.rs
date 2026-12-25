@@ -19,9 +19,9 @@
 //! defects (loops, self-overlaps, S-jogs) for any board.
 
 use crate::straighten::{on_interior, quality_with_overlaps, unit};
-use ferroute_board::{Board, BoardEdit, LayerId, NetId, Track};
+use ferroute_board::{ArcTrack, Board, BoardEdit, LayerId, LayerSet, NetId, Track, Via};
 use ferroute_drc::connectivity::UnionFind;
-use ferroute_geom::{Coord, Hull, Point};
+use ferroute_geom::{Coord, Hull, Point, Segment, point_segment_dist_lt};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Vertices closer than this (nm) are the same node.
@@ -413,7 +413,8 @@ fn with_net_tracks(edit: &BoardEdit, plans: &[(NetId, Vec<Track>)]) -> BoardEdit
 /// without a pour with an end that touches nothing else of its net on that layer (no pad,
 /// via, other track or arc end, and not exactly on another of its segments) is dropped,
 /// repeatedly, so whole dead-end chains go (the partial copper of a failed connection, a
-/// hairpin left by a failed pair). Then new vias of such nets that no copper of the net
+/// hairpin left by a failed pair). A new via with copper on one layer only is such an end
+/// ([`joins_nothing`]). Then new vias of such nets that no copper of the net
 /// touches any more. Never removes copper that joins two anchors, so connectivity is
 /// unchanged. Returns the trimmed edit and the removed track length (nm) and via count.
 #[must_use]
@@ -421,10 +422,14 @@ pub fn trim_dangling(base: &Board, edit: &BoardEdit) -> (BoardEdit, f64, usize) 
     let pours = pour_nets(base);
     let mut out = edit.clone();
     let mut removed_nm = 0.0;
+    let n_vias = edit.new_vias.len();
     let skip = |n: NetId| n == NetId::NONE || pours.contains(&n);
     loop {
         let mut after = base.clone();
         after.apply(&out);
+        out.new_vias.retain(|v| skip(v.net) || !joins_nothing(&after, v));
+        after.vias.truncate(base.vias.len());
+        after.vias.extend(out.new_vias.iter().cloned());
         let n_tracks = after.tracks.len() - out.new_tracks.len();
         let n_arcs = after.arcs.len() - out.new_arcs.len();
         let touches = |net: NetId, layer: LayerId, p: Point, me: (bool, usize)| {
@@ -478,7 +483,6 @@ pub fn trim_dangling(base: &Board, edit: &BoardEdit) -> (BoardEdit, f64, usize) 
     // Vias the trim left touching nothing of their net.
     let mut after = base.clone();
     after.apply(&out);
-    let n_vias = out.new_vias.len();
     out.new_vias.retain(|v| {
         skip(v.net)
             || after.tracks.iter().any(|t| t.net == v.net && (t.start == v.pos || t.end == v.pos))
@@ -489,6 +493,65 @@ pub fn trim_dangling(base: &Board, edit: &BoardEdit) -> (BoardEdit, f64, usize) 
     });
     let vias_removed = n_vias - out.new_vias.len();
     (out, removed_nm, vias_removed)
+}
+
+/// `v` could go without parting anything: its net's copper touches it on one layer at most,
+/// and there all of it hangs together without the via.
+fn joins_nothing(b: &Board, v: &Via) -> bool {
+    enum Item<'a> {
+        Track(&'a Track),
+        Arc(&'a ArcTrack),
+        Pad(Hull),
+    }
+    let ends = |i: &Item<'_>| match i {
+        Item::Track(t) => vec![t.start, t.end],
+        Item::Arc(a) => vec![a.start, a.end],
+        Item::Pad(_) => Vec::new(),
+    };
+    let covers = |i: &Item<'_>, p: Point| match i {
+        Item::Track(t) => point_segment_dist_lt(p, Segment::new(t.start, t.end), 2),
+        Item::Arc(a) => a.start == p || a.end == p,
+        Item::Pad(h) => h.contains_disk(p, 0),
+    };
+    let disc = v.hull();
+    let mut layers = LayerSet::EMPTY;
+    let mut open: Vec<Item<'_>> = Vec::new();
+    for t in b.tracks.iter().filter(|t| t.net == v.net && v.layers.contains(t.layer)) {
+        if t.hull().clearance_violated(&disc, 1) {
+            layers = layers.with(t.layer);
+            open.push(Item::Track(t));
+        }
+    }
+    for a in b.arcs.iter().filter(|a| a.net == v.net && v.layers.contains(a.layer)) {
+        if a.hulls().iter().any(|h| h.clearance_violated(&disc, 1)) {
+            layers = layers.with(a.layer);
+            open.push(Item::Arc(a));
+        }
+    }
+    for id in b.pad_ids().filter(|&id| b.pad(id).net == v.net) {
+        let hull = b.pad_hull(id);
+        if hull.clearance_violated(&disc, 1) {
+            for l in b.pad(id).layers.iter().filter(|&l| v.layers.contains(l)) {
+                layers = layers.with(l);
+            }
+            open.push(Item::Pad(hull));
+        }
+    }
+    if layers.iter().count() > 1 {
+        return false;
+    }
+    let mut joined: Vec<Item<'_>> = open.pop().into_iter().collect();
+    let mut k = 0;
+    while let Some(at) = joined.get(k) {
+        let links = |i: &Item<'_>| {
+            ends(at).iter().any(|&p| covers(i, p)) || ends(i).iter().any(|&p| covers(at, p))
+        };
+        let (more, rest): (Vec<Item<'_>>, Vec<Item<'_>>) = open.into_iter().partition(links);
+        open = rest;
+        joined.extend(more);
+        k += 1;
+    }
+    open.is_empty()
 }
 
 /// A pad or via of `net` on `layer` covers `p`.
@@ -765,6 +828,75 @@ mod tests {
         assert_eq!(vias, 0);
         // Idempotent.
         assert_eq!(trim_dangling(&board, &out).0, out);
+    }
+
+    /// A via with copper on one layer only joins nothing: it goes, a stub that leads only
+    /// there goes with it, and a trace that runs through it stays.
+    #[test]
+    fn a_via_with_copper_on_one_layer_is_a_dead_end() {
+        use ferroute_board::{LayerSet, Via, ViaKind};
+        let mut b = BoardBuilder::new(mm(30), mm(20), 2);
+        let n = b.net("N");
+        b.smd2("R1", p(10.0, 10.0), 0.0, n, NetId::NONE);
+        b.smd2("R2", p(20.0, 10.0), 0.0, n, NetId::NONE);
+        let board = b.build();
+        let pads: Vec<_> = board.pad_ids().filter(|&q| board.pad(q).net == n).collect();
+        let (a, c) = (board.pad_position(pads[0]), board.pad_position(pads[1]));
+        let at = |dx: i64, dy: i64| Point::new(a.x + dx, a.y + dy);
+        let t = |s: Point, e: Point, layer: u8| Track {
+            start: s,
+            end: e,
+            width: 150_000,
+            layer: LayerId(layer),
+            net: n,
+            locked: false,
+            origin: Origin::Routed,
+        };
+        let v = |pos: Point| Via {
+            pos,
+            diameter: 600_000,
+            drill: 300_000,
+            layers: LayerSet::all(2),
+            net: n,
+            locked: false,
+            origin: Origin::Routed,
+            kind: ViaKind::default(),
+        };
+        let far = Point::new(c.x, a.y - mm(3));
+        let edit = BoardEdit {
+            new_tracks: vec![
+                // The connection: over two vias on the other layer.
+                t(a, at(0, -mm(3)), 0),
+                t(at(0, -mm(3)), at(mm(2), -mm(3)), 1),
+                t(at(mm(2), -mm(3)), at(mm(4), -mm(3)), 0),
+                t(at(mm(4), -mm(3)), far, 0),
+                t(far, c, 0),
+                // A stub to a via that leads nowhere, with a bend inside the via's copper.
+                t(a, at(0, mm(2)), 0),
+                t(at(0, mm(2)), at(200_000, mm(2)), 0),
+            ],
+            new_vias: vec![
+                v(at(0, -mm(3))),
+                v(at(mm(2), -mm(3))),
+                v(at(mm(4), -mm(3))),
+                v(at(200_000, mm(2))),
+            ],
+            ..BoardEdit::default()
+        };
+        let (out, _, vias) = trim_dangling(&board, &edit);
+        assert_eq!(out.new_tracks, edit.new_tracks[..5].to_vec());
+        assert_eq!(out.new_vias, edit.new_vias[..2].to_vec());
+        assert_eq!(vias, 2);
+        assert_eq!(trim_dangling(&board, &out).0, out);
+
+        // Two traces that meet only in the via's copper need it.
+        let mut edit = edit;
+        edit.new_tracks.truncate(3);
+        edit.new_tracks.push(t(at(mm(4), 200_000 - mm(3)), far, 0));
+        edit.new_tracks.push(t(far, c, 0));
+        edit.new_vias.pop();
+        let (out, ..) = trim_dangling(&board, &edit);
+        assert_eq!(out, edit);
     }
 
     #[test]
