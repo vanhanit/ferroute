@@ -17,6 +17,8 @@ pub struct Costs {
     pub via_turn: f32,
     /// Penalty for using a pad break-out whose outward leg is a short kink.
     pub kink: f32,
+    /// Price of an opt-in via inside a pad (which must be filled and capped), in vias.
+    pub pad_via: f32,
 }
 
 /// Inclusive planar index box `(i0, j0, i1, j1)`.
@@ -52,6 +54,9 @@ pub struct Ctx<'a> {
     pub vm: &'a crate::vspan::ViaModel,
     /// Pour-continuity costs (`None` = free).
     pub pour: Option<crate::pour::PourView<'a>>,
+    /// Per planar node: what a step there pays for the distance to the net's partner in a
+    /// `[[loop]]` rule.
+    pub near: Option<&'a [f32]>,
     /// Planar steps between two vias of one path when spans are enabled.
     pub via_gap: u8,
     /// Per lattice layer: cost multiplier of a planar step on it (infinity = the net's
@@ -613,7 +618,8 @@ fn astar_in(
             } else {
                 1.0
             };
-            let pen = ctx.pour.map_or(0.0, |p| p.track_pen(m, l, mi, mj));
+            let pen = ctx.pour.map_or(0.0, |p| p.track_pen(m, l, mi, mj))
+                + ctx.near.map_or(0.0, |v| v[(mj * g.nx + mi) as usize]);
             let step = len
                 * lmul
                 * (1.0 + ctx.hist_scale * ctx.hist[m as usize] + pen)
@@ -715,7 +721,7 @@ mod tests {
     use ferroute_board::constraints::NetConstraints;
 
     fn base() -> Costs {
-        Costs { via: 8.0, bend45: 0.3, bend90: 1.0, via_turn: 2.0, kink: 20.0 }
+        Costs { via: 8.0, bend45: 0.3, bend90: 1.0, via_turn: 2.0, kink: 20.0, pad_via: 3.0 }
     }
 
     #[test]
@@ -814,6 +820,7 @@ mod tests {
             rh_offs: &rh,
             vm: &vm,
             pour: None,
+            near: None,
             via_gap: 3,
             layer_mul: &[],
             hist_scale: 1.0,

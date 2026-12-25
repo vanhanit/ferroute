@@ -19,6 +19,7 @@
 //! ([`crate::pairmeander`]), which keeps the pair coupled; only the rest is tuned per half.
 //! Rules still unmet afterwards are reported by `ferroute_drc::rules`.
 
+use crate::deadline::Deadline;
 use crate::meander::{MeanderSpec, Piece, Place, pieces_length, run_frame};
 use crate::pairmeander::{CoupledLimits, CoupledRun, cover_slack};
 use ferroute_board::constraints::{
@@ -536,15 +537,20 @@ impl Policy {
 /// orders ([`Policy`]) are tried and the one with the fewest short nets, then the least
 /// total shortfall, is kept (the earliest on ties).
 pub fn tune_lengths(base: &Board, edit: &mut BoardEdit) -> Vec<String> {
+    tune_lengths_until(base, edit, &Deadline::never())
+}
+
+/// [`tune_lengths`] that lengthens no further run once `deadline` has expired.
+pub fn tune_lengths_until(base: &Board, edit: &mut BoardEdit, deadline: &Deadline) -> Vec<String> {
     let run = |policy: Policy| {
         let mut e = edit.clone();
-        let notes = tune_pass(base, &mut e, policy);
+        let notes = tune_pass(base, &mut e, policy, deadline);
         (e, notes)
     };
     let left = |e: &BoardEdit| Shortfall::of(&after(base, e));
     let mut best = run(Policy::default());
     let short = left(&best.0);
-    if short.nets().into_iter().any(|net| !runs(edit, net).is_empty()) {
+    if !deadline.expired() && short.nets().into_iter().any(|net| !runs(edit, net).is_empty()) {
         let others: Vec<_> = Policy::all()
             .skip(1)
             .collect::<Vec<_>>()
@@ -566,7 +572,12 @@ pub fn tune_lengths(base: &Board, edit: &mut BoardEdit) -> Vec<String> {
 }
 
 /// One tuning pass of [`tune_lengths`].
-fn tune_pass(base: &Board, edit: &mut BoardEdit, policy: Policy) -> Vec<String> {
+fn tune_pass(
+    base: &Board,
+    edit: &mut BoardEdit,
+    policy: Policy,
+    deadline: &Deadline,
+) -> Vec<String> {
     let mut notes = Vec::new();
     let mut gained: BTreeMap<NetId, (f64, u32)> = BTreeMap::new();
     let start = net_lengths(&after(base, edit));
@@ -574,6 +585,9 @@ fn tune_pass(base: &Board, edit: &mut BoardEdit, policy: Policy) -> Vec<String> 
     // Several rounds: lengthening a net can raise the longest member of an enclosing group
     // (or, via the other unit, of a group it shares with a differently-measured one).
     for _ in 0..8 {
+        if deadline.expired() {
+            break;
+        }
         let before = edit.clone();
         tune_pairs(base, edit, &mut gained);
         let current = after(base, edit);
@@ -594,6 +608,7 @@ fn tune_pass(base: &Board, edit: &mut BoardEdit, policy: Policy) -> Vec<String> 
             // Every meander creates new straight legs that are candidate runs again, so
             // `tried` alone does not bound the loop; each step also clones the board.
             while tried.len() < MAX_RUN_STEPS
+                && !deadline.expired()
                 && let Some(i) = runs(edit, net)
                     .into_iter()
                     .filter(|&i| {

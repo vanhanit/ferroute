@@ -114,6 +114,54 @@ impl RemovedItems {
         self.tracks.is_empty() && self.arcs.is_empty() && self.vias.is_empty()
     }
 
+    /// The unlocked existing copper of the nets `selects` accepts (never no-net copper).
+    #[must_use]
+    pub fn of_nets(board: &Board, selects: impl Fn(NetId) -> bool) -> Self {
+        let free = |net: NetId, locked: bool, origin: Origin| {
+            net != NetId::NONE && !locked && origin == Origin::Existing && selects(net)
+        };
+        let ids = |flags: Vec<bool>| (0..flags.len()).filter(move |&i| flags[i]).map(id32);
+        let tracks = board.tracks.iter().map(|t| free(t.net, t.locked, t.origin)).collect();
+        let arcs = board.arcs.iter().map(|a| free(a.net, a.locked, a.origin)).collect();
+        let vias = board.vias.iter().map(|v| free(v.net, v.locked, v.origin)).collect();
+        Self {
+            tracks: ids(tracks).map(TrackId).collect(),
+            arcs: ids(arcs).collect(),
+            vias: ids(vias).map(ViaId).collect(),
+        }
+    }
+
+    /// `board` without these items.
+    #[must_use]
+    pub fn taken_from(&self, board: &Board) -> Board {
+        let removed = self;
+        let mut out = board.clone();
+        // Fills keep their clearance cut-outs around the removed copper: record it so a refill
+        // can grow back there.
+        for t in &removed.tracks {
+            let t = &board.tracks[t.idx()];
+            out.vacated.push(Vacated {
+                hull: t.hull(),
+                layers: LayerSet::single(t.layer),
+                net: t.net,
+            });
+        }
+        for &a in &removed.arcs {
+            let a = &board.arcs[a as usize];
+            for hull in a.hulls() {
+                out.vacated.push(Vacated { hull, layers: LayerSet::single(a.layer), net: a.net });
+            }
+        }
+        for v in &removed.vias {
+            let v = &board.vias[v.idx()];
+            out.vacated.push(Vacated { hull: v.hull(), layers: v.layers, net: v.net });
+        }
+        drop_indices(&mut out.tracks, &removed.tracks.iter().map(|t| t.idx()).collect::<Vec<_>>());
+        drop_indices(&mut out.arcs, &removed.arcs.iter().map(|&a| a as usize).collect::<Vec<_>>());
+        drop_indices(&mut out.vias, &removed.vias.iter().map(|v| v.idx()).collect::<Vec<_>>());
+        out
+    }
+
     /// Checks INV-EDIT-1 for removals against `board` (the board *before* the edit):
     /// only with a rip-up scope, only unlocked `Origin::Existing` copper of a selected net.
     ///
@@ -325,27 +373,7 @@ pub fn ripup_with(board: &Board, scope: &RipupScope, pours: PourNetPolicy) -> Ri
         kept_pour_nets,
         named_pour_nets,
     };
-    let mut out = board.clone();
-    // Fills keep their clearance cut-outs around the removed copper: record it so a refill
-    // can grow back there.
-    for t in &removed.tracks {
-        let t = &board.tracks[t.idx()];
-        out.vacated.push(Vacated { hull: t.hull(), layers: LayerSet::single(t.layer), net: t.net });
-    }
-    for &a in &removed.arcs {
-        let a = &board.arcs[a as usize];
-        for hull in a.hulls() {
-            out.vacated.push(Vacated { hull, layers: LayerSet::single(a.layer), net: a.net });
-        }
-    }
-    for v in &removed.vias {
-        let v = &board.vias[v.idx()];
-        out.vacated.push(Vacated { hull: v.hull(), layers: v.layers, net: v.net });
-    }
-    drop_indices(&mut out.tracks, &removed.tracks.iter().map(|t| t.idx()).collect::<Vec<_>>());
-    drop_indices(&mut out.arcs, &removed.arcs.iter().map(|&a| a as usize).collect::<Vec<_>>());
-    drop_indices(&mut out.vias, &removed.vias.iter().map(|v| v.idx()).collect::<Vec<_>>());
-    Ripup { board: out, removed, scope: scope.clone(), report }
+    Ripup { board: removed.taken_from(board), removed, scope: scope.clone(), report }
 }
 
 #[cfg(test)]

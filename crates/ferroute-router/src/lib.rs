@@ -57,7 +57,7 @@ pub mod window;
 use access::{Stub, Terminal, pad_terminals};
 use ferroute_board::{Board, BoardEdit, LayerSet, NetId, PadId};
 use ferroute_drc::{BucketGrid, DrcConfig, ItemRef, connectivity::UnionFind, copper_items};
-use ferroute_geom::{Coord, Rect};
+use ferroute_geom::{Coord, Point, Rect};
 use grid::Grid;
 use legality::{AccelField, ClassLegality, Obstacles, allows};
 use negotiate::{NegotiationConfig, NegotiationStats, NetJob, negotiate};
@@ -142,6 +142,16 @@ pub struct RouterConfig {
     pub accel: Accel,
     /// Route only these nets (default: all).
     pub nets: Option<Vec<NetId>>,
+    /// After negotiation, a net in conflict keeps the connections that are not in conflict
+    /// instead of giving up all of its routes. Off while a search compares whole routings (a
+    /// net that is half there leaves the re-routes less to gain); [`lns::add_branches`] sets
+    /// it for the last pass.
+    #[serde(skip)]
+    pub keep_branches: bool,
+    /// Route only inside this area (default: the whole board): the lattice covers nothing
+    /// else, and pads outside do not count. Set by local window re-routes.
+    #[serde(skip)]
+    pub area: Option<Rect>,
     /// Nets routed first, in this order, before the usual HPWL+seed order.
     #[serde(default)]
     pub first: Vec<NetId>,
@@ -159,6 +169,10 @@ pub struct RouterConfig {
     /// fail may use it, kept only if that completes more nets.
     #[serde(default)]
     pub via_in_pad_budget: Option<u32>,
+    /// With `via_in_pad`: price of a via inside a pad, in ordinary vias: a net that may use
+    /// one still takes a via beside the pad where that costs less.
+    #[serde(default = "default_via_in_pad_cost")]
+    pub via_in_pad_cost: f32,
     /// Internal: restrict via-in-pad to these nets (set by the last-resort stage).
     #[serde(default)]
     pub via_in_pad_nets: Option<Vec<NetId>>,
@@ -254,6 +268,28 @@ const fn default_true() -> bool {
     true
 }
 
+/// The nets `net` should stay beside (`[[loop]]`), with the traces they have on `board`.
+fn beside(board: &Board, grid: &Grid, net: NetId) -> Vec<negotiate::Beside> {
+    let rules = board.policy.loops.iter();
+    let of = |(other, weight): (NetId, f64)| {
+        let mut fixed = Vec::new();
+        for t in board.tracks.iter().filter(|t| t.net == other) {
+            let (d, n) = (t.end - t.start, t.start.chebyshev(t.end) / grid.pitch + 1);
+            for k in 0..=n {
+                let p = Point::new(t.start.x + d.x * k / n, t.start.y + d.y * k / n);
+                if let Some((i, j)) = grid.near(p) {
+                    fixed.push(j * grid.nx + i);
+                }
+            }
+        }
+        fixed.sort_unstable();
+        fixed.dedup();
+        #[allow(clippy::cast_possible_truncation)]
+        negotiate::Beside { net: other, weight: weight as f32, fixed }
+    };
+    rules.filter_map(|r| r.partner(net).map(|p| (p, r.weight()))).map(of).collect()
+}
+
 /// May `pad` of `net` hold a via? Any SMD pad with [`RouterConfig::via_in_pad`] (only for
 /// the nets of [`RouterConfig::via_in_pad_nets`] when that is set), the exposed pad a
 /// window re-route repairs ([`RouterConfig::exposed_via_pad`]) and test pads
@@ -267,6 +303,10 @@ pub(crate) fn via_in_pad_allowed(
     (cfg.via_in_pad && cfg.via_in_pad_nets.as_ref().is_none_or(|v| v.contains(&net)))
         || cfg.exposed_via_pad == Some(pad)
         || (cfg.via_in_test_pads && board.is_test_pad(pad))
+}
+
+const fn default_via_in_pad_cost() -> f32 {
+    3.0
 }
 
 const fn default_order_rounds() -> u32 {
@@ -302,10 +342,13 @@ impl Default for RouterConfig {
             seed: 1,
             accel: Accel::Auto,
             nets: None,
+            keep_branches: false,
+            area: None,
             first: Vec::new(),
             order_rounds: default_order_rounds(),
             via_in_pad: false,
             via_in_pad_budget: None,
+            via_in_pad_cost: default_via_in_pad_cost(),
             via_in_pad_nets: None,
             via_in_exposed_pads: true,
             exposed_via_pad: None,
@@ -372,7 +415,8 @@ pub struct RouteStats {
     pub slivers: usize,
     /// Vias at which traces jog (bend next to the via or a bent layer change).
     pub via_jogs: usize,
-    /// Copper of fast nets without a ground or supply plane beside it (µm).
+    /// Copper of fast nets without a ground or supply plane beside it (µm), plus the price
+    /// of the loops of `[[loop]]` rules ([`ferroute_drc::electrical::return_path_um`]).
     #[serde(default)]
     pub plane_gap_um: u64,
     pub wirelength_nm: f64,
@@ -720,6 +764,8 @@ pub struct Prepared {
     pre: Board,
     /// `pre` plus the direct links.
     work: Board,
+    /// Tracks of the input board: the first ones of `work`.
+    given_tracks: usize,
     links: Vec<direct::Link>,
     taken: Vec<(PadId, ferroute_geom::Dir8)>,
     /// Planned area-array escapes (already part of `work`).
@@ -808,7 +854,7 @@ pub(crate) fn measure(original: &Board, edit: &BoardEdit) -> Measured {
         near_pad_bends: ferroute_drc::quality::near_pad_bends(&after).len(),
         slivers: ferroute_drc::quality::slivers(&after).len(),
         via_jogs: ferroute_drc::quality::via_jogs(&after).len(),
-        plane_gap_um: ferroute_drc::electrical::reference::plane_gap_um(&after),
+        plane_gap_um: ferroute_drc::electrical::return_path_um(&after),
         via_in_pad: edit
             .new_vias
             .iter()
@@ -842,7 +888,17 @@ pub(crate) fn setup(board: &Board, cfg: &RouterConfig) -> Result<Setup, RouteErr
         board.outline.bbox().ok_or_else(|| RouteError::InvalidBoard("no outline".into()))?;
     let (pitch, origin) = choose_lattice(board, bbox0, cfg.pitch);
     let bbox = board.outline.bbox().ok_or_else(|| RouteError::InvalidBoard("no outline".into()))?;
-    let grid = Grid::covering(Rect::new(origin, bbox.max), pitch, layers);
+    let mut cover = Rect::new(origin, bbox.max);
+    if let Some(a) = cfg.area {
+        // The same lattice, cut to the area.
+        let down = |v: Coord, o: Coord| o + (v - o).max(0) / pitch * pitch;
+        cover.min = Point::new(down(a.min.x, origin.x), down(a.min.y, origin.y));
+        cover.max = Point::new(
+            a.max.x.clamp(cover.min.x, bbox.max.x.max(cover.min.x)),
+            a.max.y.clamp(cover.min.y, bbox.max.y.max(cover.min.y)),
+        );
+    }
+    let grid = Grid::covering(cover, pitch, layers);
     let vm = vspan::ViaModel::new(
         cfg.via_policy,
         &grid,
@@ -883,7 +939,14 @@ pub(crate) fn prestage(
 ) -> Prestage {
     let search = diffpair::PairSearch { centre, lead_ins: cfg.pair_lead_ins };
     // Differential pairs first, as coupled units; their copper is fixed for everything else.
-    let stage = diffpair::route_pairs_with(board, &grid.layers, pitch, cfg.nets.as_deref(), search);
+    let stage = diffpair::route_pairs_with(
+        board,
+        &grid.layers,
+        pitch,
+        cfg.nets.as_deref(),
+        search,
+        &cfg.deadline,
+    );
     let pair_tracks = stage.tracks();
     let pair_nets = stage.nets(board);
     let mut pre = board.clone();
@@ -961,6 +1024,7 @@ pub(crate) fn prestage(
 /// # Errors
 /// [`RouteError`] for invalid boards or impossible lattices.
 pub fn prepare(board: &Board, cfg: &RouterConfig) -> Result<Prepared, RouteError> {
+    let given_tracks = board.tracks.len();
     let Setup { grid, pitch, vm, plan } = setup(board, cfg)?;
     let t0 = Instant::now();
     let Prestage { stage, pair_tracks, pre, work, links, taken, escapes, .. } =
@@ -990,6 +1054,7 @@ pub fn prepare(board: &Board, cfg: &RouterConfig) -> Result<Prepared, RouteError
         pair_tracks,
         pre,
         work,
+        given_tracks,
         links,
         taken,
         escapes,
@@ -1062,6 +1127,7 @@ pub(crate) fn route_prepared_if(
         bend90: cfg.bend90_cost,
         via_turn: cfg.via_turn_cost,
         kink: cfg.kink_cost,
+        pad_via: cfg.via_in_pad_cost,
     };
     let detail = island_detail(board, &cfg.stitch_nets);
     let (islands, island_on_plane) = (&detail.groups, &detail.on_plane);
@@ -1078,9 +1144,9 @@ pub(crate) fn route_prepared_if(
         let class = usize::from(board.nets[net.idx()].class).min(plan.classes.len() - 1);
         let cp = &plan.classes[class];
         let on_plane = &island_on_plane[net.idx()];
-        let group_terms = |stubs: &mut Vec<Stub>, g: &[PadId]| -> Vec<Terminal> {
+        let group_terms = |stubs: &mut Vec<Stub>, gi: usize| -> Vec<Terminal> {
             let mut ts = Vec::new();
-            for &pad in g {
+            for &pad in &groups[gi] {
                 // A ball that is already broken out: the route starts at the escape end.
                 if let Some(t) = escape_terminal(grid, &legal[class], net, &escapes, pad) {
                     ts.push(t);
@@ -1105,6 +1171,7 @@ pub(crate) fn route_prepared_if(
                     })
                 });
                 if via_in_pad_allowed(board, cfg, net, pad) {
+                    let first = stubs.len();
                     ts.extend(access::via_terminals(
                         board,
                         grid,
@@ -1116,7 +1183,30 @@ pub(crate) fn route_prepared_if(
                         pad,
                         stubs,
                     ));
+                    let free = cfg.exposed_via_pad == Some(pad) || board.is_test_pad(pad);
+                    stubs[first..].iter_mut().for_each(|s| s.capped = !free);
                 }
+            }
+            // Traces the net had on the board before are as good to join as its pads.
+            let mine: Vec<usize> = (0..prep.given_tracks)
+                .filter(|&k| board.tracks[k].net == net && detail.track_island[k] == Some(gi))
+                .collect();
+            if !mine.is_empty() {
+                let others = groups.iter().enumerate().filter(|&(o, _)| o != gi);
+                let goals: Vec<Point> =
+                    others.flat_map(|(_, g)| g).map(|&p| board.pad_position(p)).collect();
+                ts.extend(access::trace_terminals(
+                    board,
+                    grid,
+                    obs,
+                    &legal[class],
+                    cp,
+                    plan,
+                    &mine,
+                    &groups[gi],
+                    &goals,
+                    stubs,
+                ));
             }
             ts
         };
@@ -1164,6 +1254,7 @@ pub(crate) fn route_prepared_if(
                 via_budget,
                 detour_cap: board.nets[net.idx()].constraints.is_high_speed(),
                 tier: np.tier,
+                beside: beside(board, grid, net),
             });
         };
         // Where to look for plane sites: around each pad's centre and, for pads wider than
@@ -1229,8 +1320,12 @@ pub(crate) fn route_prepared_if(
                 continue;
             }
             let term_groups: Vec<Vec<Terminal>> =
-                groups.iter().map(|g| group_terms(&mut stubs, g)).collect();
-            if term_groups.iter().any(Vec::is_empty) {
+                (0..groups.len()).map(|gi| group_terms(&mut stubs, gi)).collect();
+            let mut term_groups = term_groups;
+            if cfg.area.is_some() {
+                term_groups.retain(|t| !t.is_empty());
+            }
+            if term_groups.len() < 2 || term_groups.iter().any(Vec::is_empty) {
                 failed.push(net);
                 continue;
             }
@@ -1244,7 +1339,7 @@ pub(crate) fn route_prepared_if(
         let mut unreachable: Vec<(usize, Vec<Terminal>)> = Vec::new();
         let mut reachable: Vec<(usize, Vec<Terminal>)> = Vec::new();
         for (gi, g) in groups.iter().enumerate().filter(|&(gi, _)| !on_plane[gi]) {
-            let mut pad_terms = group_terms(&mut stubs, g);
+            let mut pad_terms = group_terms(&mut stubs, gi);
             if pad_terms.is_empty() {
                 failed.push(net);
                 continue;
@@ -1342,6 +1437,7 @@ pub(crate) fn route_prepared_if(
         (rank, jobs[j].tier, dogbone, hpwl, splitmix64(cfg.seed ^ u64::from(jobs[j].net.0)))
     });
     let ncfg = NegotiationConfig {
+        keep_branches: cfg.keep_branches,
         deadline: cfg.deadline.clone(),
         max_iterations: cfg.max_iterations,
         pres_fac_first: cfg.pres_fac_first,

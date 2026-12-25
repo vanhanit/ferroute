@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Finishing a routed board ([`PipelineConfig::only_open`]).
+//!
+//! An ordinary run treats the copper on the board as fixed, so on a nearly finished board
+//! the last connections stay open: what blocks them may not move. Here the open connections
+//! are first routed round everything; then the window re-routes
+//! ([`ferroute_router::window`]) start from the board's own unlocked copper as if it had
+//! just been routed, and rip and re-route the few nets beside each connection that is left.
+//! Only nets whose copper a window changed are taken off the board (INV-EDIT-1: the caller
+//! asked for it), and only if more connections are complete in the end.
+//!
+//! Fixed as ever: locked copper, parts, differential pairs, nets with length rules, and nets
+//! whose copper already breaks a rule (the oracle would blame the run for it).
+
+use super::{
+    BoardEdit, PipelineConfig, PipelineResult, RemovedItems, RouteError, RouterConfig, finish,
+    guard_pipelines, pass_key, run_passes,
+};
+use ferroute_board::constraints::match_groups;
+use ferroute_board::{ArcTrack, Board, NetId, Origin, Track, Via};
+use ferroute_drc::{DrcConfig, ItemRef};
+use ferroute_router::Core;
+use std::collections::BTreeSet;
+
+/// Copper of some nets.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Copper {
+    tracks: Vec<Track>,
+    arcs: Vec<ArcTrack>,
+    vias: Vec<Via>,
+}
+
+impl Copper {
+    fn of_edit(e: &BoardEdit) -> Self {
+        Self { tracks: e.new_tracks.clone(), arcs: e.new_arcs.clone(), vias: e.new_vias.clone() }
+    }
+
+    /// The items `removed` names on `board`, as copper of this run.
+    fn of_removed(board: &Board, removed: &RemovedItems) -> Self {
+        let origin = Origin::Routed;
+        let tracks =
+            removed.tracks.iter().map(|t| Track { origin, ..board.tracks[t.idx()].clone() });
+        let arcs =
+            removed.arcs.iter().map(|&a| ArcTrack { origin, ..board.arcs[a as usize].clone() });
+        let vias = removed.vias.iter().map(|v| Via { origin, ..board.vias[v.idx()].clone() });
+        Self { tracks: tracks.collect(), arcs: arcs.collect(), vias: vias.collect() }
+    }
+
+    fn extend(&mut self, o: Self) {
+        self.tracks.extend(o.tracks);
+        self.arcs.extend(o.arcs);
+        self.vias.extend(o.vias);
+    }
+
+    fn only(&self, net: impl Fn(NetId) -> bool) -> Self {
+        Self {
+            tracks: self.tracks.iter().filter(|t| net(t.net)).cloned().collect(),
+            arcs: self.arcs.iter().filter(|a| net(a.net)).cloned().collect(),
+            vias: self.vias.iter().filter(|v| net(v.net)).cloned().collect(),
+        }
+    }
+
+    fn into_edit(self) -> BoardEdit {
+        BoardEdit {
+            new_tracks: self.tracks,
+            new_arcs: self.arcs,
+            new_vias: self.vias,
+            ..BoardEdit::default()
+        }
+    }
+
+    fn nets(&self) -> BTreeSet<NetId> {
+        let tracks = self.tracks.iter().map(|t| t.net);
+        tracks
+            .chain(self.arcs.iter().map(|a| a.net))
+            .chain(self.vias.iter().map(|v| v.net))
+            .collect()
+    }
+}
+
+/// Nets whose copper no window may touch.
+fn fixed_nets(board: &Board) -> BTreeSet<NetId> {
+    let pairs = ferroute_board::autopair::all_pairs(board).flat_map(|p| [p.p, p.n]);
+    let groups = match_groups(board).into_iter().flat_map(|g| g.nets);
+    let ruled = board.net_ids().filter(|n| {
+        let c = &board.nets[n.idx()].constraints;
+        c.length_min.is_some() || c.length_max.is_some()
+    });
+    let mut fixed: BTreeSet<NetId> = pairs.chain(groups).chain(ruled).collect();
+    // Copper in breach of a rule, as the oracle sees it on the board as it is.
+    let cfg = DrcConfig { courtyards: false, connectivity: false, ..DrcConfig::default() };
+    for v in ferroute_drc::check(board, &cfg).violations {
+        for item in std::iter::once(v.a).chain(v.b) {
+            fixed.extend(match item {
+                ItemRef::Track(i) => board.tracks.get(i as usize).map(|t| t.net),
+                ItemRef::Arc(i) => board.arcs.get(i as usize).map(|t| t.net),
+                ItemRef::Via(i) => board.vias.get(i as usize).map(|t| t.net),
+                _ => None,
+            });
+        }
+    }
+    fixed
+}
+
+/// Routes the open connections of `board`, see the module docs.
+pub(super) fn finish_open(
+    board: &Board,
+    cfg: &PipelineConfig,
+) -> Result<PipelineResult, RouteError> {
+    let mut cfg = if cfg.router.core == Core::Topo { guard_pipelines(cfg).1 } else { cfg.clone() };
+    cfg.nudge = None;
+    cfg.spread = false;
+    // Round the copper there is; the windows come afterwards, with it.
+    let mut first = cfg.clone();
+    first.router.lns.window_rounds = 0;
+    let around = run_passes(board, &first)?;
+    let open: BTreeSet<NetId> = around.drc.connectivity.unconnected.iter().map(|u| u.net).collect();
+    let missing = around.metrics.connections_missing;
+    let Some(staged) = around.staged.clone().filter(|_| missing > 0) else { return Ok(around) };
+    let policy = &staged.policy_board;
+    let fixed = fixed_nets(policy);
+    let loose = RemovedItems::of_nets(policy, |n| !fixed.contains(&n));
+    let mut base = loose.taken_from(policy);
+    // The pours as the first pass left them tell which pads they join.
+    for (z, now) in base.zones.iter_mut().zip(&around.board_after.zones) {
+        z.fills.clone_from(&now.fills);
+    }
+    let mut before = Copper::of_removed(policy, &loose);
+    before.extend(Copper::of_edit(&around.edit));
+    let mut out = staged.best.out.clone();
+    out.edit = before.clone().into_edit();
+    out.failed = open.into_iter().collect();
+    // Every open connection gets its windows.
+    let n = u32::try_from(missing).unwrap_or(u32::MAX);
+    let mut router = RouterConfig { seed: cfg.seed, ..cfg.router };
+    router.lns.window_patience = router.lns.window_patience.max(n);
+    router.lns.window_local = true;
+    router.lns.window_rounds = router.lns.window_rounds.max(n.saturating_mul(4));
+    let out = ferroute_router::window::improve_windows(&base, &router, out)?;
+    let out = ferroute_router::lns::add_branches(&base, &router, out)?;
+    let after = Copper::of_edit(&out.edit);
+    let changed: BTreeSet<NetId> = before
+        .nets()
+        .union(&after.nets())
+        .copied()
+        .filter(|&n| before.only(|m| m == n) != after.only(|m| m == n))
+        .collect();
+    tracing::info!(open = missing, rerouted = changed.len(), "finish: windows done");
+    if changed.is_empty() {
+        return Ok(around);
+    }
+    // The finishing stage sees the board without the old copper of those nets alone.
+    let removed = RemovedItems::of_nets(policy, |n| changed.contains(&n));
+    let new = around.edit.new_tracks.iter().map(|t| t.net);
+    let routed: BTreeSet<NetId> = new
+        .chain(around.edit.new_vias.iter().map(|v| v.net))
+        .filter(|n| !changed.contains(n))
+        .collect();
+    let mut s = (*staged).clone();
+    s.policy_board = removed.taken_from(policy);
+    s.best.placed = s.policy_board.clone();
+    s.best.out = out;
+    s.best.out.edit = after.only(|n| changed.contains(&n)).into_edit();
+    let kept = Copper::of_edit(&around.edit).only(|n| routed.contains(&n));
+    s.best.out.edit.new_tracks.extend(kept.tracks);
+    s.best.out.edit.new_arcs.extend(kept.arcs);
+    s.best.out.edit.new_vias.extend(kept.vias);
+    ferroute_router::lns::recount(&s.policy_board, &mut s.best.out);
+    let mut res = finish(s)?;
+    let better = pass_key(&res) < pass_key(&around);
+    if !better {
+        return Ok(around);
+    }
+    let names: Vec<&str> = changed.iter().map(|n| board.nets[n.idx()].name.as_str()).collect();
+    res.rule_notes.push(format!(
+        "{} more connection(s) closed by routing these nets again: {}",
+        missing - res.metrics.connections_missing,
+        names.join(", ")
+    ));
+    keep_unchanged(board, &mut res, removed);
+    Ok(res)
+}
+
+/// Copper that comes back exactly as it was stays on the board instead: `res` then removes and
+/// adds only what differs.
+fn keep_unchanged(board: &Board, res: &mut PipelineResult, removed: RemovedItems) {
+    fn split<T: Clone, I: Copy>(
+        ids: Vec<I>,
+        old: impl Fn(I) -> T,
+        new: &mut Vec<T>,
+        stay: &mut Vec<T>,
+        same: impl Fn(&T, &T) -> bool,
+    ) -> Vec<I> {
+        ids.into_iter()
+            .filter(|&i| {
+                let o = old(i);
+                let Some(k) = new.iter().position(|n| same(n, &o)) else { return true };
+                stay.push(new.remove(k));
+                false
+            })
+            .collect()
+    }
+    let origin = Origin::Routed;
+    let (edit, on) = (&mut res.edit, &mut res.policy_board);
+    let (mut tracks, mut arcs, mut vias) = (Vec::new(), Vec::new(), Vec::new());
+    let track = |i: ferroute_board::TrackId| Track { origin, ..board.tracks[i.idx()].clone() };
+    let arc = |i: u32| ArcTrack { origin, ..board.arcs[i as usize].clone() };
+    let via = |i: ferroute_board::ViaId| Via { origin, ..board.vias[i.idx()].clone() };
+    res.removed = RemovedItems {
+        tracks: split(removed.tracks, track, &mut edit.new_tracks, &mut tracks, |a, b| {
+            *a == *b || Track { start: a.end, end: a.start, ..a.clone() } == *b
+        }),
+        arcs: split(removed.arcs, arc, &mut edit.new_arcs, &mut arcs, PartialEq::eq),
+        vias: split(removed.vias, via, &mut edit.new_vias, &mut vias, PartialEq::eq),
+    };
+    let origin = Origin::Existing;
+    on.tracks.extend(tracks.into_iter().map(|t| Track { origin, ..t }));
+    on.arcs.extend(arcs.into_iter().map(|a| ArcTrack { origin, ..a }));
+    on.vias.extend(vias.into_iter().map(|v| Via { origin, ..v }));
+}

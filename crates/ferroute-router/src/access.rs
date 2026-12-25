@@ -13,7 +13,7 @@ use crate::legality::{ClassLegality, Obstacles, allows};
 use crate::plan::{ClassPlan, Plan};
 use ferroute_board::{Board, LayerId, NetId, PadId};
 use ferroute_drc::quality::is_sliver;
-use ferroute_geom::{Coord, Dir8, Hull, Point, Segment, point_segment_dist_lt};
+use ferroute_geom::{Coord, Dir8, Hull, Point, Rect, Segment, point_segment_dist_lt};
 
 /// A pad-centre → lattice-node stub.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,6 +46,13 @@ pub struct Stub {
     /// Radius of the through via placed at the pad centre `path[0]` (via-in-pad stubs; the
     /// stub track then runs on a layer the pad is not on); `0` for an ordinary stub.
     pub via_radius: Coord,
+    /// The stub starts on a trace of the net that is on the board already (`path[0]` lies on
+    /// its centre-line) instead of at a pad; `pad` is then a pad that trace reaches.
+    pub tap: bool,
+    /// A via inside a pad that must be filled and capped ([`Costs::pad_via`]).
+    ///
+    /// [`Costs::pad_via`]: crate::search::Costs::pad_via
+    pub capped: bool,
 }
 
 impl Stub {
@@ -264,6 +271,8 @@ pub fn pad_terminals(
             bend,
             kink,
             via_radius: 0,
+            tap: false,
+            capped: false,
             node: n,
             net,
             radius: r,
@@ -275,6 +284,148 @@ pub fn pad_terminals(
             stubs[id as usize].path[stubs[id as usize].path.len() - 2] - grid.pos(n),
         );
         out.push(Terminal { node: n, stub: Some(id), heading });
+    }
+    out
+}
+
+/// Distance (nm) between the feet considered along a trace.
+const TAP_STEP: Coord = 1_000_000;
+/// Most taps kept per island, nearest to the net's other pads first.
+const MAX_TAPS: usize = 24;
+
+/// Terminals on the traces an island of `net` already has: a stub leaves the centre-line of
+/// one of `tracks` (indices into `board`) square to it, on either side, and ends on the first
+/// lattice node clear of its copper. Whatever turns off there meets the trace at 90° and
+/// cannot run over it. `pads` are the island's pads, `goals` the places the net still has to
+/// reach. Feet that other copper of the net covers are left out.
+#[allow(clippy::too_many_arguments)]
+pub fn trace_terminals(
+    board: &Board,
+    grid: &Grid,
+    obs: &Obstacles,
+    leg: &ClassLegality,
+    cp: &ClassPlan,
+    plan: &Plan,
+    tracks: &[usize],
+    pads: &[PadId],
+    goals: &[Point],
+    stubs: &mut Vec<Stub>,
+) -> Vec<Terminal> {
+    let Some(&pad) = pads.first() else { return Vec::new() };
+    let net = board.pad(pad).net;
+    let r = cp.geom.track_radius;
+    let copper: Vec<(Option<usize>, ferroute_board::LayerSet, Hull)> = {
+        let traces = board.tracks.iter().enumerate().filter(|(_, t)| t.net == net);
+        let traces =
+            traces.map(|(k, t)| (Some(k), ferroute_board::LayerSet::single(t.layer), t.hull()));
+        let vias = board.vias.iter().filter(|v| v.net == net).map(|v| (None, v.layers, v.hull()));
+        let own = board.pad_ids().filter(|&p| board.pad(p).net == net);
+        let pads = own.map(|p| (None, board.pad(p).layers, board.pad_hull(p)));
+        traces.chain(vias).chain(pads).collect()
+    };
+    // (distance to the nearest goal, node, foot, layer index, side)
+    let mut cands: Vec<(u128, NodeIdx, Point, u32, Dir8)> = Vec::new();
+    for &k in tracks {
+        let t = &board.tracks[k];
+        let Some(l) = grid.layers.iter().position(|&x| x == t.layer) else { continue };
+        let Some(along) = Dir8::from_vector(t.end - t.start) else { continue };
+        #[allow(clippy::cast_possible_truncation)]
+        let l = l as u32;
+        let clear = (t.width + 1) / 2 + r + 1;
+        let (dx, dy) = ((t.end - t.start).x, (t.end - t.start).y);
+        let n = dx.abs().max(dy.abs());
+        let feet = (n / TAP_STEP).max(1);
+        for f in 0..feet {
+            let s = n * (2 * f + 1) / (2 * feet);
+            let at = t.start + Point::new(dx.signum() * s, dy.signum() * s);
+            for d in [Dir8::ALL[(along.index() + 2) % 8], Dir8::ALL[(along.index() + 6) % 8]] {
+                let (ux, uy) = d.delta();
+                let (ux, uy) = (i64::from(ux), i64::from(uy));
+                let diagonal = ux != 0 && uy != 0;
+                let reach = clear + 2 * grid.pitch;
+                let Some((i0, j0, i1, j1)) = grid.index_range(Rect::new(at, at).inflate(reach))
+                else {
+                    continue;
+                };
+                // Nearest lattice node beside the trace here whose foot lies on it.
+                let mut best: Option<(i64, i64, NodeIdx, Point)> = None;
+                for j in j0..=j1 {
+                    for i in i0..=i1 {
+                        let v = grid.pos_ij(i, j) - t.start;
+                        // Along the trace and square to it; half a nanometre is lost on
+                        // diagonals of odd parity.
+                        let (a, h) = if diagonal {
+                            ((v.x * dx.signum() + v.y * dy.signum()) / 2, (v.x * ux + v.y * uy) / 2)
+                        } else {
+                            (v.x * dx.signum() + v.y * dy.signum(), v.x * ux + v.y * uy)
+                        };
+                        let long = if diagonal { h * 7 / 5 } else { h };
+                        if a < clear || a > n - clear || long < clear {
+                            continue;
+                        }
+                        let q = grid.pos_ij(i, j);
+                        let foot = q - Point::new(ux * h, uy * h);
+                        let key = (h, (a - s).abs(), grid.idx(i, j, l), foot);
+                        if best.as_ref().is_none_or(|b| (key.0, key.1, key.2) < (b.0, b.1, b.2)) {
+                            best = Some(key);
+                        }
+                    }
+                }
+                let Some((_, _, node, foot)) = best else { continue };
+                let q = grid.pos(node);
+                let body = Hull::capsule(foot, q, r);
+                let free = allows(leg.node[node as usize], net)
+                    && allows(obs.classify_track(&body, t.layer, &cp.geom), net)
+                    && !copper.iter().any(|(o, on, h)| {
+                        *o != Some(k) && on.contains(t.layer) && h.clearance_violated(&body, 0)
+                    });
+                if free {
+                    let far = goals.iter().map(|&g| (g - q).norm2()).min().unwrap_or(0);
+                    cands.push((far, node, foot, l, d));
+                }
+            }
+        }
+    }
+    cands.sort_unstable_by_key(|c| (c.0, c.1, c.4.index()));
+    cands.dedup_by_key(|c| c.1);
+    cands.truncate(MAX_TAPS);
+    let reach = stub_reach(plan, cp, obs.rules.hole_clearance);
+    let mut out = Vec::new();
+    for (_, node, foot, l, dir) in cands {
+        let seg = Segment::new(foot, grid.pos(node));
+        let mut reserved = Vec::new();
+        if let Some((a0, b0, a1, b1)) = grid.index_range(seg.bbox().inflate(reach)) {
+            for j in b0..=b1 {
+                for i in a0..=a1 {
+                    if point_segment_dist_lt(grid.pos_ij(i, j), seg, reach) {
+                        reserved.push(grid.idx(i, j, l));
+                    }
+                }
+            }
+        }
+        reserved.sort_unstable();
+        reserved.dedup();
+        let (keepout_nodes, keepout_edges) = stub_keepout(grid, l, node, &[seg], r);
+        let id = u32::try_from(stubs.len()).unwrap_or(u32::MAX);
+        stubs.push(Stub {
+            path: vec![foot, grid.pos(node)],
+            layer: grid.layers[l as usize],
+            reserved,
+            node,
+            net,
+            radius: r,
+            clearance: cp.geom.clearance,
+            pad,
+            dir,
+            keepout_nodes,
+            keepout_edges,
+            bend: 0,
+            kink: false,
+            via_radius: 0,
+            tap: true,
+            capped: false,
+        });
+        out.push(Terminal { node, stub: Some(id), heading: Some(dir.opposite()) });
     }
     out
 }
@@ -397,6 +548,8 @@ pub fn via_terminals(
             bend,
             kink,
             via_radius: rv,
+            tap: false,
+            capped: false,
             node: n,
             net,
             radius: r,
@@ -611,7 +764,11 @@ pub fn stub_clashes(stubs: &[Stub]) -> Vec<Vec<u32>> {
     let mut out = vec![Vec::new(); stubs.len()];
     for (a, b) in index.pairs(&boxes) {
         let (sa, sb) = (&stubs[a as usize], &stubs[b as usize]);
-        if sa.net != sb.net || sa.layer != sb.layer || sa.pad == sb.pad || sa.node == sb.node {
+        if sa.net != sb.net
+            || sa.layer != sb.layer
+            || (sa.pad == sb.pad && sa.tap == sb.tap)
+            || sa.node == sb.node
+        {
             continue;
         }
         let (ha, hb) = (&hulls[a as usize], &hulls[b as usize]);
@@ -675,6 +832,8 @@ mod tests {
             bend: 1,
             kink: false,
             via_radius: 0,
+            tap: false,
+            capped: false,
         }
     }
 

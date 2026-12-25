@@ -81,3 +81,16 @@ fn lead_ins_give_way_to_a_net_they_block() {
     assert!(r.metrics.drc_clean, "{:?}", r.drc.introduced().collect::<Vec<_>>());
     assert_eq!(r.metrics.connections_missing, 0, "{:?}", r.drc.connectivity.unconnected);
 }
+
+/// Out of time before the start: no pair search, no second placement or refinement, but
+/// still a legal board with what the first ordinary pass routes.
+#[test]
+fn an_expired_time_limit_skips_the_pair_stage() {
+    let mut c = cfg();
+    c.router.deadline = ferroute_router::deadline::Deadline::new(|| true);
+    let r = run(&strip(false), &c).expect("run");
+    assert!(r.timed_out && r.metrics.drc_clean);
+    assert!(r.route.pair_details.is_empty(), "{:?}", r.route.pair_details);
+    assert!(r.route.uncoupled_pairs.iter().any(|w| w.contains("time limit")), "{:?}", r.route);
+    assert_eq!(r.metrics.connections_missing, 0);
+}

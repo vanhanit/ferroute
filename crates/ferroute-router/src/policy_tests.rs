@@ -165,6 +165,9 @@ fn via_in_pad_is_a_last_resort_for_failing_nets_only() {
     assert_eq!(out.stats.via_in_pad, 1);
     assert_eq!(out.stats.via_in_pad_gain, 1, "{:?}", out.stats);
     assert!(out.edit.new_vias.iter().filter(|v| board.via_in_pad(v).is_some()).all(|v| v.net == a));
+    // R2 has room for a via beside it, which is cheaper unless vias in pads cost less.
+    let cheap = RouterConfig { via_in_pad: true, via_in_pad_cost: 0.1, ..cfg() };
+    assert_eq!(routed(&board, &cheap).1.stats.via_in_pad, 2);
     let zero = RouterConfig { via_in_pad: true, via_in_pad_budget: Some(0), ..cfg() };
     let (_, out0) = routed(&board, &zero);
     assert_eq!(out0.stats.via_in_pad, 0);

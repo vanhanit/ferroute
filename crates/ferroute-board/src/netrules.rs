@@ -7,6 +7,7 @@
 //! [`NetConstraints`](crate::constraints::NetConstraints).
 
 use crate::constraints::{MatchBy, MatchGroup, NetConstraints};
+use crate::policy::LoopRule;
 use crate::text::{PatternError, PatternSet, glob};
 use crate::{Board, NetId};
 use ferroute_geom::Coord;
@@ -31,7 +32,7 @@ pub struct StackupSpec {
 }
 
 /// Router switches from the rules file (`[routing]`; all optional).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoutingSpec {
     /// Allow vias inside SMD pads (needs filled and capped vias: extra fabrication cost).
@@ -39,6 +40,8 @@ pub struct RoutingSpec {
     /// With `via_in_pad`: most vias inside pads (default unlimited). Via-in-pad is a last
     /// resort used only by nets that fail without it.
     pub via_in_pad_budget: Option<u32>,
+    /// With `via_in_pad`: price of a via inside a pad, in ordinary vias (default 3).
+    pub via_in_pad_cost: Option<f64>,
     /// Allow a via inside an exposed pad (a QFN's centre pad, see
     /// [`crate::Board::is_exposed_pad`]): its only break-out. Default `true`.
     pub via_in_exposed_pads: Option<bool>,
@@ -156,6 +159,23 @@ impl MatchRule {
     }
 }
 
+/// A signal and its return trace (`[[loop]]`), which should enclose little area: an analog
+/// input and its ground sense, the two lines of a current shunt.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoopSpec {
+    /// The two nets.
+    pub nets: [String; 2],
+    /// What the second trace pays for running apart from the first: this many times its own
+    /// length per mm of distance (default 0.5).
+    pub weight: Option<f64>,
+    /// `ferroute check` warns about a larger area (mm²).
+    pub max_area_mm2: Option<f64>,
+}
+
+/// Default of [`LoopSpec::weight`].
+const LOOP_WEIGHT: f64 = 0.5;
+
 /// A differential pair (`[[pair]]`): two named nets, or `auto = true` to pair every net
 /// ending in `_P`/`_N`, `+`/`-` or `P`/`N` with its same-stem partner (optionally limited
 /// to `nets` globs on the positive net).
@@ -268,6 +288,8 @@ pub struct RuleSet {
     pub matches: Vec<MatchRule>,
     #[serde(default, rename = "pair")]
     pub pairs: Vec<PairRule>,
+    #[serde(default, rename = "loop")]
+    pub loops: Vec<LoopSpec>,
 }
 
 /// Rejected rule value.
@@ -287,6 +309,10 @@ pub enum RuleError {
     MatchSkewBoth { index: usize },
     #[error("match rule {index}: by = \"length\" takes skew_mm, by = \"delay\" takes skew_ps")]
     MatchSkewUnit { index: usize },
+    #[error("[routing] via_in_pad_cost must be a finite positive number")]
+    ViaInPadCost,
+    #[error("loop rule {index}: {field} must be a finite positive number")]
+    LoopValue { index: usize, field: &'static str },
     #[error("pair rule {index}: {field} must be a finite positive number")]
     PairValue { index: usize, field: &'static str },
     #[error(
@@ -403,6 +429,12 @@ impl RuleSet {
         self.routing.as_ref().and_then(|r| r.via_in_exposed_pads).unwrap_or(true)
     }
 
+    /// `[routing] via_in_pad_cost` (`None` = the router's default).
+    #[must_use]
+    pub fn via_in_pad_cost(&self) -> Option<f64> {
+        self.routing.as_ref().and_then(|r| r.via_in_pad_cost)
+    }
+
     /// `[routing] via_in_pad_budget` (`None` = unlimited).
     #[must_use]
     pub fn via_in_pad_budget(&self) -> Option<u32> {
@@ -515,6 +547,16 @@ impl RuleSet {
         if let Some(RipupSpec::Nets(p)) = self.routing.as_ref().and_then(|r| r.ripup.as_ref()) {
             patterns(p, || "[routing] ripup".to_owned())?;
         }
+        if self.via_in_pad_cost().is_some_and(|x| !(x.is_finite() && x > 0.0)) {
+            return Err(RuleError::ViaInPadCost);
+        }
+        for (index, l) in self.loops.iter().enumerate() {
+            for (v, field) in [(l.weight, "weight"), (l.max_area_mm2, "max_area_mm2")] {
+                if v.is_some_and(|x| !(x.is_finite() && x > 0.0)) {
+                    return Err(RuleError::LoopValue { index, field });
+                }
+            }
+        }
         self.pairs.iter().enumerate().try_for_each(|(i, r)| r.validate(i))?;
         self.rules.iter().enumerate().try_for_each(|(i, r)| r.validate(i))
     }
@@ -573,6 +615,25 @@ impl RuleSet {
                     .map(|n| NetId(u32::try_from(n).unwrap_or(u32::MAX)))
                     .collect(),
             });
+        }
+    }
+
+    /// Resolves the `[[loop]]` rules into `board.policy.loops`.
+    fn apply_loops(&self, board: &mut Board, warnings: &mut Vec<String>) {
+        for (index, l) in self.loops.iter().enumerate() {
+            let find = |name: &str| {
+                let at = board.nets.iter().skip(1).position(|n| n.name == name)?;
+                u32::try_from(at + 1).ok().map(NetId)
+            };
+            match (find(&l.nets[0]), find(&l.nets[1])) {
+                (Some(a), Some(b)) if a != b => board.policy.loops.push(LoopRule {
+                    a,
+                    b,
+                    weight_milli: scaled(l.weight.unwrap_or(LOOP_WEIGHT), 1e3).unwrap_or(u32::MAX),
+                    max_area_um2: l.max_area_mm2.and_then(|m| scaled(m, 1e6)),
+                }),
+                _ => warnings.push(format!("loop rule {index} matched no two distinct nets")),
+            }
         }
     }
 
@@ -739,6 +800,7 @@ impl RuleSet {
         }
         self.apply_matches(board, &mut warnings);
         self.apply_pairs(board, &mut warnings);
+        self.apply_loops(board, &mut warnings);
         if let Some(r) = &self.routing {
             let p = &mut board.policy;
             p.auto_pairs = r.auto_pairs.unwrap_or(p.auto_pairs);

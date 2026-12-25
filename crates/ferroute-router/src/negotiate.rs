@@ -62,6 +62,71 @@ pub struct NetJob {
     pub detour_cap: bool,
     /// Routing tier of the net (`policy::criticality`): 0 = first.
     pub tier: u8,
+    /// Nets whose traces this one should stay beside (`[[loop]]`).
+    pub beside: Vec<Beside>,
+}
+
+/// A net whose trace another should stay beside.
+#[derive(Clone, Debug)]
+pub struct Beside {
+    pub net: NetId,
+    /// Price of a step per mm of distance, in steps.
+    pub weight: f32,
+    /// Planar nodes along the traces it has on the board already.
+    pub fixed: Vec<u32>,
+}
+
+/// Farther than this from its partner a trace pays no more (mm).
+const BESIDE_MAX_MM: f32 = 10.0;
+
+/// What each planar node costs job `j` for its distance to the traces of the nets it should
+/// stay beside; `None` when there are none, or none has a trace yet.
+fn near_field(grid: &Grid, jobs: &[NetJob], routes: &[NetRoute], j: usize) -> Option<Vec<f32>> {
+    let mut out: Option<Vec<f32>> = None;
+    #[allow(clippy::cast_precision_loss)]
+    let pitch_mm = grid.pitch as f32 / 1e6;
+    let (nx, ny) = (grid.nx as usize, grid.ny as usize);
+    for b in &jobs[j].beside {
+        let mut wave = b.fixed.clone();
+        for (_, r) in jobs.iter().zip(routes).filter(|(o, _)| o.net == b.net) {
+            wave.extend(r.paths.iter().flatten().map(|&n| grid.planar(n)));
+        }
+        if wave.is_empty() {
+            continue;
+        }
+        // Breadth-first over the eight neighbours: Chebyshev distance.
+        let far = b.weight * BESIDE_MAX_MM;
+        let mut pay = vec![far; nx * ny];
+        let mut seen = vec![false; nx * ny];
+        let mut d = 0.0f32;
+        while !wave.is_empty() && d * pitch_mm < BESIDE_MAX_MM {
+            let mut next = Vec::new();
+            for &n in &wave {
+                let n = n as usize;
+                if std::mem::replace(&mut seen[n], true) {
+                    continue;
+                }
+                pay[n] = d * pitch_mm * b.weight;
+                let (x, y) = (n % nx, n / nx);
+                for v in y.saturating_sub(1)..=(y + 1).min(ny - 1) {
+                    for u in x.saturating_sub(1)..=(x + 1).min(nx - 1) {
+                        if !seen[v * nx + u] {
+                            next.push(u32::try_from(v * nx + u).unwrap_or(u32::MAX));
+                        }
+                    }
+                }
+            }
+            next.sort_unstable();
+            next.dedup();
+            wave = next;
+            d += 1.0;
+        }
+        match &mut out {
+            Some(sum) => sum.iter_mut().zip(&pay).for_each(|(a, b)| *a += b),
+            None => out = Some(pay),
+        }
+    }
+    out
 }
 
 /// Longest accepted high-speed connection, as a multiple of its octile span ...
@@ -139,6 +204,9 @@ pub struct NegotiationConfig {
     pub pour: Option<crate::pour::PourCosts>,
     /// Batched frozen-snapshot mode ([`crate::batch`]); `None` = per-net A*.
     pub batch: Option<crate::batch::BatchConfig>,
+    /// A net in conflict at the end keeps the connections that are not (see
+    /// [`crate::RouterConfig::keep_branches`]).
+    pub keep_branches: bool,
     /// Stops the negotiation before its next iteration once expired.
     pub deadline: crate::deadline::Deadline,
 }
@@ -151,7 +219,11 @@ pub struct NegotiationStats {
     pub max_batch: u32,
     pub searches: u64,
     pub overused_after_negotiation: usize,
+    /// Nets that lost all their paths to other nets after negotiation, ...
     pub ripped_for_legality: usize,
+    /// ... and those that lost only the connections in conflict.
+    #[serde(default)]
+    pub trimmed_for_legality: usize,
     /// Up to 32 lattice sites `(i, j, layer)` still overused after negotiation.
     pub overused_sites: Vec<(u32, u32, u32)>,
     /// Nets whose route was shortened / straightened by the smoothing pass.
@@ -425,7 +497,10 @@ fn unusable_breakout(stubs: &[Stub], clash: &[Vec<u32>], used: &[u32], s: Option
     let (pad, dir) = (stubs[s as usize].pad, stubs[s as usize].dir);
     used.iter().any(|&u| {
         u != s
-            && ((stubs[u as usize].pad == pad && stubs[u as usize].dir == dir)
+            && ((stubs[u as usize].pad == pad
+                && stubs[u as usize].dir == dir
+                && !stubs[u as usize].tap
+                && !stubs[s as usize].tap)
                 || clash[s as usize].contains(&u))
     })
 }
@@ -515,6 +590,7 @@ fn route_one(
     pres_fac: f32,
     vm: &ViaModel,
     pour: Option<&crate::pour::PourCosts>,
+    near: Option<&[f32]>,
     own_prev: Option<&NetRoute>,
 ) -> (NetRoute, u64, crate::batch::BatchStats) {
     // Batched mode (`own_prev` = the net's route in the frozen snapshot): search against
@@ -549,6 +625,7 @@ fn route_one(
         rh_offs: &rh_offs,
         vm,
         pour: pour.map(|c| crate::pour::PourView::new(c, job.net)),
+        near,
         via_gap: u8::try_from((2 * plan.rh + 1).min(7)).unwrap_or(7),
         layer_mul: &job.layer_mul,
         hist_scale: job.cong_scale.max(0.0),
@@ -662,9 +739,13 @@ fn route_one(
         let penalty = |st: Option<u32>| {
             st.filter(|s| !used_stubs.contains(s)).map_or(0.0, |s| {
                 let stub = &stubs[s as usize];
-                // A via-in-pad break-out is priced like any other via.
+                // A via in a pad costs a via, and more if it must be filled and capped.
                 stub_penalty(&stub_costs, stub.bend, stub.kink)
-                    + if stub.is_via() { job.costs.via } else { 0.0 }
+                    + match (stub.is_via(), stub.capped) {
+                        (false, _) => 0.0,
+                        (true, false) => job.costs.via,
+                        (true, true) => job.costs.via * job.costs.pad_via,
+                    }
             })
         };
         let sources = if !job.plane.is_empty() {
@@ -750,6 +831,36 @@ fn route_one(
     (route, searches, bstats)
 }
 
+/// Does a path of `paths` start or end at `node`?
+fn ends_at(paths: &[Vec<NodeIdx>], node: NodeIdx) -> bool {
+    paths.iter().any(|p| p[0] == node || p[p.len() - 1] == node)
+}
+
+/// The paths of `r` that stay when those in conflict go: `clash` judges a path with the
+/// stubs at its ends. A path that branched off one that goes hangs in the air, so it goes
+/// too, unless it starts at a pad.
+fn clear_paths(
+    job: &NetJob,
+    r: &NetRoute,
+    snode: &[NodeIdx],
+    clash: impl Fn(Vec<NodeIdx>, Vec<u32>) -> bool,
+) -> Vec<Vec<NodeIdx>> {
+    let at_pad = |n: NodeIdx| {
+        r.stubs.iter().any(|&s| snode[s as usize] == n)
+            || job.islands.iter().flatten().any(|t| t.stub.is_none() && t.node == n)
+    };
+    let mut kept: Vec<Vec<NodeIdx>> = Vec::new();
+    for p in &r.paths {
+        let used = r.stubs.iter().copied();
+        let used = used.filter(|&s| ends_at(std::slice::from_ref(p), snode[s as usize]));
+        let held = at_pad(p[0]) || kept.iter().any(|k| k.contains(&p[0]));
+        if held && !clash(p.clone(), used.collect()) {
+            kept.push(p.clone());
+        }
+    }
+    kept
+}
+
 /// Runs PathFinder. Returns one route per job (empty and `complete = false` for nets
 /// that had to be dropped) and statistics. Post-condition (INV-ROUTE-1): no base node of
 /// one net lies in a ring of another net, and no hole-channel cell holds two vias.
@@ -787,6 +898,19 @@ pub fn negotiate(
         for (m, job) in margins.iter_mut().zip(jobs) {
             if pour.has_gap(grid, job.net, inflate(job.tbox, *m, grid)) {
                 *m = (*m).max(crate::pour::way_round(grid));
+            }
+        }
+    }
+    // A net that should stay beside another sees the way over to it.
+    for (m, job) in margins.iter_mut().zip(jobs) {
+        for b in &job.beside {
+            let (i0, j0, i1, j1) = job.tbox;
+            let boxes = jobs.iter().filter(|o| o.net == b.net).map(|o| o.tbox);
+            let fixed = b.fixed.iter().map(|n| (n % grid.nx, n / grid.nx));
+            for (a0, b0, a1, b1) in boxes.chain(fixed.map(|(i, j)| (i, j, i, j))) {
+                let away = [i0.saturating_sub(a0), j0.saturating_sub(b0)];
+                let away = away.into_iter().chain([a1.saturating_sub(i1), b1.saturating_sub(j1)]);
+                *m = (*m).max(away.max().unwrap_or(0) + cfg.margin);
             }
         }
     }
@@ -862,6 +986,7 @@ pub fn negotiate(
             let results: Vec<(NetRoute, u64, crate::batch::BatchStats)> = batch
                 .par_iter()
                 .map(|&j| {
+                    let near = near_field(grid, jobs, &routes, j);
                     route_one(
                         grid,
                         legal,
@@ -873,6 +998,7 @@ pub fn negotiate(
                         pres_fac,
                         &cfg.vm,
                         cfg.pour.as_ref(),
+                        near.as_deref(),
                         cfg.batch.map(|_| &routes[j]),
                     )
                 })
@@ -928,12 +1054,37 @@ pub fn negotiate(
         .take(32)
         .map(|n| grid.coords(u32::try_from(n).unwrap_or(u32::MAX)))
         .collect();
-    // Legalisation: drop lowest-priority conflicting nets until no resource is shared.
+    // Legalisation: from the lowest priority up, conflicting nets give up their routes, or
+    // only the connections in conflict (and those that hang on them), until no resource is
+    // shared.
     for &j in order.iter().rev() {
-        if !routes[j].paths.is_empty() && conflicts(&st, grid, plan, &routes[j]) {
-            let old = std::mem::take(&mut routes[j]);
-            commit(&mut st, grid, plan, &old, -1);
+        if routes[j].paths.is_empty() || !conflicts(&st, grid, plan, &routes[j]) {
+            continue;
+        }
+        let (job, old) = (&jobs[j], std::mem::take(&mut routes[j]));
+        let sized = |r: &mut NetRoute| {
+            reserve(grid, plan, &cfg.vm, &legal[job.class], job.net, job.class, stubs, r);
+        };
+        let mut left = old.clone();
+        left.paths = clear_paths(job, &old, &st.snode, |path, used| {
+            if !cfg.keep_branches {
+                return true;
+            }
+            let mut one = NetRoute { paths: vec![path], stubs: used, ..NetRoute::default() };
+            sized(&mut one);
+            conflicts(&st, grid, plan, &one)
+        });
+        left.stubs.retain(|&s| ends_at(&left.paths, st.snode[s as usize]));
+        left.complete = false;
+        sized(&mut left);
+        commit(&mut st, grid, plan, &old, -1);
+        commit(&mut st, grid, plan, &left, 1);
+        if left.paths.is_empty() || conflicts(&st, grid, plan, &left) {
+            commit(&mut st, grid, plan, &left, -1);
             stats.ripped_for_legality += 1;
+        } else {
+            stats.trimmed_for_legality += 1;
+            routes[j] = left;
         }
     }
     // Smoothing: straighten each route on the lattice; keep only conflict-free results.
@@ -947,6 +1098,7 @@ pub fn negotiate(
                 routes[j].paths.iter().flat_map(|p| [p[0], p[p.len() - 1]]).collect();
             let heads = used_stub_heads(job, &routes[j]);
             let head_at = |n: NodeIdx| heads.iter().find(|&&(m, _)| m == n).map(|&(_, h)| h);
+            let near = near_field(grid, jobs, &routes, j);
             let mut cand = routes[j].clone();
             cand.paths = routes[j]
                 .paths
@@ -962,6 +1114,7 @@ pub fn negotiate(
                         head_at(p[0]).map(Dir8::opposite),
                         head_at(p[p.len() - 1]),
                         cfg.pour.as_ref().map(|c| crate::pour::PourView::new(c, job.net)),
+                        near.as_deref(),
                     )
                 })
                 .collect();

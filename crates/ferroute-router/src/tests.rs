@@ -42,6 +42,91 @@ fn routes_two_resistors() {
     assert_clean_and_complete(&board, &out, true);
 }
 
+/// One layer: `B` crosses the board from edge to edge, so `A` cannot reach its third pad.
+/// The connection in conflict goes, the one between the other two pads stays.
+#[test]
+fn a_conflict_costs_only_the_connection_in_conflict() {
+    let mut b = BoardBuilder::new(mm(40), mm(20), 1);
+    let (a, w) = (b.net("A"), b.net("B"));
+    for (name, x, y, net) in [
+        ("A1", 50, 50, a),
+        ("A2", 80, 150, a),
+        ("A3", 350, 100, a),
+        ("B1", 200, 9, w),
+        ("B2", 200, 191, w),
+    ] {
+        let shape = ferroute_board::PadShape::Rect { w: 1_000_000, h: 1_000_000 };
+        let pad = ferroute_board::builder::PadSpec {
+            number: "1".into(),
+            local_pos: Point::new(0, 0),
+            shape,
+            drill: None,
+            net,
+        };
+        b.footprint(name, pt10(x, y), 0.0, ferroute_board::Side::Front, &[pad]);
+    }
+    let board = b.build();
+    let cfg = RouterConfig {
+        order_rounds: 0,
+        lns: crate::lns::LnsConfig { rounds: 0, ..Default::default() },
+        ..exact_cfg()
+    };
+    let out = route(&board, &cfg).expect("route");
+    assert_eq!(out.edit.new_tracks.iter().filter(|t| t.net == a).count(), 0);
+    let out = crate::lns::add_branches(&board, &cfg, out).expect("branches");
+    assert_clean_and_complete(&board, &out, false);
+    let mut after = board;
+    after.apply(&out.edit);
+    let open = check(&after, &DrcConfig::default()).connectivity.unconnected;
+    assert_eq!(open.iter().map(|u| u.net).collect::<Vec<_>>(), [a], "{:?}", out.stats);
+}
+
+/// A trace of the net passes 10 mm from its open pad, its other pads are 18 mm away: the new
+/// trace ends on the old one, square to it, on all sides of the board and for a slanted trace.
+#[test]
+fn a_new_trace_joins_an_existing_one() {
+    for slant in [0, 100] {
+        let mut b = BoardBuilder::new(mm(40), mm(30), 2);
+        let a = b.net("A");
+        let shape = ferroute_board::PadShape::Rect { w: 1_000_000, h: 1_000_000 };
+        for (name, x, y) in [("A1", 50, 50), ("A2", 350, 50 + 2 * slant), ("A3", 200, 150 + slant)]
+        {
+            let pad = ferroute_board::builder::PadSpec {
+                number: "1".into(),
+                local_pos: Point::new(0, 0),
+                shape: shape.clone(),
+                drill: None,
+                net: a,
+            };
+            b.footprint(name, pt10(x, y), 0.0, ferroute_board::Side::Front, &[pad]);
+        }
+        let mut board = b.build();
+        // Level, a 45° rise, level.
+        let bends =
+            [(50, 50), (200 - slant, 50), (200 + slant, 50 + 2 * slant), (350, 50 + 2 * slant)];
+        for w in bends.windows(2).filter(|w| w[0] != w[1]) {
+            let (from, to) = (pt10(w[0].0, w[0].1), pt10(w[1].0, w[1].1));
+            let t = ferroute_board::Track {
+                net: a,
+                layer: ferroute_board::LayerId(0),
+                start: from,
+                end: to,
+                width: board.rules.classes[0].track_width,
+                origin: ferroute_board::Origin::Existing,
+                locked: false,
+            };
+            board.tracks.push(t);
+        }
+        let out = route(&board, &exact_cfg()).expect("route");
+        assert_clean_and_complete(&board, &out, true);
+        let nm: f64 = out.edit.new_tracks.iter().map(|t| t.start.dist(t.end)).sum();
+        assert!(nm < 11e6, "slant {slant}: {:.1} mm: {:?}", nm / 1e6, out.edit.new_tracks);
+        let mut after = board.clone();
+        after.apply(&out.edit);
+        assert_eq!(ferroute_drc::quality::acute_angles(&after).len(), 0);
+    }
+}
+
 #[test]
 fn crossing_nets_use_vias_on_two_layers() {
     // Four parts in a square with nets crossing diagonally: on one layer the two nets

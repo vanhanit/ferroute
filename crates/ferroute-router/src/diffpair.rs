@@ -21,6 +21,7 @@
 //! the ordinary router (two independent nets) and reported.
 
 use crate::access::entry_dirs;
+use crate::deadline::Deadline;
 use crate::legality::{ClassGeom, Obstacles, allows};
 use crate::pairgeom::{Fan, MAX_STAGGER, fan, offset_polyline, simplify};
 use crate::pairsec::{self, PadNode};
@@ -476,6 +477,8 @@ struct Geom {
     doors: Vec<(Rect, LayerId)>,
     /// Search the centre-line gridless (topological core) instead of on the private lattice.
     gridless: bool,
+    /// Once expired, no further search is started.
+    stop: Deadline,
 }
 
 /// A fully built candidate, not yet verified.
@@ -1045,14 +1048,15 @@ pub fn route_pairs(
     pitch: Coord,
     only: Option<&[NetId]>,
 ) -> PairStage {
-    route_pairs_with(board, layers, pitch, only, PairSearch::default())
+    route_pairs_with(board, layers, pitch, only, PairSearch::default(), &Deadline::never())
 }
 
 /// [`route_pairs`] with a choice of search. Where pairs fail or lack a section, a
 /// second round routes them first (an earlier pair may have taken their only lane). Both orders
 /// are then tried with earlier pairs paying for the way the later ones would take alone: a lane
 /// may hold both if the first keeps to its edge. Pairs that change layers count as squeezed,
-/// too. The best round wins ([`PairStage::score`]), the earlier one on a tie.
+/// too. The best round wins ([`PairStage::score`]), the earlier one on a tie. Once `stop` has
+/// expired no further pair or round is started: the rest goes to the ordinary router.
 #[must_use]
 pub fn route_pairs_with(
     board: &Board,
@@ -1060,12 +1064,13 @@ pub fn route_pairs_with(
     pitch: Coord,
     only: Option<&[NetId]>,
     search: PairSearch,
+    stop: &Deadline,
 ) -> PairStage {
     let pairs: Vec<DiffPair> = pair_list(board).into_iter().cloned().collect();
     let listed: Vec<usize> = (0..pairs.len()).collect();
     let unknown = vec![Alone::default(); pairs.len()];
     let round = |order: &[usize], alone: &[Alone]| {
-        route_in_order(board, &pairs, order, alone, layers, pitch, only, search)
+        route_in_order(board, &pairs, order, alone, layers, pitch, only, search, stop)
     };
     let mut best = round(&listed, &unknown);
     let mut first = listed.clone();
@@ -1075,7 +1080,7 @@ pub fn route_pairs_with(
     }
     let mut alone = unknown.clone();
     if search.lead_ins {
-        for &k in &listed {
+        for &k in listed.iter().take_while(|_| !stop.expired()) {
             let solo = round(&[k], &unknown);
             alone[k] = Alone { tracks: solo.tracks(), changes_layers: !solo.vias().is_empty() };
         }
@@ -1089,6 +1094,9 @@ pub fn route_pairs_with(
         rounds.extend([(&listed, &alone), (&first, &alone)]);
     }
     for (order, known) in rounds {
+        if stop.expired() {
+            break;
+        }
         let again = round(order, known);
         if again.score() > best.score() {
             best = again;
@@ -1110,6 +1118,7 @@ fn route_in_order(
     pitch: Coord,
     only: Option<&[NetId]>,
     search: PairSearch,
+    stop: &Deadline,
 ) -> PairStage {
     let mut stage = PairStage::default();
     let mut work = board.clone();
@@ -1123,6 +1132,10 @@ fn route_in_order(
         if islands[pair.p.idx()].len() < 2 && islands[pair.n.idx()].len() < 2 {
             continue; // already connected (e.g. by the designer's copper)
         }
+        if stop.expired() {
+            stage.uncoupled.push((k, "the time limit left no time for it".into()));
+            continue;
+        }
         let later = order.iter().skip_while(|&&o| o != k).skip(1).filter(|&&o| wanted(&pairs[o]));
         let mut hints = Hints { changes_layers: alone[k].changes_layers, ..Hints::default() };
         for &o in later {
@@ -1134,7 +1147,7 @@ fn route_in_order(
                 hints.lines.extend(alone[o].tracks.iter().cloned());
             }
         }
-        match route_pair(&work, &islands, pair, layers, pitch, search, hints) {
+        match route_pair(&work, &islands, pair, layers, pitch, search, hints, stop) {
             Ok((copper, report)) => {
                 work = copper.on(&work);
                 stage.coupled.push(CoupledPair {
@@ -1186,6 +1199,7 @@ fn doors(
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn route_pair(
     work: &Board,
     islands: &[Vec<Vec<PadId>>],
@@ -1194,6 +1208,7 @@ fn route_pair(
     pitch: Coord,
     search: PairSearch,
     hints: Hints,
+    stop: &Deadline,
 ) -> Result<(Copper, PairReport), String> {
     let single = |net: NetId| -> Vec<PadId> {
         islands
@@ -1267,11 +1282,16 @@ fn route_pair(
         hints,
         doors: doors(work, islands, pair, spacing / 2 + w / 2),
         gridless: search.centre == CentreSearch::Gridless,
+        stop: stop.clone(),
     };
     let ends: Vec<End> = nodes.iter().map(|&n| End::of_pads(work, n)).collect();
     let mut why = "no legal coupled route".to_owned();
     let mut fans = None;
     for order in pairsec::orders(work, &nodes) {
+        if stop.expired() {
+            "the time limit left no time for it".clone_into(&mut why);
+            break;
+        }
         match route_chain(work, pair, &g, &on, &order.iter().map(|&i| &ends[i]).collect::<Vec<_>>())
         {
             Ok(copper) => {
@@ -1313,7 +1333,7 @@ fn route_pair(
         }
     }
     let keep = fans.as_ref().is_some_and(|f| f.0.vias.is_empty() || g.hints.changes_layers);
-    if !search.lead_ins || keep {
+    if !search.lead_ins || keep || stop.expired() {
         return fans.ok_or(why);
     }
     // No fan fits at one of the ends, or only one that leads to a layer change: trunks with

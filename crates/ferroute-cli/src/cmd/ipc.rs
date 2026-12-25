@@ -171,6 +171,7 @@ pub fn run(c: &IpcCommand) -> Result<ExitCode> {
                 fail_on_incomplete: false,
                 allow_incomplete: true,
                 seeds: super::route::SeedsSpec::Count(1),
+                finish: false,
                 time_limit: None,
                 seed_timeout: None,
                 rules: rules.clone(),

@@ -505,6 +505,9 @@ pub(super) fn section(
                 continue;
             }
             for &layer in &on {
+                if g.stop.expired() {
+                    return None;
+                }
                 let seen = Cell::new(false);
                 let leader = Leader { obs: &obs, pair, g, layer, reach, near, stuck: seen };
                 if let Some(copper) = on_layer(work, ends, &leader) {
@@ -553,6 +556,9 @@ fn on_layer(work: &Board, ends: [&End; 2], leader: &Leader<'_>) -> Option<Copper
         let mut bans = [Vec::new(), Vec::new()];
         let mut verified = 0;
         for _ in 0..ATTEMPTS {
+            if g.stop.expired() {
+                break;
+            }
             let Some(centre) = trunks.search(&bans) else { break };
             let last = centre.len() - 1;
             let (Some(da), Some(db)) =

@@ -84,6 +84,7 @@ fn instance(seed: u64) -> Instance {
         bend90: 0.5 + r.below(4) as f32 * 0.5,
         via_turn: r.below(3) as f32,
         kink: 5.0,
+        pad_via: 1.0,
     };
     let node = |r: &mut Rng| {
         grid.idx(
@@ -171,6 +172,7 @@ fn ctx<'a>(x: &'a Instance, o: &'a Offsets) -> Ctx<'a> {
         rh_offs: &o.rh,
         vm: &o.vm,
         pour: None,
+        near: None,
         via_gap: 3,
         layer_mul: &x.layer_mul,
         hist_scale: 1.0,

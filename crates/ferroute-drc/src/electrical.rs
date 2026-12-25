@@ -7,7 +7,8 @@
 //! * [`crosstalk`]: fast traces that run side by side for long;
 //! * [`impedance`]: pairs and nets far from the impedance they need;
 //! * [`decoupling`]: supply pins of ICs far from a decoupling capacitor, and capacitors far
-//!   from the vias to their planes.
+//!   from the vias to their planes;
+//! * [`loops`]: the area between a signal and its return trace.
 //!
 //! The estimates are first-order rules of thumb with their formula in each module, meant to
 //! rank and locate problems; only the impedance comes from a field solver.
@@ -15,6 +16,7 @@
 pub mod crosstalk;
 pub mod decoupling;
 pub mod impedance;
+pub mod loops;
 pub mod planes;
 pub mod reference;
 
@@ -48,6 +50,8 @@ pub enum Check {
     Impedance,
     /// A supply pin without a capacitor close by.
     Decoupling,
+    /// Area between a signal and its return trace (`[[loop]]`).
+    LoopArea,
 }
 
 impl Check {
@@ -60,6 +64,7 @@ impl Check {
             Self::Crosstalk => "crosstalk",
             Self::Impedance => "impedance",
             Self::Decoupling => "decoupling",
+            Self::LoopArea => "loop-area",
         }
     }
 }
@@ -147,6 +152,13 @@ fn has_token(name: &str, tokens: &[&str]) -> bool {
     up.split(|c: char| !c.is_ascii_alphanumeric()).any(|t| tokens.contains(&t))
 }
 
+/// What the return paths of a routed board cost (µm): fast nets' traces without a reference
+/// plane ([`reference::plane_gap_um`]) and the loops of `[[loop]]` rules ([`loops::loop_um`]).
+#[must_use]
+pub fn return_path_um(board: &Board) -> u64 {
+    reference::plane_gap_um(board) + loops::loop_um(board)
+}
+
 /// Runs every check; findings are ordered by level, check, net and place.
 #[must_use]
 pub fn audit(board: &Board, cfg: &AuditConfig) -> Vec<Finding> {
@@ -155,6 +167,7 @@ pub fn audit(board: &Board, cfg: &AuditConfig) -> Vec<Finding> {
     out.extend(crosstalk::check(board, &planes, cfg));
     out.extend(impedance::check(board, &planes, cfg));
     out.extend(decoupling::check(board, &planes, cfg));
+    out.extend(loops::check(board, cfg));
     out.sort_by_key(|f| (f.level, f.check, f.net, f.at.x, f.at.y));
     out
 }

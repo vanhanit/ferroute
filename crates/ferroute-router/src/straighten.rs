@@ -20,7 +20,7 @@
 
 use crate::access::{entry_dirs, octilinear_paths};
 use ferroute_board::{Board, BoardEdit, LayerId, LayerSet, NetId, PadId, Track};
-use ferroute_drc::electrical::reference::Exposure;
+use ferroute_drc::electrical::{loops::Loops, reference::Exposure};
 use ferroute_drc::quality::{ViaTrace, avoidable_pad_bend, is_sliver, polylines_jog, wrap_hit};
 use ferroute_drc::{BucketGrid, CopperItem, DrcConfig, ItemRef, check, copper_items};
 use ferroute_geom::{Coord, Hull, Point, Rect, orient};
@@ -212,6 +212,7 @@ pub(crate) struct Statics<'a> {
     pub(crate) via_lines: bool,
     /// Reference gaps of fast nets: no shortcut may lengthen them.
     exposure: Option<Exposure<'a>>,
+    loops: Option<Loops<'a>>,
 }
 
 /// The segment window being replaced and what is exempt from the same-net checks.
@@ -348,15 +349,26 @@ impl<'a> Statics<'a> {
             relaxed: false,
             via_lines: true,
             exposure: Exposure::of(base),
+            loops: Loops::with(base, edit),
         }
     }
 
-    /// Does `cand` run farther without a reference plane than `old`, which it replaces?
+    /// Does `cand` run farther without a reference plane than `old`, which it replaces, or
+    /// farther from the return trace of its net than it saves in length?
     pub(crate) fn exposes(&self, ch: &Chain, old: &[Point], cand: &[Point]) -> bool {
-        self.exposure.as_ref().is_some_and(|x| {
-            let bare = x.bare(ch.net, ch.layer, cand);
-            bare > 0.0 && bare > x.bare(ch.net, ch.layer, old)
-        })
+        let opens = self.loops.as_ref().is_some_and(|l| {
+            let cost = |pts: &[Point]| {
+                let segs: Vec<(Point, Point)> = pts.windows(2).map(|w| (w[0], w[1])).collect();
+                segs.iter().map(|s| s.0.dist(s.1)).sum::<f64>() + l.price(ch.net, &segs)
+            };
+            let apart = l.price(ch.net, &cand.windows(2).map(|w| (w[0], w[1])).collect::<Vec<_>>());
+            apart > 0.0 && cost(cand) > cost(old) + 1.0
+        });
+        opens
+            || self.exposure.as_ref().is_some_and(|x| {
+                let bare = x.bare(ch.net, ch.layer, cand);
+                bare > 0.0 && bare > x.bare(ch.net, ch.layer, old)
+            })
     }
 
     /// Counts a slide must leave alone: slivers, near-pad bends, bends, right angles, pad

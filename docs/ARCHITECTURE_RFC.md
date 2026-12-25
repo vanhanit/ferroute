@@ -524,7 +524,7 @@ option.
 | **INV-DRC-1** | DRC decisions are exact and shapes are convex *supersets* of true copper ⇒ clean report implies clean design | Exact predicates; proptests vs float away from the boundary; bucketed == brute force |
 | **INV-DRC-2** | Our oracle agrees with KiCad's | CI lane runs `kicad-cli pcb drc` (KiCad 10.0.8) on every routed fixture |
 | **INV-ROUTE-1** | *Lattice separation theorem* (below): no base node of one net in a ring of another ⇒ inter-net clearance holds | `debug_assert` + `routing_never_introduces_violations` proptest (400 dense boards in stress mode) |
-| **INV-EDIT-1** | Edits are additive (never delete/modify existing copper) and only move `Movable` footprints within bounds | `BoardEdit::check_invariants`, re-checked by the KiCad writer |
+| **INV-EDIT-1** | Edits are additive (existing copper goes only on request: `--ripup-*`, `--finish`) and only move `Movable` footprints within bounds | `BoardEdit::check_invariants`, re-checked by the KiCad writer |
 | **INV-PLACE-1** | Locked/Fixed footprints never move; hard constraints always hold | Nudger proptest |
 | **INV-PLACE-3** | Each moved coordinate lands on the absolute placement grid; an unmoved one keeps its value | `moved_coordinates_land_on_the_placement_grid` |
 | **INV-ROUTE-2** | Every connection terminates at the pad centre, enters along a pad axis (side midpoint) or 0/45/90° line for circular pads, and every segment is 0°/45°/90° | `tracks_terminate_at_pad_centres_and_stay_octilinear` |

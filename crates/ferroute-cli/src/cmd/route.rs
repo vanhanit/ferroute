@@ -118,6 +118,12 @@ pub struct RouteArgs {
     /// lowest seed). `1` = a single run with --seed. `--threads` is the total budget.
     #[arg(long, default_value = "1", value_parser = parse_seeds_spec)]
     pub seeds: SeedsSpec,
+    /// Finish a routed board: work only on the connections still open. Each is routed round
+    /// the copper on the board; where there is no way, the few nets beside it are routed
+    /// again (never locked copper, pairs or length-ruled nets). Everything else stays as it
+    /// is, and the board only changes if more connections are complete in the end.
+    #[arg(long, conflicts_with_all = ["allow_move", "ripup_all", "ripup_nets"])]
+    pub finish: bool,
     /// Wall-time budget of the whole run (`90s`, `15m`, `2h`; a bare number is seconds).
     /// When it runs out, every seed finishes its current step and the best result found so
     /// far is written (`timed_out` in the report). Off by default.
@@ -400,6 +406,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
     let mut board = kb.board;
     let mut via_in_pad = a.allow_via_in_pad;
     let mut via_in_pad_budget: Option<u32> = None;
+    let mut via_in_pad_cost = None;
     let mut via_in_exposed_pads = !a.no_via_in_exposed_pads;
     let mut via_in_test_pads = !a.no_via_in_test_pads;
     let mut teardrops = a.teardrops;
@@ -418,6 +425,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
         let rules = parse_rules(&text).with_context(|| format!("in {}", path.display()))?;
         via_in_pad |= rules.via_in_pad();
         via_in_pad_budget = rules.via_in_pad_budget();
+        via_in_pad_cost = rules.via_in_pad_cost();
         via_in_exposed_pads &= rules.via_in_exposed_pads();
         via_in_test_pads &= rules.via_in_test_pads();
         if a.via_types.is_empty()
@@ -451,7 +459,11 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
         Some(s)
     };
     let policy = resolve_pour_policy(a.keep_pour_net_copper, rules_pour_nets);
-    let scope = resolve_ripup(a.ripup_all, &a.ripup_nets, &rules_ripup).context("--ripup-nets")?;
+    let scope = if a.finish {
+        RipupScope::None // the rules file's rip-up is for full runs
+    } else {
+        resolve_ripup(a.ripup_all, &a.ripup_nets, &rules_ripup).context("--ripup-nets")?
+    };
     let rip = ripup_with(&board, &scope, policy);
     if !rip.scope.is_none() {
         out(&format!(
@@ -515,6 +527,8 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
             accel: a.accel.into(),
             via_in_pad,
             via_in_pad_budget,
+            via_in_pad_cost: via_in_pad_cost
+                .map_or(RouterConfig::default().via_in_pad_cost, |x| x as f32),
             via_in_exposed_pads,
             via_in_test_pads,
             via_policy,
@@ -540,6 +554,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
         return_vias: !a.no_return_vias,
         capacitor_vias: !a.no_capacitor_vias,
         spread: !a.no_spread,
+        only_open: a.finish,
         fill: match a.fill {
             FillArg::Refill => ferroute_engine::FillMode::Refill,
             FillArg::Generate => ferroute_engine::FillMode::Generate,
@@ -566,10 +581,13 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
             res.metrics.introduced_violations
         );
     }
+    // With --finish the run itself chose the copper that gave way.
+    let (removed, scope) =
+        if a.finish { (&res.removed, &RipupScope::All) } else { (&rip.removed, &rip.scope) };
     doc.apply_edit_removing(
         &res.policy_board,
         &res.edit,
-        &Removal { original: &board, removed: &rip.removed, scope: &rip.scope },
+        &Removal { original: &board, removed, scope },
         used_seed,
     )
     .context("applying edit to the KiCad document")?;
@@ -629,6 +647,9 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
     for (t, n, nets) in &tiers {
         let what = if *t <= 1 { "CRITICAL OPEN" } else { "open" };
         out(&format!("{what}: tier {t}: {n} connection(s) on {}", nets.join(", ")));
+    }
+    for o in &res.open {
+        out(&format!("open: {}", o.describe(&res.board_after)));
     }
     if !seed_table.is_empty() {
         out(&format!("seed portfolio ({} seeds), best seed {used_seed}:", seed_table.len()));
@@ -691,6 +712,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
             "complete": complete, "open_connections": m.connections_missing,
             "open_nets": failed, "seeds": seed_table, "best_seed": used_seed,
             "timed_out": res.timed_out,
+            "open_reasons": res.open.iter().map(|o| json!({"why": o, "text": o.describe(&res.board_after)})).collect::<Vec<_>>(),
             "open_by_tier": tiers.iter().map(|(t, n, nets)| json!({"tier": t, "connections_missing": n, "nets": nets})).collect::<Vec<_>>(),
             "lns_rounds_run": res.rounds, "via_in_pad": via_in_pad_count, "test_pad_vias": test_pad_vias,
             "via_kinds": via_kinds_json(&kinds),

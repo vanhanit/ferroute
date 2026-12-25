@@ -108,6 +108,26 @@ is left unrouted; the partial board is still written. `--allow-incomplete` resto
 the best result (complete, fewer open connections, fewer DRC issues, lower wire+via cost,
 lowest seed); `--threads` is the total budget and the result does not depend on it.
 
+`--time-limit 60s` stops every optional stage when the time is up. The current step still
+finishes, then the pours are refilled and the result is checked, so expect some more seconds
+on a large board.
+
+Every connection that stays open comes with its reason (`open: …` lines, `open_reasons` in the
+report): the nets whose traces are in the way, no room between pads, locked copper and rules,
+room that would cut a pour in two, or no time left.
+
+Finish a board that is nearly done:
+
+```bash
+ferroute route board.kicad_pcb -o out.kicad_pcb --finish
+```
+
+`--finish` works on the open connections only. It first routes them round the existing copper;
+where that fails, it takes up the traces that cross a small window round the gap and routes
+them again together with the open connection. Locked copper, parts, differential pairs and
+length-matched nets stay as they are, a net keeps every trace that did not have to move, and
+the old copper stays unless more connections are complete in the end.
+
 Re-route from scratch, or only some nets (existing copper is otherwise kept as-is):
 
 ```bash
@@ -190,6 +210,14 @@ A `[[match]]` with `by = "delay"` equalises propagation delay instead of length 
 are slower, vias add barrel delay): give its spread as `skew_ps` (not `skew_mm`); optional
 `[stackup] board_thickness_mm` (default 1.6) sets the via barrel length.
 
+A `[[loop]]` keeps a signal and its return trace side by side, so they enclose little area and
+pick up little noise: `nets = ["SHUNT+", "SHUNT-"]`. `weight` (default 0.5) is what a trace pays
+per mm of distance to the other, as a multiple of its length; `ferroute check` reports the
+area and warns above `max_area_mm2`.
+
+With `[routing] via_in_pad = true`, a via inside a pad costs three ordinary vias; change that
+with `via_in_pad_cost`.
+
 Selectors are `nets` / `classes` globs. Later rules override only the fields they set.
 Every net/reference pattern list (rules `nets`/`classes`, `--ripup-nets`, `[routing] ripup`,
 `--movable`, `--exclude`) supports `*`, `?` and negation: a leading `!` excludes. A name matches
@@ -213,7 +241,7 @@ ferroute check board.kicad_pcb --fail-on warning      # exit status 1, for CI
 | Group | What |
 |---|---|
 | **error** | A rule is broken: DRC, `.kicad_dru`, track width for the current, length, skew, via limits |
-| **warning** | Likely a problem: open connections; a fast net without a reference plane or across a plane split, without a way for the return current at a layer change, or with 10 % crosstalk or more; a supply pin whose net has no capacitor; pair gap drift; a pair more than 10 % off its `zdiff_ohm`, a net more than 10 % off its `impedance_ohm`; too few vias for the current of a pour |
+| **warning** | Likely a problem: open connections; a fast net without a reference plane or across a plane split, without a way for the return current at a layer change, or with 10 % crosstalk or more; a supply pin whose net has no capacitor; pair gap drift; a `[[loop]]` over its `max_area_mm2`; a pair more than 10 % off its `zdiff_ohm`, a net more than 10 % off its `impedance_ohm`; too few vias for the current of a pour |
 | **note** | Worth a look: the same on nets that are fast only by their name; gaps where the board forbids pours; crosstalk from 5 %; capacitors more than 3 mm from their pin or 1.5 mm from the via to their plane; USB pairs more than 10 % off 90 Ω, Ethernet, HDMI and LVDS pairs off 100 Ω; DFM |
 
 Nets count as fast when they have a frequency (≥ 50 MHz) or impedance rule, belong to a

@@ -47,6 +47,8 @@ pub struct Ctx<'a> {
     pub all_layers: LayerSet,
     pub costs: Costs,
     pub relax_rounds: u32,
+    /// No further relaxation round starts once it has expired.
+    pub deadline: &'a crate::deadline::Deadline,
     pub max_pops: usize,
 }
 
@@ -1179,6 +1181,9 @@ pub fn realize(ctx: &Ctx<'_>, space: &mut Space<'_>, conns: &[Conn]) -> Realised
     // 3. Relaxation: re-realise each wire against all others; keep cheaper results.
     let complete = !st.failed.iter().any(|&f| f);
     for _ in 0..ctx.relax_rounds {
+        if ctx.deadline.expired() {
+            break;
+        }
         let mut changed = 0usize;
         let live: Vec<usize> = order
             .iter()

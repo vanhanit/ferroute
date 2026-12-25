@@ -70,6 +70,15 @@ impl Grid {
         n % u32::try_from(self.plane()).unwrap_or(u32::MAX)
     }
 
+    /// Column and row of the node nearest to `p`; `None` outside the lattice.
+    #[must_use]
+    pub fn near(&self, p: Point) -> Option<(u32, u32)> {
+        let of = |v: Coord, n: u32| {
+            u32::try_from((v + self.pitch / 2).div_euclid(self.pitch)).ok().filter(|&k| k < n)
+        };
+        Some((of(p.x - self.origin.x, self.nx)?, of(p.y - self.origin.y, self.ny)?))
+    }
+
     #[must_use]
     pub fn pos_ij(&self, i: u32, j: u32) -> Point {
         Point::new(

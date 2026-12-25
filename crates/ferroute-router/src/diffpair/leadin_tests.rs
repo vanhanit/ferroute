@@ -151,9 +151,17 @@ fn a_trunk_leaves_room_for_a_pair_still_to_come() {
     let nearest = |waiting: &[Point]| {
         let pair = &b.diff_pairs[0];
         let waiting = Hints { pads: waiting.to_vec(), ..Hints::default() };
-        let (copper, _) =
-            route_pair(&b, &islands, pair, &TOP, 450_000, PairSearch::default(), waiting)
-                .expect("routes");
+        let (copper, _) = route_pair(
+            &b,
+            &islands,
+            pair,
+            &TOP,
+            450_000,
+            PairSearch::default(),
+            waiting,
+            &Deadline::never(),
+        )
+        .expect("routes");
         let gap = |t: &Track| Hull::capsule(t.start, t.end, 0).distance(&Hull::disk(at, 0));
         copper.tracks.iter().map(gap).fold(f64::MAX, f64::min)
     };
@@ -166,7 +174,7 @@ fn lead_ins_can_be_switched_off_and_are_reported() {
     let b = walled_fans();
     let with = |lead_ins| {
         let search = PairSearch { lead_ins, ..PairSearch::default() };
-        route_pairs_with(&b, &TOP, 450_000, None, search)
+        route_pairs_with(&b, &TOP, 450_000, None, search, &Deadline::never())
     };
     assert!(with(true).coupled[0].report.lead_ins);
     let off = with(false);
@@ -351,7 +359,14 @@ fn a_way_round_beats_two_via_pairs() {
     let route = |pair: &DiffPair, lead_ins| {
         let b = Board { diff_pairs: vec![pair.clone()], ..board.clone() };
         let search = PairSearch { lead_ins, ..PairSearch::default() };
-        let stage = route_pairs_with(&b, &[LayerId(0), LayerId(1)], 150_000, None, search);
+        let stage = route_pairs_with(
+            &b,
+            &[LayerId(0), LayerId(1)],
+            150_000,
+            None,
+            search,
+            &Deadline::never(),
+        );
         assert_eq!(stage.uncoupled, vec![]);
         (stage.vias().len(), stage.coupled[0].report.uncoupled)
     };

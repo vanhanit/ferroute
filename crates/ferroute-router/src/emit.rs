@@ -156,6 +156,8 @@ mod tests {
             bend: 0,
             kink: false,
             via_radius: 300_000,
+            tap: false,
+            capped: false,
         };
         let site = |i: u32, kind| ViaSite { planar: 5 * grid.nx + i, lo: 0, hi: 3, kind };
         let route = NetRoute {

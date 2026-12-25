@@ -31,13 +31,17 @@ fn cost(
     next: Option<Dir8>,
     c: &Costs,
     pour: Option<PourView<'_>>,
+    near: Option<&[f32]>,
 ) -> Option<f32> {
     let mut total = 0.0f32;
     let mut last = prev;
     for w in nodes.windows(2) {
         let d = step_dir(grid, w[0], w[1])?;
         let len = if d.is_diagonal() { std::f32::consts::SQRT_2 } else { 1.0 };
-        total += len * (1.0 + pour.map_or(0.0, |p| p.bare_pen(w[1])));
+        total += len
+            * (1.0
+                + pour.map_or(0.0, |p| p.bare_pen(w[1]))
+                + near.map_or(0.0, |v| v[grid.planar(w[1]) as usize]));
         total += turn_cost(c, last, d)?;
         last = Some(d);
     }
@@ -165,6 +169,7 @@ pub fn smooth_path(
     start: Option<Dir8>,
     end: Option<Dir8>,
     pour: Option<PourView<'_>>,
+    near: Option<&[f32]>,
 ) -> Vec<NodeIdx> {
     if path.len() < 3 {
         return path.to_vec();
@@ -190,13 +195,15 @@ pub fn smooth_path(
                 continue;
             }
             let next = heading_after(grid, path, j, end);
-            let Some(old) = cost(grid, &path[i..=j], prev, next, costs, pour) else { continue };
+            let Some(old) = cost(grid, &path[i..=j], prev, next, costs, pour, near) else {
+                continue;
+            };
             let mut best: Option<(f32, Vec<NodeIdx>)> = None;
             for cand in candidates(grid, leg, net, path[i], path[j]) {
                 let mut seq = Vec::with_capacity(cand.len() + 1);
                 seq.push(path[i]);
                 seq.extend_from_slice(&cand);
-                if let Some(c) = cost(grid, &seq, prev, next, costs, pour)
+                if let Some(c) = cost(grid, &seq, prev, next, costs, pour, near)
                     && c + 1e-4 < old
                     && best.as_ref().is_none_or(|b| c < b.0)
                 {

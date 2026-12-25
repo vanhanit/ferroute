@@ -853,6 +853,9 @@ fn round(
     let mut stale = 0u32;
     let mut first_over = None;
     for iteration in 1..=cfg.max_iterations.max(1) {
+        if iteration > 1 && cfg.deadline.expired() {
+            break;
+        }
         stats.iterations += 1;
         let p = Params {
             unit: unit * 2.0,
@@ -985,6 +988,7 @@ fn round(
             short: 0,
         },
         relax_rounds: cfg.topo.relax_rounds,
+        deadline: &cfg.deadline,
         max_pops: WIRE_POPS,
     };
     let negotiate_ms = t_neg.elapsed().as_secs_f64() * 1e3;
@@ -1091,7 +1095,7 @@ fn route_own(
         acc_tracks.extend(r.tracks);
         acc_vias.extend(r.vias);
         incomplete = r.incomplete;
-        if incomplete.is_empty() {
+        if incomplete.is_empty() || cfg.deadline.expired() {
             break;
         }
         // A later round that realises little of its sketch will not finish the board:

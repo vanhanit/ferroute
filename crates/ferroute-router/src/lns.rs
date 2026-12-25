@@ -20,7 +20,7 @@ use crate::detour;
 use crate::plan::default_pitch;
 use crate::{RouteError, RouteOutcome, RouterConfig, prepare, route_prepared_if, splitmix64};
 use ferroute_board::{ArcTrack, Board, BoardEdit, LayerSet, NetId, Origin, PadId, Track, Via};
-use ferroute_drc::electrical::reference::plane_gap_um;
+use ferroute_drc::electrical::return_path_um;
 use ferroute_drc::{DrcConfig, check, quality};
 use ferroute_geom::rng::Rng;
 use ferroute_geom::{Coord, Hull, Point, Rect};
@@ -53,6 +53,10 @@ pub struct LnsConfig {
     /// Sideways moves of the window stage: when no window completes more, it goes on from
     /// re-routes that left as many connections open elsewhere, at most this often.
     pub window_sideways: u32,
+    /// Windows only give up the traces that cross them, from junction to junction, instead of
+    /// whole nets, and are routed on a lattice of their surroundings alone.
+    #[serde(default)]
+    pub window_local: bool,
     /// Wall-clock cap of the window stage in ms (0 = off). Off by default: a time cap makes
     /// the result depend on the machine, the window and patience counts do not.
     pub window_time_ms: u64,
@@ -70,6 +74,7 @@ impl Default for LnsConfig {
             window_patience: 8,
             window_max_nets: 12,
             window_sideways: 8,
+            window_local: false,
             window_time_ms: 0,
         }
     }
@@ -159,7 +164,7 @@ pub fn measure(board: &Board, edit: &BoardEdit, failed: &[NetId]) -> Metrics {
         near_pad_bends: quality::near_pad_bends(&after).len(),
         excess_um: detour::excess_um(&detour::net_detours(board, edit), failed),
         wire_um,
-        gap_um: plane_gap_um(&after),
+        gap_um: return_path_um(&after),
     }
 }
 
@@ -773,6 +778,156 @@ pub(crate) fn replan_with(
     Ok(None)
 }
 
+/// The last step for a routing that stays incomplete: whatever single connections of its open
+/// nets fit between the finished copper are added. Negotiation gives up a net as a whole when
+/// one of its connections is in conflict, and the re-routes compare whole nets too. Returns
+/// `out` unless the oracle finds fewer open connections and nothing new.
+///
+/// # Errors
+/// [`RouteError`] from the router.
+pub fn add_branches(
+    board: &Board,
+    cfg: &RouterConfig,
+    out: RouteOutcome,
+) -> Result<RouteOutcome, RouteError> {
+    let nets = coupled_free(board, &out, &out.failed);
+    if nets.is_empty() || cfg.deadline.expired() {
+        return Ok(out);
+    }
+    let sub = RouterConfig {
+        core: crate::Core::Lattice,
+        nets: Some(nets),
+        keep_branches: true,
+        order_rounds: 0,
+        lns: LnsConfig { rounds: 0, ..cfg.lns },
+        batch: None,
+        ..cfg.clone()
+    };
+    let cand = crate::route(&fixed_board(board, &out.edit, &[]), &sub)?;
+    let mut edit = out.edit.clone();
+    edit.new_tracks.extend(cand.edit.new_tracks);
+    edit.new_arcs.extend(cand.edit.new_arcs);
+    edit.new_vias.extend(cand.edit.new_vias);
+    let (Some(was), Some(now)) = (gate(board, &out.edit), gate(board, &edit)) else {
+        return Ok(out);
+    };
+    if now.missing >= was.missing || now.acute > was.acute {
+        return Ok(out);
+    }
+    tracing::info!(before = was.missing, after = now.missing, "single branches added");
+    let mut better = out;
+    better.edit = edit;
+    better.failed.retain(|n| now.unconnected.iter().any(|u| u.net == *n));
+    better.stats.nets_failed = better.failed.len();
+    recount(board, &mut better);
+    Ok(better)
+}
+
+/// Room around a local window's ripped copper that its lattice covers, in pitches.
+const LOCAL_MARGIN: Coord = 24;
+
+/// `edit` without the copper of `hood` that touches `window`, and without the dead ends that
+/// leaves: branches go from junction to junction. Also the box of what went.
+fn without_crossing(
+    board: &Board,
+    edit: &BoardEdit,
+    hood: &[NetId],
+    window: Rect,
+) -> Option<(BoardEdit, Rect)> {
+    let hit = |n: NetId, h: &Hull| hood.contains(&n) && h.bbox().intersects(window);
+    let area = Hull::polygon(&window.corners(), 0);
+    let hit = |n: NetId, h: &Hull| hit(n, h) && h.clearance_violated(&area, 0);
+    let mut left = edit.clone();
+    left.new_tracks.retain(|t| !hit(t.net, &t.hull()));
+    left.new_arcs.retain(|a| !a.hulls().iter().any(|h| hit(a.net, h)));
+    left.new_vias.retain(|v| !hit(v.net, &v.hull()));
+    let (left, ..) = crate::topology::trim_dangling(board, &left);
+    // Dead ends of other nets are not this window's business.
+    let ours = |n: NetId| hood.contains(&n);
+    let mut out = edit.clone();
+    out.new_tracks.retain(|t| !ours(t.net) || left.new_tracks.contains(t));
+    out.new_arcs.retain(|a| !ours(a.net) || left.new_arcs.contains(a));
+    out.new_vias.retain(|v| !ours(v.net) || left.new_vias.contains(v));
+    let tracks = edit.new_tracks.iter().filter(|t| ours(t.net) && !out.new_tracks.contains(t));
+    let arcs = edit.new_arcs.iter().filter(|a| ours(a.net) && !out.new_arcs.contains(a));
+    let vias = edit.new_vias.iter().filter(|v| ours(v.net) && !out.new_vias.contains(v));
+    tracks
+        .map(|t| t.hull().bbox())
+        .chain(arcs.flat_map(|a| a.hulls()).map(|h| h.bbox()))
+        .chain(vias.map(|v| v.hull().bbox()))
+        .reduce(Rect::union)
+        .map(|gone| (out, gone))
+}
+
+/// Re-routes the branches of `hood` that cross `window` together with the open connection
+/// there, all other copper being fixed: [`replan_with`] for [`LnsConfig::window_local`]. New
+/// traces may join what is left of their nets.
+pub(crate) fn replan_local(
+    board: &Board,
+    cfg: &RouterConfig,
+    now: &Accepted,
+    hood: &[NetId],
+    tries: &[Vec<NetId>],
+    window: Rect,
+    mut side: Option<&mut Vec<Accepted>>,
+) -> Result<Option<Accepted>, RouteError> {
+    let Accepted { out: cur, metrics: cur_m, gate: cur_gate } = now;
+    let hood = coupled_free(board, cur, hood);
+    let Some((left, gone)) = without_crossing(board, &cur.edit, &hood, window) else {
+        return Ok(None);
+    };
+    let pitch = if cur.stats.pitch > 0 { cur.stats.pitch } else { default_pitch(&board.rules) };
+    let fixed = fixed_board(board, &left, &[]);
+    let sub = RouterConfig {
+        nets: Some(hood),
+        keep_branches: true,
+        area: Some(window.union(gone).inflate(LOCAL_MARGIN * pitch)),
+        order_rounds: 0,
+        lns: LnsConfig { rounds: 0, ..cfg.lns },
+        batch: None,
+        ..cfg.clone()
+    };
+    let prep = prepare(&fixed, &sub)?;
+    let eval = |order: &Vec<NetId>| -> Result<Option<Accepted>, RouteError> {
+        let with = |new: &BoardEdit| {
+            let mut edit = left.clone();
+            edit.new_tracks.extend(new.new_tracks.iter().cloned());
+            edit.new_arcs.extend(new.new_arcs.iter().cloned());
+            edit.new_vias.extend(new.new_vias.iter().cloned());
+            edit
+        };
+        let viable = |new: &BoardEdit, _: &[NetId]| {
+            can_accept(board, Accept::Sideways, &with(new), &[], cur_m, cur_gate)
+        };
+        let first = RouterConfig { first: order.clone(), ..sub.clone() };
+        let Some(cand) = route_prepared_if(&prep, &first, &viable)? else { return Ok(None) };
+        let edit = with(&cand.edit);
+        let Some(g) = gate(board, &edit) else { return Ok(None) };
+        let mut failed: Vec<NetId> = g.unconnected.iter().map(|u| u.net).collect();
+        failed.sort_unstable();
+        failed.dedup();
+        let m = measure(board, &edit, &failed);
+        let Some(g) = accepts(board, Accept::Sideways, &edit, &m, cur_m, cur_gate) else {
+            return Ok(None);
+        };
+        let mut out = cur.clone();
+        (out.edit, out.failed) = (edit, failed);
+        out.stats.nets_failed = out.failed.len();
+        Ok(Some(Accepted { out, metrics: m, gate: g }))
+    };
+    let results: Vec<_> = tries.par_iter().map(eval).collect();
+    for r in results {
+        let Some(acc) = r? else { continue };
+        if acc.gate.missing < cur_gate.missing {
+            return Ok(Some(acc));
+        }
+        if let Some(side) = side.as_deref_mut() {
+            side.push(acc);
+        }
+    }
+    Ok(None)
+}
+
 /// Improves `out` (a routing of `board`) by re-routing small neighbourhoods of nets
 /// together; see the module docs. Never returns anything worse than `out`.
 ///
@@ -1236,6 +1391,12 @@ fn rounds(
         }
     }
     Ok((cur.out, Some(cur.metrics)))
+}
+
+/// Sets the statistics of `out` that depend on its copper (a routing of `board`).
+pub fn recount(board: &Board, out: &mut RouteOutcome) {
+    let m = measure(board, &out.edit, &out.failed);
+    refresh_stats(board, out, &m);
 }
 
 /// Re-derives the statistics that depend on the copper from `out.edit` (a routing of

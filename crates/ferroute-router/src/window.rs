@@ -32,7 +32,7 @@
 
 use crate::lns::{
     Accept, Accepted, Gate, centre, copper_boxes, coupled_free, gate, measure, refresh_stats,
-    replan_topo, replan_with,
+    replan_local, replan_topo, replan_with,
 };
 use crate::plan::default_pitch;
 use crate::{RouteError, RouteOutcome, RouterConfig};
@@ -260,8 +260,12 @@ impl Search<'_> {
             let tries = orders(board, conn.net, &coupled_free(board, &cur.out, &hood));
             let mut aside = (lc.window_sideways > 0).then_some(&mut self.aside);
             let side = aside.as_deref_mut();
-            let mut acc = replan_with(board, wcfg, cur, &hood, &tries, Accept::Completion, side)?;
-            if acc.is_none() && cfg.topo.windows {
+            let mut acc = if lc.window_local {
+                replan_local(board, wcfg, cur, &hood, &tries, window, side)?
+            } else {
+                replan_with(board, wcfg, cur, &hood, &tries, Accept::Completion, side)?
+            };
+            if acc.is_none() && cfg.topo.windows && !lc.window_local {
                 acc = replan_topo(board, wcfg, cur, &hood, conn.net, aside)?;
             }
             tracing::info!(

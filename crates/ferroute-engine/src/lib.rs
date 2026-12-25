@@ -16,10 +16,13 @@
 //! Also hosts the synthetic board generator ([`synth`]) and benchmark scoring
 //! ([`score`]) used by the CI regression gate.
 
+mod open;
 pub mod portfolio;
 pub mod score;
 pub mod synth;
+pub mod why;
 
+use ferroute_board::ripup::RemovedItems;
 use ferroute_board::{Board, BoardEdit, FootprintMove, LayerId, LayerSet, NetId};
 use ferroute_drc::rules::ConstraintIssue;
 use ferroute_drc::{DrcConfig, DrcReport};
@@ -61,6 +64,11 @@ pub struct PipelineConfig {
     /// and via count (`ferroute_router::spread`).
     #[serde(default = "default_true")]
     pub spread: bool,
+    /// Only finish a routed board: open connections are routed round its copper, and where
+    /// there is no way, unlocked copper beside them is routed again. All other copper stays,
+    /// parts stay, and [`PipelineResult::removed`] lists what was taken off.
+    #[serde(default)]
+    pub only_open: bool,
     /// Builds a deadline when a [`run`] starts (e.g. "15 minutes from now" for one seed of
     /// a portfolio); it is combined with `router.deadline`. The clock lives with the
     /// caller. Never by default.
@@ -118,6 +126,7 @@ impl Default for PipelineConfig {
             return_vias: true,
             capacitor_vias: true,
             spread: true,
+            only_open: false,
             run_deadline: RunDeadline::default(),
         }
     }
@@ -159,12 +168,17 @@ pub struct PipelineResult {
     pub policy_board: Board,
     /// Footprint moves + new copper relative to `policy_board`.
     pub edit: BoardEdit,
+    /// Copper of the input board that the edit replaces (only with
+    /// [`PipelineConfig::only_open`]); `policy_board` is without it.
+    pub removed: RemovedItems,
     pub board_after: Board,
     pub route: RouteStats,
     pub place: Option<PlaceResult>,
     pub drc: DrcReport,
     pub metrics: Metrics,
     pub failed_nets: Vec<NetId>,
+    /// Every open connection and why it is open ([`why`]).
+    pub open: Vec<why::Open>,
     pub rounds: u32,
     /// How per-net rules changed derived widths before routing.
     pub rule_notes: Vec<String>,
@@ -278,7 +292,9 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
         ..cfg.clone()
     };
     let cfg = &cfg;
-    let mut res = if guards(cfg, board) {
+    let mut res = if cfg.only_open {
+        open::finish_open(board, cfg)?
+    } else if guards(cfg, board) {
         // The nudge rounds, window re-routes and pour repairs downstream start from
         // different results with each core and can end worse, so the comparison is between
         // whole pipelines (both pure functions of their inputs), run side by side.
@@ -293,7 +309,12 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
             keep_cheaper(&mut cheapest, &topo, &lat);
         }
         let (mut refined, mut reseeded) = (false, false);
-        if !keep && let Some(r) = refine(cfg, &topo, &lat, &mut cheapest)? {
+        // Each of the following is optional: none starts once the time is up.
+        let on = || !deadline.expired();
+        if !keep
+            && on()
+            && let Some(r) = refine(cfg, &topo, &lat, &mut cheapest)?
+        {
             (topo, keep, refined) = (r, true, true);
         }
         // Where that loses on a small board, a second topological pipeline from another
@@ -303,6 +324,9 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
         let mut repriced = false;
         if !keep && small_board(cfg, &lat) {
             for (k, alt_cfg) in [reseed(&own), reprice(&own)].iter().enumerate() {
+                if !on() {
+                    break;
+                }
                 let alt = run_passes(board, alt_cfg)?;
                 let won = if topo_wins(&alt, &lat) {
                     Some(alt)
@@ -321,6 +345,7 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
         // the strict rule then improves.
         let mut closed = false;
         if !keep
+            && on()
             && small_board(cfg, &lat)
             && let Some(r) = refine_toward(&topo, &lat, Refinement::Closure)?
         {
@@ -333,6 +358,7 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
         // Then the best mix of the two candidates' independent parts (partition crossover).
         let mut crossed = false;
         if !keep
+            && on()
             && small_board(cfg, &lat)
             && let Some(r) = refine_toward(&topo, &lat, Refinement::Cross)?
         {
@@ -345,6 +371,7 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
         // The weighted candidate, if any, is the topological result reported and returned.
         let mut placed_on_lattice = false;
         if !keep
+            && on()
             && small_board(cfg, &lat)
             && cfg.nudge.is_some()
             && let Some(t) = on_lattice_placement(&own, &lat)?
@@ -405,11 +432,11 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
     } else {
         run_passes(board, cfg)?
     };
-    if cfg.return_vias {
-        add_return_vias(&mut res);
+    if cfg.return_vias && !cfg.only_open && !deadline.expired() {
+        add_return_vias(&mut res, &deadline);
     }
-    if cfg.capacitor_vias {
-        add_capacitor_vias(&mut res);
+    if cfg.capacitor_vias && !cfg.only_open && !deadline.expired() {
+        add_capacitor_vias(&mut res, &deadline);
     }
     res.timed_out = deadline.expired();
     if res.timed_out {
@@ -418,6 +445,12 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
             "time limit reached: this is the best result found before the deadline".to_owned(),
         );
     }
+    res.open = why::explain(
+        &res.board_after,
+        &res.drc.connectivity.unconnected,
+        &cfg.router,
+        res.timed_out,
+    );
     res.metrics.runtime_ms = t0.elapsed().as_secs_f64() * 1e3;
     tracing::info!(
         completion = res.metrics.completion,
@@ -432,13 +465,13 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
 /// Gives the finished board's fast layer changes a return via each
 /// ([`ferroute_router::returnvia`]): all of them, or else those that the oracle accepts. A via is kept only if the board has no new violation and no more open
 /// connections with its pours cut back around it.
-fn add_return_vias(res: &mut PipelineResult) {
+fn add_return_vias(res: &mut PipelineResult, deadline: &Deadline) {
     let refilled = refilled_zones(res);
     let audit = ferroute_drc::electrical::AuditConfig::default();
     let vias = ferroute_router::returnvia::return_vias(&res.board_after, &refilled, &audit);
     let copper: Vec<BoardEdit> =
         vias.into_iter().map(|v| BoardEdit { new_vias: vec![v], ..BoardEdit::default() }).collect();
-    let kept = add_copper(res, &refilled, &copper);
+    let kept = add_copper(res, &refilled, &copper, deadline);
     if kept > 0 {
         res.rule_notes.push(format!(
             "{kept} via(s) added beside layer changes of fast nets for the return current"
@@ -448,7 +481,7 @@ fn add_return_vias(res: &mut PipelineResult) {
 
 /// Gives decoupling capacitors far from their plane a via each
 /// ([`ferroute_router::capdrop`]), inside the same gate as [`add_return_vias`].
-fn add_capacitor_vias(res: &mut PipelineResult) {
+fn add_capacitor_vias(res: &mut PipelineResult, deadline: &Deadline) {
     let refilled = refilled_zones(res);
     let audit = ferroute_drc::electrical::AuditConfig::default();
     let drops = ferroute_router::capdrop::capacitor_drops(&res.board_after, &refilled, &audit);
@@ -456,7 +489,7 @@ fn add_capacitor_vias(res: &mut PipelineResult) {
         .into_iter()
         .map(|d| BoardEdit { new_tracks: d.stub, new_vias: vec![d.via], ..BoardEdit::default() })
         .collect();
-    let kept = add_copper(res, &refilled, &copper);
+    let kept = add_copper(res, &refilled, &copper, deadline);
     if kept > 0 {
         res.rule_notes
             .push(format!("{kept} via(s) added beside capacitors far from the way to their plane"));
@@ -473,9 +506,14 @@ fn refilled_zones(res: &PipelineResult) -> Vec<bool> {
 }
 
 /// Adds the pieces of `copper` that the finished board accepts ([`try_copper`]), all at once
-/// or by halves, and returns how many.
-fn add_copper(res: &mut PipelineResult, refilled: &[bool], copper: &[BoardEdit]) -> usize {
-    if copper.is_empty() {
+/// or by halves, and returns how many. Stops once `deadline` has expired.
+fn add_copper(
+    res: &mut PipelineResult,
+    refilled: &[bool],
+    copper: &[BoardEdit],
+    deadline: &Deadline,
+) -> usize {
+    if copper.is_empty() || deadline.expired() {
         return 0;
     }
     let all = BoardEdit {
@@ -495,7 +533,7 @@ fn add_copper(res: &mut PipelineResult, refilled: &[bool], copper: &[BoardEdit])
         return 0;
     }
     let (a, b) = copper.split_at(copper.len() / 2);
-    add_copper(res, refilled, a) + add_copper(res, refilled, b)
+    add_copper(res, refilled, a, deadline) + add_copper(res, refilled, b, deadline)
 }
 
 /// Spreads the edit's fast wires ([`ferroute_router::spread`]) and says what it gained
@@ -744,6 +782,9 @@ fn refine(
         &[Refinement::Reroute]
     };
     for &how in stages {
+        if topo.staged.as_ref().is_some_and(|s| s.cfg.router.deadline.expired()) {
+            break;
+        }
         if let Some(r) = refine_toward(topo, lat, how)? {
             if topo_wins(&r, lat) {
                 return Ok(Some(r));
@@ -940,7 +981,9 @@ fn run_repaired(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, R
         return Ok(best);
     }
     let mut base = cfg.clone();
-    if let Some(plain) = without_lead_ins(cfg, &best.route) {
+    if let Some(plain) =
+        without_lead_ins(cfg, &best.route).filter(|_| !cfg.router.deadline.expired())
+    {
         let next = run_once(board, &plain)?;
         tracing::info!(
             disconnects = next.refill_disconnects,
@@ -1599,6 +1642,7 @@ fn stage(
     // A coupled pair is fixed copper: where it blocks other nets, the pass goes on without
     // lead-ins (a window re-route per blocked net costs far more than this one call).
     if !out.failed.is_empty()
+        && !router.deadline.expired()
         && let Some(plain) = without_lead_ins(&cfg, &out.stats)
     {
         let without = RouterConfig { pair_lead_ins: false, ..rank_router.clone() };
@@ -1625,7 +1669,7 @@ fn stage(
     let mut rounds = 1;
     if cfg.nudge.is_some() {
         for round in 1..=cfg.lns_rounds {
-            if best.out.failed.is_empty() {
+            if best.out.failed.is_empty() || cfg.router.deadline.expired() {
                 break;
             }
             rounds += 1;
@@ -1655,7 +1699,8 @@ fn stage(
     // A grid move that leaves a pad just off the line of the pad it links to costs the
     // router a step or a dog-leg (`qfn_dense_2l`): a placement nudged with those lines
     // kept competes too.
-    if cfg.nudge.is_some() && ferroute_place::broken_lines(&best.placed) > 0 {
+    let on = || !cfg.router.deadline.expired();
+    if cfg.nudge.is_some() && on() && ferroute_place::broken_lines(&best.placed) > 0 {
         let (placed, place) = nudge_with(&policy_board, Vec::new(), 0, true);
         let out = ferroute_router::route(&placed, &rank_router)?;
         let mut lined = Candidate {
@@ -1671,7 +1716,7 @@ fn stage(
             best = lined;
         }
     }
-    if cfg.nudge.is_some() && !best.moves.is_empty() {
+    if cfg.nudge.is_some() && on() && !best.moves.is_empty() {
         // Nudging may only help: after the LNS rounds, the un-nudged placement competes too.
         let out = ferroute_router::route(&policy_board, &rank_router)?;
         let mut fixed = Candidate {
@@ -1693,6 +1738,9 @@ fn stage(
     }
     if windows && !best.windowed && !best.out.failed.is_empty() {
         best.out = ferroute_router::window::improve_windows(&best.placed, &router_full, best.out)?;
+    }
+    if !best.out.failed.is_empty() {
+        best.out = ferroute_router::lns::add_branches(&best.placed, &router_full, best.out)?;
     }
     Ok(Staged {
         t0,
@@ -1732,7 +1780,11 @@ fn finish(staged: Staged) -> Result<PipelineResult, RouteError> {
         zone_fills: Vec::new(),
     };
     // Length rules (length_min, match groups): meanders, each verified by the oracle.
-    rule_notes.extend(ferroute_router::tune::tune_lengths(&policy_board, &mut edit));
+    rule_notes.extend(ferroute_router::tune::tune_lengths_until(
+        &policy_board,
+        &mut edit,
+        &router.deadline,
+    ));
     for w in &best.out.stats.uncoupled_pairs {
         rule_notes.push(format!("pair {w} — routed as two independent nets"));
     }
@@ -1758,6 +1810,7 @@ fn finish(staged: Staged) -> Result<PipelineResult, RouteError> {
         drop_uncoupled_pairs(&policy_board, &mut edit, &mut failed_nets, &mut rule_notes);
     let mut spread_nm = 0.0;
     if cfg.spread
+        && !router.deadline.expired()
         && let Some((note, nm)) = spread_fast_wires(&policy_board, &mut edit)
     {
         rule_notes.push(note);
@@ -1962,9 +2015,16 @@ fn finish(staged: Staged) -> Result<PipelineResult, RouteError> {
             .iter()
             .map(|z| !z.is_unfilled() && !obstacle_nets.contains(&z.net))
             .collect();
-        let vias = ferroute_router::islandvia::island_vias(&board_after, &refilled, &open);
+        let vias = if router.deadline.expired() {
+            Vec::new()
+        } else {
+            ferroute_router::islandvia::island_vias(&board_after, &refilled, &open)
+        };
         let singles = if vias.len() > 1 { vias.chunks(1) } else { [].chunks(1) };
         for add in std::iter::once(&vias[..]).filter(|v| !v.is_empty()).chain(singles) {
+            if router.deadline.expired() {
+                break;
+            }
             let mut b = board_after.clone();
             b.vias.extend_from_slice(add);
             let again = refill_of(&b);
@@ -2189,12 +2249,14 @@ fn finish(staged: Staged) -> Result<PipelineResult, RouteError> {
         disconnected_nets,
         policy_board,
         edit,
+        removed: RemovedItems::default(),
         board_after,
         route,
         place: best.place,
         drc,
         metrics,
         failed_nets,
+        open: Vec::new(),
         rounds,
         rule_notes: rule_notes.into_iter().chain(trailing_notes).collect(),
         constraint_issues,

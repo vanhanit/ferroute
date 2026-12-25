@@ -81,6 +81,9 @@ pub struct RoutingPolicy {
     /// use every layer that holds one of its own pours, so plane drops stay reachable.
     #[serde(default)]
     pub signal_layers: Option<LayerSet>,
+    /// Signals and their return traces (`[[loop]]`).
+    #[serde(default)]
+    pub loops: Vec<LoopRule>,
 }
 
 impl Default for RoutingPolicy {
@@ -92,7 +95,37 @@ impl Default for RoutingPolicy {
             name_hints: false,
             class_pairs: Vec::new(),
             signal_layers: None,
+            loops: Vec::new(),
         }
+    }
+}
+
+/// Two traces that should enclose little area: a signal and its return (`[[loop]]`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoopRule {
+    pub a: NetId,
+    pub b: NetId,
+    /// Price of a trace per mm of distance to the other, in thousandths of its length.
+    pub weight_milli: u32,
+    /// Largest area allowed (µm²), for the audit.
+    pub max_area_um2: Option<u64>,
+}
+
+impl LoopRule {
+    /// The other net of the loop `net` is in.
+    #[must_use]
+    pub fn partner(&self, net: NetId) -> Option<NetId> {
+        match net {
+            n if n == self.a => Some(self.b),
+            n if n == self.b => Some(self.a),
+            _ => None,
+        }
+    }
+
+    /// Price of a trace per mm of distance to the other, as a fraction of its length.
+    #[must_use]
+    pub fn weight(&self) -> f64 {
+        f64::from(self.weight_milli) / 1e3
     }
 }
 
