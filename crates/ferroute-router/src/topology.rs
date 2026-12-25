@@ -514,44 +514,41 @@ fn joins_nothing(b: &Board, v: &Via) -> bool {
         Item::Pad(h) => h.contains_disk(p, 0),
     };
     let disc = v.hull();
-    let mut layers = LayerSet::EMPTY;
-    let mut open: Vec<Item<'_>> = Vec::new();
+    // The net's copper on the via's layers, and whether it touches the via.
+    let mut open: Vec<(Item<'_>, LayerSet, bool)> = Vec::new();
+    let touches = |hulls: &[Hull]| hulls.iter().any(|h| h.clearance_violated(&disc, 1));
     for t in b.tracks.iter().filter(|t| t.net == v.net && v.layers.contains(t.layer)) {
-        if t.hull().clearance_violated(&disc, 1) {
-            layers = layers.with(t.layer);
-            open.push(Item::Track(t));
-        }
+        open.push((Item::Track(t), LayerSet::single(t.layer), touches(&[t.hull()])));
     }
     for a in b.arcs.iter().filter(|a| a.net == v.net && v.layers.contains(a.layer)) {
-        if a.hulls().iter().any(|h| h.clearance_violated(&disc, 1)) {
-            layers = layers.with(a.layer);
-            open.push(Item::Arc(a));
-        }
+        open.push((Item::Arc(a), LayerSet::single(a.layer), touches(&a.hulls())));
     }
     for id in b.pad_ids().filter(|&id| b.pad(id).net == v.net) {
         let hull = b.pad_hull(id);
-        if hull.clearance_violated(&disc, 1) {
-            for l in b.pad(id).layers.iter().filter(|&l| v.layers.contains(l)) {
-                layers = layers.with(l);
-            }
-            open.push(Item::Pad(hull));
-        }
+        let on = b.pad(id).layers.iter().filter(|&l| v.layers.contains(l));
+        let on = on.fold(LayerSet::EMPTY, LayerSet::with);
+        let touches = !on.is_empty() && touches(std::slice::from_ref(&hull));
+        open.push((Item::Pad(hull), on, touches));
     }
-    if layers.iter().count() > 1 {
+    let layers: BTreeSet<LayerId> = open.iter().filter(|i| i.2).flat_map(|i| i.1.iter()).collect();
+    let Some(&layer) = layers.first() else { return true };
+    if layers.len() > 1 {
         return false;
     }
-    let mut joined: Vec<Item<'_>> = open.pop().into_iter().collect();
+    open.retain(|i| i.1.contains(layer));
+    let Some(first) = open.iter().position(|i| i.2) else { return true };
+    let mut joined = vec![open.swap_remove(first).0];
     let mut k = 0;
     while let Some(at) = joined.get(k) {
         let links = |i: &Item<'_>| {
             ends(at).iter().any(|&p| covers(i, p)) || ends(i).iter().any(|&p| covers(at, p))
         };
-        let (more, rest): (Vec<Item<'_>>, Vec<Item<'_>>) = open.into_iter().partition(links);
+        let (more, rest): (Vec<_>, Vec<_>) = open.into_iter().partition(|i| links(&i.0));
         open = rest;
-        joined.extend(more);
+        joined.extend(more.into_iter().map(|i| i.0));
         k += 1;
     }
-    open.is_empty()
+    open.iter().all(|i| !i.2)
 }
 
 /// A pad or via of `net` on `layer` covers `p`.
@@ -888,6 +885,24 @@ mod tests {
         assert_eq!(out.new_vias, edit.new_vias[..2].to_vec());
         assert_eq!(vias, 2);
         assert_eq!(trim_dangling(&board, &out).0, out);
+
+        // A dead via beside the pad, whose trace reaches the pad outside the via's copper.
+        let beside = BoardEdit {
+            new_tracks: vec![
+                t(a, at(0, mm(1)), 0),
+                t(at(0, mm(1)), at(740_000, mm(1)), 0),
+                t(at(740_000, mm(1)), at(740_000, 0), 0),
+                t(at(740_000, 0), at(740_000, -mm(1)), 0),
+                t(at(740_000, -mm(1)), at(mm(10), -mm(1)), 0),
+                t(at(mm(10), -mm(1)), c, 0),
+            ],
+            new_vias: vec![v(at(740_000, 0))],
+            ..BoardEdit::default()
+        };
+        let edge = board.pad_hull(pads[0]);
+        assert!(edge.clearance_violated(&beside.new_vias[0].hull(), 1), "{edge:?}");
+        let (out, _, vias) = trim_dangling(&board, &beside);
+        assert_eq!((out.new_tracks, vias), (beside.new_tracks, 1));
 
         // Two traces that meet only in the via's copper need it.
         let mut edit = edit;
