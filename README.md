@@ -112,6 +112,10 @@ lowest seed); `--threads` is the total budget and the result does not depend on 
 finishes, then the pours are refilled and the result is checked, so expect some more seconds
 on a large board.
 
+Ctrl-C and `kill` (so also `timeout 30m ferroute route …`) do the same: the run stops and
+writes the best board so far. A second one quits at once and writes nothing. Give `timeout` no
+short `--kill-after`. Progress is printed on stderr as the run goes on; `--quiet` turns it off.
+
 Every connection that stays open comes with its reason (`open: …` lines, `open_reasons` in the
 report): the nets whose traces are in the way, no room between pads, locked copper and rules,
 room that would cut a pour in two, or no time left.

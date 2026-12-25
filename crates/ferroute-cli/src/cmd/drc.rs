@@ -70,8 +70,8 @@ pub fn run(a: &DrcArgs) -> Result<ExitCode> {
     if notes > 0 {
         out(&format!("{notes} DFM note(s) (not violations):"));
     }
-    for i in dfm.iter().take(50) {
-        out(&format!("  - dfm: {}", i.describe(&item_label(&kb.board, i.item))));
+    for line in super::dfm_lines(&dfm, &kb.board) {
+        out(&format!("  - dfm: {line}"));
     }
     for n in &balance.notes {
         out(&format!("  - dfm: {}", n.describe(&kb.board)));

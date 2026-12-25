@@ -42,6 +42,7 @@ pub mod pairvia;
 pub mod plan;
 pub mod plane;
 pub mod pour;
+pub mod progress;
 pub mod returnvia;
 pub mod search;
 pub mod smooth;

@@ -1373,6 +1373,9 @@ fn rounds(
         if fails >= patience || cfg.deadline.expired() {
             break;
         }
+        crate::progress::tick(|| {
+            format!("improving: {} connections open, attempt {}", cur.gate.missing, round + 1)
+        });
         let kind = kinds[round as usize % kinds.len()];
         let mut seen = BTreeSet::new();
         let cands: Vec<Vec<NetId>> = candidates(kind, board, &cur.out, pitch, lc.max_neighbourhood)

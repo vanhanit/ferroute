@@ -112,7 +112,13 @@ impl DfmIssue {
     #[must_use]
     pub fn describe(&self, item_label: &str) -> String {
         let (x, y) = (format_mm(self.at.x), format_mm(self.at.y));
-        let what = match &self.kind {
+        format!("{item_label} at ({x}, {y}) mm: {}", self.what())
+    }
+
+    /// What is wrong, without the item and the place: equal for equal issues.
+    #[must_use]
+    pub fn what(&self) -> String {
+        match &self.kind {
             DfmKind::AnnularRing { actual, required } => format!(
                 "annular ring {} mm < required {} mm",
                 format_mm(*actual),
@@ -138,8 +144,7 @@ impl DfmIssue {
                 format_mm(*actual),
                 format_mm(*required)
             ),
-        };
-        format!("{item_label} at ({x}, {y}) mm: {what}")
+        }
     }
 }
 

@@ -28,6 +28,7 @@ use ferroute_drc::rules::ConstraintIssue;
 use ferroute_drc::{DrcConfig, DrcReport};
 use ferroute_place::{MovePolicy, PlaceConfig, PlaceResult};
 use ferroute_router::deadline::Deadline;
+use ferroute_router::progress;
 use ferroute_router::{RouteError, RouteOutcome, RouteStats, RouterConfig};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -253,6 +254,10 @@ fn log_candidate(what: &str, c: &Candidate, kept: bool) {
         kept,
         "{what}"
     );
+    progress::step(|| match failed {
+        0 => format!("{what}: every net routed"),
+        n => format!("{what}: {n} net(s) not complete yet"),
+    });
 }
 
 fn moves_between(policy_board: &Board, placed: &Board) -> Vec<FootprintMove> {
@@ -292,6 +297,16 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
         ..cfg.clone()
     };
     let cfg = &cfg;
+    progress::step(|| {
+        let c = ferroute_drc::connectivity::analyse(board, &ferroute_drc::copper_items(board));
+        format!(
+            "routing: {} of {} connections open, {} threads, seed {}",
+            c.connections_missing,
+            c.connections_total,
+            rayon::current_num_threads(),
+            cfg.seed
+        )
+    });
     let mut res = if cfg.only_open {
         open::finish_open(board, cfg)?
     } else if guards(cfg, board) {
@@ -442,7 +457,8 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
     if res.timed_out {
         tracing::warn!("deadline reached: returning the best result so far");
         res.rule_notes.push(
-            "time limit reached: this is the best result found before the deadline".to_owned(),
+            "stopped early (time limit or interrupt): this is the best result found by then"
+                .to_owned(),
         );
     }
     res.open = why::explain(
@@ -884,26 +900,28 @@ fn on_lattice_placement(
 
 fn run_passes(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteError> {
     if cfg.router.escape {
-        let with = run_repaired(board, cfg)?;
-        let no_array = with.route.escape_balls == 0;
-        // Compared as it would be emitted: after the pour fallbacks.
-        let with = finish_refill(board, cfg, with)?;
-        if no_array {
-            // No array (or nothing planned): this pass is the plain pass.
-            return Ok(with);
-        }
-        // A complete escape pass still competes: the plain pass may complete the board
-        // more cheaply (fewer vias and defects, by the quality cost).
-        if cfg.router.deadline.expired() {
-            return Ok(with);
-        }
         let plain_cfg = PipelineConfig {
             router: ferroute_router::RouterConfig { escape: false, ..cfg.router.clone() },
             ..cfg.clone()
         };
-        let plain = run_plain(board, &plain_cfg)?;
-        // Ties go to the plain pass.
-        return Ok(if pass_key(&with) < pass_key(&plain) { with } else { plain });
+        // Compared as they would be emitted: after the pour fallbacks. Neither pass needs
+        // the other, so on a board with an array they run side by side.
+        let has_array = !ferroute_router::escape::detect_arrays(board).is_empty();
+        let (with, plain) = rayon::join(
+            || run_plain(board, cfg),
+            || has_array.then(|| run_plain(board, &plain_cfg)),
+        );
+        let with = with?;
+        // Without a planned escape this pass is the plain pass. A complete escape pass
+        // still competes: the plain pass may complete the board more cheaply (fewer vias
+        // and defects, by the quality cost). Ties go to the plain pass.
+        return match plain {
+            Some(plain) if with.route.escape_balls > 0 => {
+                let plain = plain?;
+                Ok(if pass_key(&with) < pass_key(&plain) { with } else { plain })
+            }
+            _ => Ok(with),
+        };
     }
     run_plain(board, cfg)
 }
@@ -977,6 +995,15 @@ fn run_repaired(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, R
         completion = best.metrics.completion,
         "pour pass 0"
     );
+    let result = |r: &PipelineResult| {
+        let (m, split) = (&r.metrics, r.refill_disconnects);
+        let pours = if split { ", but copper cuts a pour apart: trying again" } else { "" };
+        format!(
+            "result: {} of {} connections open{pours}",
+            m.connections_missing, m.connections_total
+        )
+    };
+    progress::step(|| result(&best));
     if !best.refill_disconnects {
         return Ok(best);
     }
@@ -1028,6 +1055,7 @@ fn run_repaired(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, R
             completion = next.metrics.completion,
             "pour repair"
         );
+        progress::step(|| result(&next));
         splits.extend(next.pour_splits.iter().cloned());
         let (next_disconnects, next_completion) =
             (next.refill_disconnects, next.metrics.completion);
@@ -1757,6 +1785,7 @@ fn stage(
 /// The finishing stage of a pass: length tuning, refill and re-stitch, the oracle and the
 /// metrics.
 fn finish(staged: Staged) -> Result<PipelineResult, RouteError> {
+    progress::step(|| "finishing: length tuning, pours, full check".to_owned());
     let kept = staged.clone();
     let Staged {
         t0,

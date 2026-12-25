@@ -6,9 +6,13 @@
 
 mod cmd;
 mod length;
+mod progress;
+mod stop;
 
 use clap::{Parser, Subcommand};
+use ferroute_router::progress::TARGET;
 use std::process::ExitCode;
+use tracing_subscriber::{Layer, layer::SubscriberExt, util::SubscriberInitExt};
 
 #[derive(Parser, Debug)]
 #[command(name = "ferroute", version, about, long_about = None, propagate_version = true)]
@@ -19,6 +23,9 @@ struct Cli {
     /// Log level filter (e.g. `info`, `ferroute_router=debug`).
     #[arg(long, global = true, default_value = "warn")]
     log: String,
+    /// No progress lines on stderr.
+    #[arg(long, short, global = true)]
+    quiet: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -47,11 +54,27 @@ enum Command {
     Info,
 }
 
-fn main() -> ExitCode {
-    let cli = Cli::parse();
+/// The log goes to stderr as asked for; progress lines have a layer of their own.
+fn init_logging(cli: &Cli) {
+    use tracing_subscriber::filter::filter_fn;
     let filter = tracing_subscriber::EnvFilter::try_new(&cli.log)
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn"));
-    tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
+    let log = tracing_subscriber::fmt::layer()
+        .with_writer(std::io::stderr)
+        .with_filter(filter)
+        .with_filter(filter_fn(|m| m.target() != TARGET));
+    // A benchmark routes many boards: their steps would drown its table.
+    let shown = !cli.quiet && !matches!(cli.command, Command::Bench(_));
+    let progress = shown.then(|| {
+        progress::ProgressLayer::started_now(std::io::stderr())
+            .with_filter(filter_fn(|m| m.target() == TARGET))
+    });
+    tracing_subscriber::registry().with(log).with(progress).init();
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    init_logging(&cli);
     if let Some(n) = cli.threads
         && let Err(e) = rayon::ThreadPoolBuilder::new().num_threads(n).build_global()
     {

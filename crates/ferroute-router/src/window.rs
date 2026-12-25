@@ -259,6 +259,9 @@ impl Search<'_> {
                     return Ok(cur);
                 }
                 let open = cur.gate.missing;
+                crate::progress::tick(|| {
+                    format!("moving copper for what is left: {open} connections open")
+                });
                 if self.reroute(&mut cur, &conn, &mut tried, &mut attempts)? {
                     if cur.gate.missing == open {
                         // Tidier copper only: no reason to try the same windows again.

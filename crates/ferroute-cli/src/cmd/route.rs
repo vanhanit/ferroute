@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! `ferroute route`.
 
-use super::{item_label, load, out, render_opts};
+use super::{load, out, render_opts};
 use crate::length::parse_length;
 use anyhow::{Context, Result, bail};
 use ferroute_board::netrules::RuleSet;
@@ -16,7 +16,9 @@ use ferroute_router::{Accel, Core, RouterConfig};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Instant;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 /// `--fill` modes.
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -258,6 +260,14 @@ fn parse_duration(s: &str) -> Result<std::time::Duration, String> {
         return Err(format!("duration {s:?} must be positive"));
     }
     Ok(std::time::Duration::from_secs_f64(secs))
+}
+
+/// Expires after `limit`, or as soon as `stop` is set.
+fn stop_when(limit: Option<Duration>, stop: Arc<AtomicBool>) -> Deadline {
+    let start = Instant::now();
+    Deadline::new(move || {
+        stop.load(Ordering::Relaxed) || limit.is_some_and(|d| start.elapsed() >= d)
+    })
 }
 
 fn parse_seeds_spec(s: &str) -> Result<SeedsSpec, String> {
@@ -537,10 +547,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
                 size,
                 ..ferroute_router::batch::BatchConfig::default()
             }),
-            deadline: a.time_limit.map_or_else(Deadline::never, |d| {
-                let start = Instant::now();
-                Deadline::new(move || start.elapsed() >= d)
-            }),
+            deadline: stop_when(a.time_limit, crate::stop::requested()),
             ..RouterConfig::default()
         },
         nudge: a.allow_move.then(|| {
@@ -642,7 +649,9 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
         ));
     }
     if res.timed_out {
-        out("TIMED OUT: time limit reached; this is the best result found before the deadline");
+        out(
+            "TIMED OUT: stopped early (time limit or interrupt); this is the best result found by then",
+        );
     }
     for (t, n, nets) in &tiers {
         let what = if *t <= 1 { "CRITICAL OPEN" } else { "open" };
@@ -704,8 +713,8 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
         out(&format!("rule not met: {i}"));
     }
     let dfm = ferroute_drc::dfm::check(&res.board_after, &ferroute_drc::dfm::DfmConfig::default());
-    for i in &dfm {
-        out(&format!("dfm: {}", i.describe(&item_label(&res.board_after, i.item))));
+    for line in super::dfm_lines(&dfm, &res.board_after) {
+        out(&format!("dfm: {line}"));
     }
     if let Some(p) = &a.report {
         let report = json!({
@@ -753,8 +762,12 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_rules, resolve_core};
+
+    use super::{parse_rules, resolve_core, stop_when};
     use ferroute_router::Core;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
 
     #[test]
     fn routing_table_selects_core() {
@@ -933,6 +946,18 @@ mod tests {
         assert!(parse_rules("[routing]\nvia_in_pads = true").is_err(), "typo rejected");
         assert!(!parse_rules("[routing]").expect("empty table").teardrops());
         assert!(parse_rules("[routing]\nteardrops = true").expect("on").teardrops());
+    }
+
+    #[test]
+    fn a_run_stops_at_its_limit_or_when_told_to() {
+        let flag = || Arc::new(AtomicBool::new(false));
+        assert!(!stop_when(None, flag()).expired());
+        assert!(!stop_when(Some(Duration::from_secs(3600)), flag()).expired());
+        assert!(stop_when(Some(Duration::ZERO), flag()).expired());
+        let stop = flag();
+        let run = stop_when(None, stop.clone());
+        stop.store(true, Ordering::Relaxed);
+        assert!(run.expired());
     }
 
     #[test]

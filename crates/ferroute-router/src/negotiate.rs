@@ -941,6 +941,14 @@ pub fn negotiate(
             break;
         }
         stats.iterations = iter + 1;
+        crate::progress::detail(|| {
+            format!(
+                "negotiating, round {}: {} of {} nets to route",
+                iter + 1,
+                todo.len(),
+                jobs.len()
+            )
+        });
         // Greedy order-preserving batches of mutually independent nets.
         let mut k = 0;
         while k < todo.len() {
