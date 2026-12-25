@@ -562,6 +562,14 @@ impl crate::DesignRules {
         cur
     }
 
+    /// The `max` of `kind` that holds for `a` whatever else is unknown about it: that of the
+    /// last definite rule.
+    #[must_use]
+    pub fn sure_max(&self, board: &Board, kind: ConstraintKind, a: &ItemCtx<'_>) -> Option<Coord> {
+        let rules = self.custom.iter().rev().filter(|r| r.matches(board, a, None) == Tri::True);
+        rules.filter_map(|r| r.limits(kind)?.max).next()
+    }
+
     /// Smallest `max` of `kind` over every rule that may apply to an item of `net`
     /// (conservative; pair rules count when `net` can be either side).
     #[must_use]

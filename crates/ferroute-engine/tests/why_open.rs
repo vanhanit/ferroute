@@ -3,7 +3,7 @@
 
 use ferroute_board::builder::{BoardBuilder, PadSpec, mm, pt10};
 use ferroute_board::{Board, LayerId, Origin, PadShape, Side, Track};
-use ferroute_engine::why::Reason;
+use ferroute_engine::why::{Reason, old_copper_blocks};
 use ferroute_engine::{PipelineConfig, RunDeadline, run};
 use ferroute_geom::Point;
 use ferroute_router::deadline::Deadline;
@@ -49,6 +49,7 @@ fn an_open_connection_names_the_traces_in_its_way() {
     // Its way goes across the trace or round behind the pads, which hold no trace.
     assert_eq!(res.open[0].why, Reason::Blocked(vec![w]), "{:?}", res.open);
     assert!(res.open[0].describe(&b).ends_with("traces in the way: W"));
+    assert!(old_copper_blocks(&res.open, &res.board_after));
 }
 
 #[test]
@@ -56,6 +57,7 @@ fn locked_copper_leaves_no_room() {
     let b = board(true);
     let res = run(&b, &PipelineConfig::default()).expect("run");
     assert_eq!(res.open.iter().map(|o| &o.why).collect::<Vec<_>>(), [&Reason::NoRoom]);
+    assert!(!old_copper_blocks(&res.open, &res.board_after));
 }
 
 #[test]

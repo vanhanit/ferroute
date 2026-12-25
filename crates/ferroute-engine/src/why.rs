@@ -76,6 +76,18 @@ impl Open {
     }
 }
 
+/// Whether a trace or via that was on the board before the run, and may move, is in the way
+/// of one of `open`: finishing the board ([`crate::PipelineConfig::only_open`]) can help.
+#[must_use]
+pub fn old_copper_blocks(open: &[Open], board: &Board) -> bool {
+    let old = |net: NetId, locked: bool, origin: Origin| {
+        let blocks = |o: &Open| matches!(&o.why, Reason::Blocked(nets) if nets.contains(&net));
+        !locked && origin == Origin::Existing && open.iter().any(blocks)
+    };
+    board.tracks.iter().any(|t| old(t.net, t.locked, t.origin))
+        || board.vias.iter().any(|v| old(v.net, v.locked, v.origin))
+}
+
 #[allow(clippy::cast_precision_loss)]
 fn mm(v: Coord) -> f64 {
     v as f64 / 1e6

@@ -651,6 +651,9 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
     for o in &res.open {
         out(&format!("open: {}", o.describe(&res.board_after)));
     }
+    if !a.finish && ferroute_engine::why::old_copper_blocks(&res.open, &res.board_after) {
+        out("hint: traces that were on the board before are in the way; --finish may move them");
+    }
     if !seed_table.is_empty() {
         out(&format!("seed portfolio ({} seeds), best seed {used_seed}:", seed_table.len()));
         out("  seed  complete  completion  missing  drc  cost_mm");

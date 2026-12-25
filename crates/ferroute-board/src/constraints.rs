@@ -6,6 +6,7 @@
 //! (`ferroute_geom::detmath`) and are rounded **up** to a 10 µm fabrication step, so a
 //! derived width is never narrower than the formula requires (INV-RULE-1).
 
+use crate::custom::{ConstraintKind, ItemCtx, ItemType};
 use crate::electrical::CoupledModel;
 use crate::{Board, LayerId, LayerSet, NetClass, NetId};
 use ferroute_geom::Coord;
@@ -899,13 +900,15 @@ fn outer_only(board: &Board, net: NetId) -> bool {
     !allowed.is_empty() && allowed.0 & !outer == 0
 }
 
-/// Width (nm) net `net` must have on every layer: the widest of its net-class width, the
+/// Width (nm) net `net` must have on every layer: the widest of its net-class width (or a
+/// custom maximum below it), the
 /// current-derived width (internal-layer formula when the net may use an inner layer — the
 /// conservative case), the Hammerstad–Jensen microstrip width (outer layers) and, on
 /// multilayer boards whose inner dielectrics are known, the stripline width.
 #[must_use]
 pub fn required_width(board: &Board, net: NetId) -> Coord {
     let class_w = board.rules.class_of(board, net).track_width;
+    let class_w = at_most(board, net, class_w, ConstraintKind::TrackWidth, ItemType::Track);
     let Some(n) = board.nets.get(net.idx()) else { return class_w };
     let c = &n.constraints;
     let current_w = current_width(board, net);
@@ -923,6 +926,51 @@ pub fn impedance_unattainable(board: &Board, net: NetId) -> bool {
         return false;
     };
     layer_widths(board, net, f64::from(z) / 1000.0).any(|(_, w)| w.is_none())
+}
+
+/// Any item of `kind` that `net` may get, on whichever layer.
+fn any(net: NetId, kind: ItemType) -> ItemCtx<'static> {
+    ItemCtx { net: Some(net), kind: Some(kind), ..ItemCtx::UNKNOWN }
+}
+
+/// The class size of `item`s of `net`, or the custom maximum that surely holds for them if
+/// that is less, as in KiCad.
+fn at_most(board: &Board, net: NetId, size: Coord, kind: ConstraintKind, item: ItemType) -> Coord {
+    board.rules.sure_max(board, kind, &any(net, item)).map_or(size, |m| size.min(m))
+}
+
+/// Raises each net class to the board-wide minimum sizes, which the DRC holds all copper to.
+/// Sizes with custom rules are left to the caller: a rule may allow a net less.
+fn raise_to_board_minimums(board: &mut Board, notes: &mut Vec<String>) {
+    use crate::custom::ConstraintKind as K;
+    let rules = &mut board.rules;
+    let min = |kind: K, v: Coord| if rules.has_custom(kind) { 0 } else { v };
+    let mins = [
+        min(K::TrackWidth, rules.min_track_width),
+        min(K::ViaDiameter, rules.min_via_diameter),
+        min(K::HoleSize, rules.min_via_drill),
+        rules.min_microvia_diameter,
+        rules.min_microvia_drill,
+    ];
+    for c in &mut rules.classes {
+        let sizes = [
+            ("track width", &mut c.track_width),
+            ("via diameter", &mut c.via_diameter),
+            ("via drill", &mut c.via_drill),
+            ("microvia diameter", &mut c.microvia_diameter),
+            ("microvia drill", &mut c.microvia_drill),
+        ];
+        let mut raised = Vec::new();
+        for ((what, size), min) in sizes.into_iter().zip(mins) {
+            if *size < min {
+                raised.push(format!("{what} {} mm → {} mm", format_mm(*size), format_mm(min)));
+                *size = min;
+            }
+        }
+        if !raised.is_empty() {
+            notes.push(format!("net class {}: {} (board minimum)", c.name, raised.join(", ")));
+        }
+    }
 }
 
 /// Reports every custom `max` limit (`track_width`, `via_diameter`, `hole_size`) that the
@@ -960,8 +1008,8 @@ fn report_unmet_max(
 
 /// Applies derived widths and custom-rule bounds: every net whose required width,
 /// clearance, via diameter or drill (per-net electrical rules, KiCad custom rules) exceeds
-/// its class moves to a derived class (`<class>/<net>`) with those values — never narrower
-/// or looser (INV-RULE-1). Custom length limits are merged into the net constraints and
+/// its class moves to a derived class (`<class>/<net>`) with those values — narrower than
+/// the class only where a custom maximum says so, never looser (INV-RULE-1). Custom length limits are merged into the net constraints and
 /// custom edge/hole clearances raise the board-wide values. Returns notes per change.
 pub fn resolve(board: &mut Board) -> Vec<String> {
     let mut notes = Vec::new();
@@ -996,6 +1044,9 @@ pub fn resolve(board: &mut Board) -> Vec<String> {
             fp.mobility = crate::Mobility::Fixed;
         }
     }
+    raise_to_board_minimums(board, &mut notes);
+    // Derived classes by origin and sizes: nets that need the same share one.
+    let mut made: BTreeMap<(u16, [Coord; 4]), u16> = BTreeMap::new();
     for i in 1..board.nets.len() {
         let net = NetId(u32::try_from(i).unwrap_or(u32::MAX));
         if !board.rules.custom.is_empty() {
@@ -1007,28 +1058,35 @@ pub fn resolve(board: &mut Board) -> Vec<String> {
         let base = board.rules.class_of(board, net).clone();
         let need_w = required_width(board, net)
             .max(board.rules.min_width_for_net(board, net))
+            .max(board.rules.min_track_width_for(board, &any(net, ItemType::Track)))
             .max(crate::pairs::pair_min_width(board, net));
         let need_c = board.rules.routing_clearance_for_net(board, net, &confined);
-        let need_drill = base.via_drill.max(board.rules.min_hole_for_net(board, net));
+        let via = any(net, ItemType::Via);
+        let need_drill =
+            at_most(board, net, base.via_drill, ConstraintKind::HoleSize, ItemType::Via)
+                .max(board.rules.min_hole_for_net(board, net))
+                .max(board.rules.min_hole_size_for(board, &via));
         let need_via =
-            base.via_diameter.max(board.rules.min_via_diameter_for_net(board, net, need_drill));
+            at_most(board, net, base.via_diameter, ConstraintKind::ViaDiameter, ItemType::Via)
+                .max(board.rules.min_via_diameter_for_net(board, net, need_drill))
+                .max(board.rules.min_via_diameter_for(board, &via));
         if !board.rules.custom.is_empty() {
             report_unmet_max(board, net, [need_w, need_via, need_drill], &mut notes);
         }
-        if need_w <= base.track_width
+        if need_w == base.track_width
             && need_c <= base.clearance
-            && need_via <= base.via_diameter
-            && need_drill <= base.via_drill
+            && need_via == base.via_diameter
+            && need_drill == base.via_drill
         {
             continue;
         }
         let name = format!("{}/{}", base.name, board.nets[i].name);
         let derived = NetClass {
             name,
-            track_width: need_w.max(base.track_width),
+            track_width: need_w,
             clearance: need_c.max(base.clearance),
-            via_diameter: need_via.max(base.via_diameter),
-            via_drill: need_drill.max(base.via_drill),
+            via_diameter: need_via,
+            via_drill: need_drill,
             ..base
         };
         let old_w = base.track_width;
@@ -1054,7 +1112,10 @@ pub fn resolve(board: &mut Board) -> Vec<String> {
             ));
         }
         let from = board.nets[i].class;
-        board.nets[i].class = board.rules.derive_class(derived, from);
+        let sizes =
+            [derived.track_width, derived.clearance, derived.via_diameter, derived.via_drill];
+        board.nets[i].class =
+            *made.entry((from, sizes)).or_insert_with(|| board.rules.derive_class(derived, from));
     }
     split_classes_by_keepouts(board);
     notes
@@ -1169,6 +1230,52 @@ mod tests {
         assert_eq!(required_width(&board, s), 250_000);
     }
 
+    /// The router keeps tables per class: nets that need the same sizes share one.
+    #[test]
+    fn nets_with_equal_needs_share_a_derived_class() {
+        use crate::custom::ConstraintKind as K;
+        let mut b = BoardBuilder::new(mm(30), mm(20), 2);
+        let nets: Vec<NetId> = (0..20).map(|i| b.net(&format!("S{i}"))).collect();
+        let mut board = b.build();
+        let mut rule = max_rule(K::ViaDiameter, 900_000);
+        rule.constraints[0].1.min = Some(700_000);
+        board.rules.custom = vec![rule];
+        resolve(&mut board);
+        assert_eq!(board.rules.classes.len(), 2);
+        for n in nets {
+            assert_eq!(board.rules.class_of(&board, n).via_diameter, 700_000);
+        }
+    }
+
+    /// Board-wide minimums hold for every class: smaller ones would only make copper that the
+    /// DRC refuses. A custom rule that allows less for a net wins, as in the DRC.
+    #[test]
+    fn classes_below_the_board_minimums_are_raised() {
+        use crate::custom::ConstraintKind as K;
+        let mut b = BoardBuilder::new(mm(30), mm(20), 2);
+        let n = b.net("SIG");
+        let mut board = b.build();
+        let class = &mut board.rules.classes[0];
+        (class.track_width, class.via_diameter, class.via_drill) = (100_000, 450_000, 200_000);
+        (class.microvia_diameter, class.microvia_drill) = (150_000, 50_000);
+        board.rules.min_track_width = 150_000;
+        let sizes = |b: &Board| {
+            let c = b.rules.class_of(b, n);
+            [c.track_width, c.via_diameter, c.via_drill, c.microvia_diameter, c.microvia_drill]
+        };
+        let mut plain = board.clone();
+        let notes = resolve(&mut plain);
+        assert_eq!(sizes(&plain), [150_000, 500_000, 300_000, 200_000, 100_000]);
+        assert_eq!(notes.iter().filter(|m| m.contains("board minimum")).count(), 1, "{notes:?}");
+        assert!(!resolve(&mut plain).iter().any(|m| m.contains("board minimum")));
+
+        let mut rule = max_rule(K::ViaDiameter, 800_000);
+        rule.constraints[0].1.min = Some(450_000);
+        board.rules.custom = vec![rule];
+        resolve(&mut board);
+        assert_eq!(sizes(&board)[1..3], [450_000, 300_000]);
+    }
+
     fn max_rule(kind: crate::custom::ConstraintKind, max: Coord) -> crate::custom::CustomRule {
         crate::custom::CustomRule {
             name: "cap".into(),
@@ -1197,18 +1304,26 @@ mod tests {
         ];
         assert!(resolve(&mut board).is_empty());
         assert_eq!(board.rules.class_of(&board, n).track_width, class_w);
-        // Caps below: never route narrower, report the unmet rule.
+        // Caps below the class: the rule wins, as in KiCad.
         board.rules.custom = vec![
             max_rule(K::TrackWidth, class_w - 50_000),
             max_rule(K::ViaDiameter, class_via - 1),
         ];
+        let mut capped = board.clone();
+        let notes = resolve(&mut capped);
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(capped.rules.class_of(&capped, n).track_width, class_w - 50_000);
+        assert_eq!(capped.rules.class_of(&capped, n).via_diameter, class_via - 1);
+        // Caps below what the current needs or the board demands: reported, never narrower.
+        board.nets[n.idx()].constraints.max_current_ma = Some(2000);
+        board.rules.min_via_diameter = class_via;
         let notes = resolve(&mut board);
         assert!(
             notes.iter().any(|m| m.contains("max track_width") && m.contains("SIG")),
             "{notes:?}"
         );
         assert!(notes.iter().any(|m| m.contains("max via_diameter")), "{notes:?}");
-        assert_eq!(board.rules.class_of(&board, n).track_width, class_w, "never narrowed");
+        assert!(board.rules.class_of(&board, n).track_width > class_w);
         assert_eq!(board.rules.class_of(&board, n).via_diameter, class_via);
     }
 
