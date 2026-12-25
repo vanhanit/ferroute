@@ -36,8 +36,8 @@
 
 use crate::blockers::{Way, probe};
 use crate::lns::{
-    Accept, Accepted, Crossing, Gate, centre, copper_boxes, coupled_free, fixed_board, gate,
-    measure, refresh_stats, replan_local, replan_topo, replan_with,
+    Accept, Accepted, Crossing, Gate, LnsConfig, centre, copper_boxes, coupled_free, fixed_board,
+    gate, measure, refresh_stats, replan_local, replan_topo, replan_with,
 };
 use crate::plan::default_pitch;
 use crate::{RouteError, RouteOutcome, RouterConfig};
@@ -161,6 +161,25 @@ pub fn improve_windows(
     cfg: &RouterConfig,
     out: RouteOutcome,
 ) -> Result<RouteOutcome, RouteError> {
+    if cfg.lns.window_local || out.failed.is_empty() {
+        return search(board, cfg, out);
+    }
+    // Moving only the traces in the way is cheap and mostly enough; whole nets are for what
+    // that leaves open. A small board has the time for whole nets first: they leave tidier
+    // copper there.
+    let lns = LnsConfig { window_local: true, ..cfg.lns };
+    let local = RouterConfig { lns, ..cfg.clone() };
+    let small = gate(board, &out.edit).is_some_and(|g| g.total <= cfg.lns.small_board);
+    let (first, then) = if small { (cfg, &local) } else { (&local, cfg) };
+    search(board, then, search(board, first, out)?)
+}
+
+/// One pass of windows, all local or all of whole nets.
+fn search(
+    board: &Board,
+    cfg: &RouterConfig,
+    out: RouteOutcome,
+) -> Result<RouteOutcome, RouteError> {
     let lc = cfg.lns;
     if lc.window_rounds == 0 || out.failed.is_empty() {
         return Ok(out);
@@ -175,6 +194,7 @@ pub fn improve_windows(
         aside: Vec::new(),
         weight: BTreeMap::new(),
         moved: BTreeSet::new(),
+        ways: BTreeMap::new(),
     };
     let mut best = search.run(Accepted { out, metrics, gate: first })?;
     let mut seen = BTreeSet::from([holes(&best.gate)]);
@@ -218,6 +238,8 @@ struct Search<'a> {
     weight: BTreeMap<NetId, u32>,
     /// Connections and the nets moved out of their way so far.
     moved: BTreeSet<(Hole, Vec<NetId>)>,
+    /// Whether a connection has a way at all, by its first probe.
+    ways: BTreeMap<Hole, bool>,
 }
 
 impl Search<'_> {
@@ -236,7 +258,13 @@ impl Search<'_> {
                 if stuck >= lc.window_patience || attempts >= lc.window_rounds || self.over_time() {
                     return Ok(cur);
                 }
+                let open = cur.gate.missing;
                 if self.reroute(&mut cur, &conn, &mut tried, &mut attempts)? {
+                    if cur.gate.missing == open {
+                        // Tidier copper only: no reason to try the same windows again.
+                        stuck += 1;
+                        continue 'search;
+                    }
                     tried.clear();
                     stuck = 0;
                     continue 'search;
@@ -265,6 +293,9 @@ impl Search<'_> {
         // may now take a via.
         let exposed = exposed_end(board, cfg, conn);
         let wcfg = &RouterConfig { exposed_via_pad: exposed, ..cfg.clone() };
+        if !self.has_way(cur, conn, wcfg)? {
+            return Ok(false);
+        }
         if lc.window_local && self.unblock(cur, conn, attempts, wcfg)? {
             return Ok(true);
         }
@@ -316,6 +347,39 @@ impl Search<'_> {
         Ok(false)
     }
 
+    /// The nets whose traces may move for `conn`.
+    fn loose(&self, cur: &Accepted, conn: &Unconnected) -> Vec<NetId> {
+        let board = self.board;
+        let nets: BTreeSet<NetId> = copper_boxes(&cur.out.edit).iter().map(|b| b.0).collect();
+        let critical = tier_of(board, conn.net) <= 1;
+        let nets: Vec<NetId> = nets
+            .into_iter()
+            .filter(|&n| n != conn.net && (critical || tier_of(board, n) > 1))
+            .collect();
+        coupled_free(board, &cur.out, &nets)
+    }
+
+    /// Whether `conn` can be routed with every trace gone that may move. If not, no window
+    /// can help it.
+    fn has_way(
+        &mut self,
+        cur: &Accepted,
+        conn: &Unconnected,
+        cfg: &RouterConfig,
+    ) -> Result<bool, RouteError> {
+        if let Some(&known) = self.ways.get(&hole(conn)) {
+            return Ok(known);
+        }
+        let bare = fixed_board(self.board, &cur.out.edit, &self.loose(cur, conn));
+        let way = probe(&bare, conn, cfg)?;
+        let known = !way.new_tracks.is_empty() || !way.new_vias.is_empty();
+        if !known {
+            tracing::info!(net = conn.net.0, "no way even without the traces that may move");
+        }
+        self.ways.insert(hole(conn), known);
+        Ok(known)
+    }
+
     /// Re-routes the traces that are in the way of `conn`, and only those: the connection is
     /// probed without the traces of other nets, and what it then runs into moves. Where that
     /// gains nothing, the net that most often refused to move is held in place, and the
@@ -328,13 +392,7 @@ impl Search<'_> {
         cfg: &RouterConfig,
     ) -> Result<bool, RouteError> {
         let (board, lc) = (self.board, self.cfg.lns);
-        let nets: BTreeSet<NetId> = copper_boxes(&cur.out.edit).iter().map(|b| b.0).collect();
-        let critical = tier_of(board, conn.net) <= 1;
-        let mut loose: Vec<NetId> = nets
-            .into_iter()
-            .filter(|&n| n != conn.net && (critical || tier_of(board, n) > 1))
-            .collect();
-        loose = coupled_free(board, &cur.out, &loose);
+        let mut loose = self.loose(cur, conn);
         for _ in 0..WAYS {
             if *attempts >= lc.window_rounds || self.over_time() {
                 break;

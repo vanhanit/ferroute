@@ -680,7 +680,7 @@ fn topological_windows_close_what_lattice_windows_leave_open() {
         a.apply(e);
         check(&a, &DrcConfig::default()).connectivity.connections_missing
     };
-    let board = random_board(12, 24, 2);
+    let board = random_board(19, 20, 2);
     let base = RouterConfig {
         accel: Accel::Cpu,
         max_iterations: 4,
@@ -724,7 +724,7 @@ fn sideways_windows_complete_what_gaining_windows_alone_cannot() {
         let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().expect("pool");
         pool.install(|| window::improve_windows(&board, &cfg, start.clone()).expect("windows"))
     };
-    assert_eq!(open(&board, &run(0, 4).edit), 3);
+    assert_eq!(open(&board, &run(0, 4).edit), 2);
     let (out, again) = (run(8, 1), run(8, 4));
     assert_eq!(open(&board, &out.edit), 0);
     assert!(out.failed.is_empty(), "{:?}", out.failed);

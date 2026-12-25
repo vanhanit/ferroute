@@ -44,7 +44,7 @@ Not looked at today, although an expert would check them on every board:
 | # | Step | Method |
 |---|---|---|
 | B1 | ✅ **More re-stitch rounds** (measured: passport 5 → 3 open) | The loop runs while it gains, up to 8 rounds instead of 2; ci unchanged |
-| B2 | **Learned blockers** | Remember which nets block a failed connection, and rip exactly those together (conflict learning, as in SAT solvers) instead of choosing neighbours by distance ✅ First part: sideways windows go on from re-routes that leave as many connections open, but other ones (TOPO.md: random boards 34 → 29 and 75 → 67 open, never worse). ✅ Second part, in `--finish`: the nets whose traces really block move first, with weights for those that refuse (`router::blockers`) |
+| B2 | **Learned blockers** | Remember which nets block a failed connection, and rip exactly those together (conflict learning, as in SAT solvers) instead of choosing neighbours by distance ✅ First part: sideways windows go on from re-routes that leave as many connections open, but other ones (TOPO.md: random boards 34 → 29 and 75 → 67 open, never worse). ✅ Second part, in `--finish` and as the first step of ordinary runs: the nets whose traces really block move first, with weights for those that refuse (`router::blockers`) |
 | B3 | **Fine-pitch escape** (#12) | Order and layer of all pins of a part solved at once as a minimum-cost flow, instead of net by net |
 | B4 | **Exact small windows** (#23) | The last open connections solved exactly (SAT or ILP) in a small window. It also proves when a window has no solution, so a part must move |
 | B5 | **Global prices** | Coarse multi-commodity flow over the whole board; its dual prices seed the congestion history, so negotiation starts with the bottlenecks known |

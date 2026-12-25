@@ -1102,11 +1102,14 @@ fn a_trace_far_away_makes_room_for_the_connection_it_blocks() {
     let mut start = route(&board, &only).expect("route");
     assert_eq!(missing(&board, &start.edit), 1);
     start.failed = vec![open];
-    let lns = lns::LnsConfig { window_local: true, ..Default::default() };
-    let cfg = RouterConfig { lns, ..no_lns() };
-    let out = window::improve_windows(&board, &cfg, start).expect("windows");
-    assert_eq!(missing(&board, &out.edit), 0, "{:?}", out.stats);
-    assert_clean_and_complete(&board, &out, true);
+    // Both when finishing a board and in an ordinary run.
+    for window_local in [true, false] {
+        let lns = lns::LnsConfig { window_local, ..Default::default() };
+        let cfg = RouterConfig { lns, ..no_lns() };
+        let out = window::improve_windows(&board, &cfg, start.clone()).expect("windows");
+        assert_eq!(missing(&board, &out.edit), 0, "{:?}", out.stats);
+        assert_clean_and_complete(&board, &out, true);
+    }
 }
 
 #[test]
