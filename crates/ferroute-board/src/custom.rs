@@ -795,6 +795,25 @@ impl crate::DesignRules {
             .map_or(class, |v| v.max(class))
     }
 
+    /// The nets that stand for all others in the condition of `rule`: one per class, or every
+    /// net if the condition can tell nets of one class apart.
+    fn partners(&self, board: &Board, rule: &CustomRule) -> Vec<NetId> {
+        let all = (0..board.nets.len()).map(|i| NetId(u32::try_from(i).unwrap_or(u32::MAX)));
+        if rule.condition.names_a_net() {
+            return all.collect();
+        }
+        let class = |n: NetId| std::ptr::from_ref(self.file_class_of(board, n));
+        let mut seen = Vec::new();
+        all.filter(|&n| {
+            let new = !seen.contains(&class(n));
+            if new {
+                seen.push(class(n));
+            }
+            new
+        })
+        .collect()
+    }
+
     /// [`Self::max_clearance_for_net`] while routing: rules in `confined` (see
     /// `regions::confine_clearances`) count for the nets listed there only.
     pub(crate) fn routing_clearance_for_net(
@@ -804,11 +823,20 @@ impl crate::DesignRules {
         confined: &std::collections::BTreeMap<usize, Vec<NetId>>,
     ) -> Coord {
         let me = ItemCtx { net: Some(net), ..ItemCtx::UNKNOWN };
+        let own = |n| self.file_class_of(board, n).clearance;
         let rules = self.custom.iter().enumerate().filter_map(|(i, r)| {
             let v = r.limits(ConstraintKind::Clearance)?.min?;
             let counts = match confined.get(&i) {
                 Some(nets) => nets.binary_search(&net).is_ok(),
-                None => r.matches(board, &me, Some(&ItemCtx::UNKNOWN)) != Tri::False,
+                // The router keeps the larger of two nets' clearances: a rule for pairs of
+                // which one net always has that much raises nothing.
+                None => {
+                    r.matches(board, &me, Some(&ItemCtx::UNKNOWN)) != Tri::False
+                        && self.partners(board, r).iter().any(|&m| {
+                            let other = ItemCtx { net: Some(m), ..ItemCtx::UNKNOWN };
+                            own(m) < v && r.matches(board, &me, Some(&other)) != Tri::False
+                        })
+                }
             };
             counts.then_some(v)
         });
@@ -877,6 +905,7 @@ mod tests {
     use super::*;
     use crate::NetClass;
     use crate::builder::{BoardBuilder, mm};
+    use std::collections::BTreeMap;
 
     #[test]
     fn member_of_footprint_semantics() {
@@ -1038,6 +1067,25 @@ mod tests {
         assert_eq!(b.rules.max_clearance_for_net(&b, gnd), mm(1));
         assert_eq!(b.rules.max_clearance_for_net(&b, lv), mm(1));
         assert_eq!(b.rules.max_clearance_for_net(&b, hv), 200_000, "unrelated net untouched");
+    }
+
+    #[test]
+    fn a_rule_about_a_net_with_more_clearance_raises_no_other_net() {
+        let (mut b, hv, lv, _) = board();
+        let mut wide = b.rules.classes[0].clone();
+        (wide.name, wide.clearance) = ("HV".into(), 300_000);
+        b.rules.classes.push(wide);
+        b.nets[hv.idx()].class = u16::try_from(b.rules.classes.len() - 1).unwrap();
+        let near_ic = |v| {
+            let part = Cond::MemberOfFootprint { side: RuleSide::B, pattern: "U*".into() };
+            let c = Cond::And(vec![eq(RuleSide::A, Field::NetClass, "HV"), part]);
+            vec![rule("ic", c, ConstraintKind::Clearance, v)]
+        };
+        let need = |b: &Board, n| b.rules.routing_clearance_for_net(b, n, &BTreeMap::new());
+        b.rules.custom = near_ic(250_000);
+        assert_eq!(need(&b, lv), 200_000, "HV keeps 0.3 mm to it as it is");
+        b.rules.custom = near_ic(400_000);
+        assert_eq!((need(&b, lv), need(&b, hv)), (400_000, 400_000));
     }
 
     #[test]
