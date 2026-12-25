@@ -98,6 +98,12 @@ pub fn required_clearance(board: &Board, f: &FillPoly<'_>, other: &ItemCtx<'_>) 
     zone_clearance(board, f.net, f.clearance, (f.layer, Some(f.bbox)), other)
 }
 
+/// No pair of items owes more than this, a zone's own clearance aside.
+fn largest_clearance(board: &Board) -> Coord {
+    let kind = ferroute_board::custom::ConstraintKind::Clearance;
+    board.rules.max_clearance().max(board.rules.max_custom_min(kind))
+}
+
 /// Fill-vs-copper clearance and short violations (other-net copper only).
 #[must_use]
 pub fn check_fills(board: &Board, items: &[CopperItem]) -> Vec<Violation> {
@@ -105,14 +111,8 @@ pub fn check_fills(board: &Board, items: &[CopperItem]) -> Vec<Violation> {
     if fills.is_empty() || items.is_empty() {
         return Vec::new();
     }
-    let reach = fills
-        .iter()
-        .map(|f| f.clearance)
-        .max()
-        .unwrap_or(0)
-        .max(board.rules.max_clearance())
-        .max(board.rules.max_custom_min(ferroute_board::custom::ConstraintKind::Clearance))
-        + 1;
+    let any = largest_clearance(board);
+    let reach = fills.iter().map(|f| f.clearance).max().unwrap_or(0).max(any) + 1;
     let boxes: Vec<Rect> = items.iter().map(|it| it.bbox).collect();
     let grid = BucketGrid::new(&boxes, 2_000_000);
     fills
@@ -125,6 +125,10 @@ pub fn check_fills(board: &Board, items: &[CopperItem]) -> Vec<Violation> {
                     continue;
                 }
                 if it.net != NetId::NONE && board.tied_net(f.zone, f.layer, &it.hull) == it.net {
+                    continue;
+                }
+                // Which clearance the rules ask for only matters for copper near the fill.
+                if !f.index.hull_violates(&it.hull, any.max(f.clearance)) {
                     continue;
                 }
                 let req = zone_clearance(
@@ -240,15 +244,17 @@ pub fn conflicts(
         return false;
     }
     let bb = hull.bbox();
+    let any = largest_clearance(board);
     // The item's kind is unknown here: kind-dependent rules apply conservatively.
     let other = ItemCtx { net: Some(net), ..ItemCtx::UNKNOWN }.shaped(hull);
     fills.iter().any(|f| {
         if (f.net == net && net != NetId::NONE) || !layers.contains(f.layer) {
             return false;
         }
-        let req = required_clearance(board, f, &other).max(at_least);
-        f.bbox.inflate(req).intersects(bb)
-            && f.index.hull_violates(hull, req)
+        // The rules are asked last: that is slow, and few fills are near.
+        let near = |req| f.bbox.inflate(req).intersects(bb) && f.index.hull_violates(hull, req);
+        near(any.max(f.clearance).max(at_least))
+            && near(required_clearance(board, f, &other).max(at_least))
             && (net == NetId::NONE || board.tied_net(f.zone, f.layer, hull) != net)
     })
 }

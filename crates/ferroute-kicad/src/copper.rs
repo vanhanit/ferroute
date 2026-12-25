@@ -91,7 +91,10 @@ fn shape(pts: Vec<Point>, filled: bool, width: Coord, out: &mut Vec<Polygon>) {
     if pts.len() < 2 {
         return;
     }
-    stroke(&pts, true, width, out);
+    // The area alone is the copper when its outline has no width.
+    if width > 0 || !filled || pts.len() < 3 {
+        stroke(&pts, true, width, out);
+    }
     if filled && pts.len() >= 3 {
         out.push(Polygon::new(pts));
     }

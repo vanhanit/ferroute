@@ -415,8 +415,26 @@ impl Cond {
     pub fn eval(&self, board: &Board, a: &ItemCtx<'_>, b: Option<&ItemCtx<'_>>) -> Tri {
         match self {
             Self::True => Tri::True,
-            Self::And(v) => v.iter().fold(Tri::True, |t, c| t.and(c.eval(board, a, b))),
-            Self::Or(v) => v.iter().fold(Tri::False, |t, c| t.or(c.eval(board, a, b))),
+            Self::And(v) => {
+                let mut t = Tri::True;
+                for c in v {
+                    t = t.and(c.eval(board, a, b));
+                    if t == Tri::False {
+                        break;
+                    }
+                }
+                t
+            }
+            Self::Or(v) => {
+                let mut t = Tri::False;
+                for c in v {
+                    t = t.or(c.eval(board, a, b));
+                    if t == Tri::True {
+                        break;
+                    }
+                }
+                t
+            }
             Self::Not(c) => c.eval(board, a, b).not(),
             Self::Unsupported(_) => Tri::Maybe,
             Self::MemberOfFootprint { side, pattern } => {

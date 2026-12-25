@@ -767,13 +767,18 @@ impl Zone {
     }
 
     /// Connection, gap and spoke width of `pad` in this zone. KiCad's resolution order:
-    /// pad override, then footprint override, then the zone.
+    /// pad override, then footprint override, then the zone. The overrides are about pours,
+    /// not about drawn copper.
     #[must_use]
     pub fn thermal_for(&self, board: &Board, pad: PadId) -> ThermalSpec {
         let p = board.pad(pad);
         let fp = &board.footprints[p.footprint.idx()];
         ThermalSpec {
-            connection: p.zone_connect.or(fp.zone_connect).unwrap_or(self.pad_connection),
+            connection: p
+                .zone_connect
+                .or(fp.zone_connect)
+                .filter(|_| !self.fixed)
+                .unwrap_or(self.pad_connection),
             gap: p.thermal_gap.or(fp.thermal_gap).unwrap_or(self.thermal_gap),
             bridge_width: p
                 .thermal_bridge_width

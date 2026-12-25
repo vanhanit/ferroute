@@ -391,7 +391,18 @@ impl Reader {
             clearance: 0,
             min_thickness: 0,
             priority: 0,
-            pad_connection: PadConnection::None,
+            // Drawn copper joins every pad it touches, except where its shape here is much
+            // larger than the drawn one.
+            pad_connection: if matches!(
+                node.head(),
+                Some(
+                    "gr_curve" | "fp_curve" | "gr_text" | "fp_text" | "gr_text_box" | "fp_text_box"
+                )
+            ) {
+                PadConnection::None
+            } else {
+                PadConnection::Solid
+            },
             thermal_gap: Zone::DEFAULT_THERMAL_GAP,
             thermal_bridge_width: Zone::DEFAULT_THERMAL_BRIDGE_WIDTH,
             islands: IslandRemoval::Never,

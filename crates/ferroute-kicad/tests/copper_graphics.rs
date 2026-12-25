@@ -44,6 +44,22 @@ fn a_filled_poly_is_a_fixed_zone_of_its_net_and_layer() {
 }
 
 #[test]
+fn a_filled_poly_joins_the_pads_it_touches_and_is_one_shape() {
+    let pads = |id: u8, x: u8| {
+        format!(
+            r#"(footprint "p{id}" (layer "B.Cu") (at {x} 15) (fp_text reference "R{id}" (at 0 0) (layer "B.SilkS"))
+               (pad "1" smd rect (at 0 0) (size 1 1) (layers "B.Cu") (net 1 "GND") (zone_connect 0)))"#
+        )
+    };
+    let area = r#"(gr_poly (pts (xy 10 10) (xy 20 10) (xy 20 20) (xy 10 20)) (layer "B.Cu") (width 0) (fill solid) (net 1))"#;
+    let kb = read(&format!("{} {} {area}", pads(1, 11), pads(2, 19)));
+    assert_eq!(kb.board.zones[0].fill_polys().count(), 1);
+    for p in kb.board.pad_ids() {
+        assert!(kb.board.zones[0].joins_pad(&kb.board, p), "a pad's pour setting has no say");
+    }
+}
+
+#[test]
 fn no_net_graphic_has_net_none_and_unfilled_rect_is_only_a_stroke() {
     let kb = read(
         r#"(gr_rect (start 10 10) (end 20 20) (layer "F.Cu") (stroke (width 0.5) (type solid)) (fill none))"#,
