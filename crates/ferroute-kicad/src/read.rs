@@ -910,6 +910,8 @@ pub(crate) fn parse_board(root: &SExpr) -> Result<Parsed, KicadError> {
     let (outline, edge_warn) = std::mem::take(&mut r.edge).finish()?;
     r.warnings.extend(edge_warn);
     let mut board = r.board;
+    // KiCad's default; the project file may say otherwise.
+    board.rules.length_counts_vias = true;
     let first = u32::try_from(board.zones.len()).unwrap_or(u32::MAX);
     board.part_copper.iter_mut().for_each(|c| c.zone += first);
     board.zones.append(&mut r.fixed_zones);

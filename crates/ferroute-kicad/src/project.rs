@@ -82,6 +82,9 @@ pub fn read_project_rules(json: &str, board: &mut Board) -> Result<(), KicadErro
         {
             r.min_resolved_spokes = n;
         }
+        if let Some(on) = rules.get("use_height_for_length_calcs").and_then(Value::as_bool) {
+            r.length_counts_vias = on;
+        }
         if let Some(x) = mm_field(rules, "min_track_width") {
             r.min_track_width = x;
         }
@@ -239,6 +242,7 @@ pub fn write_project_json(board: &Board) -> String {
             "min_via_diameter": nm_to_mm(r.min_via_diameter),
             "min_through_hole_diameter": nm_to_mm(r.min_via_drill),
             "min_resolved_spokes": r.min_resolved_spokes,
+            "use_height_for_length_calcs": r.length_counts_vias,
         } } },
         "meta": { "filename": "ferroute.kicad_pro", "version": 3 },
         "net_settings": {

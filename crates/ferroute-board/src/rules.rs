@@ -90,6 +90,10 @@ pub struct DesignRules {
     /// Spokes a thermal relief needs (KiCad `min_resolved_spokes`, default 2).
     #[serde(default = "default_min_resolved_spokes")]
     pub min_resolved_spokes: u32,
+    /// The height of a via counts as length in length and skew rules (KiCad
+    /// `use_height_for_length_calcs`, on by default there).
+    #[serde(default)]
+    pub length_counts_vias: bool,
 }
 
 const fn default_min_resolved_spokes() -> u32 {
@@ -113,6 +117,7 @@ impl Default for DesignRules {
             disallow: Vec::new(),
             derived_from: std::collections::BTreeMap::new(),
             min_resolved_spokes: default_min_resolved_spokes(),
+            length_counts_vias: false,
         }
     }
 }

@@ -221,6 +221,45 @@ fn net_lengths_include_arc_length() {
     assert!((len - 2_570_796).abs() <= 10, "{len}");
 }
 
+/// KiCad counts a via between the layers it joins, and nothing for a via with copper on one
+/// layer only.
+#[test]
+fn net_lengths_include_the_vias_the_net_uses() {
+    let mut b = BoardBuilder::new(mm(30), mm(20), 4);
+    let a = b.net("A");
+    let mut board = b.build();
+    let mut track = |x0: i64, x1: i64, layer: u8| {
+        board.tracks.push(ferroute_board::Track {
+            start: Point::new(mm(x0), mm(5)),
+            end: Point::new(mm(x1), mm(5)),
+            width: W,
+            layer: LayerId(layer),
+            net: a,
+            locked: false,
+            origin: Origin::Routed,
+        });
+    };
+    track(2, 6, 0);
+    track(6, 9, 3);
+    let via = |x: i64| ferroute_board::Via {
+        pos: Point::new(mm(x), mm(5)),
+        diameter: 600_000,
+        drill: 300_000,
+        layers: ferroute_board::LayerSet::all(4),
+        kind: ferroute_board::ViaKind::Through,
+        net: a,
+        locked: false,
+        origin: Origin::Routed,
+    };
+    board.vias.extend([via(6), via(9)]);
+    let full = board.stackup.board_thickness;
+    assert_eq!(rules::net_lengths(&board)[a.idx()], mm(7), "off unless the board says so");
+    board.rules.length_counts_vias = true;
+    assert_eq!(rules::net_lengths(&board)[a.idx()], mm(7) + full);
+    board.tracks[1].layer = LayerId(0);
+    assert_eq!(rules::net_lengths(&board)[a.idx()], mm(7));
+}
+
 #[test]
 fn constraints_report_a_too_narrow_arc() {
     let mut b = BoardBuilder::new(mm(30), mm(20), 2);

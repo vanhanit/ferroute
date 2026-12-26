@@ -4,9 +4,9 @@
 //! and via-count limits. Unmet constraints are *reported*, never hidden.
 
 use ferroute_board::constraints::{MatchBy, match_groups, net_delays_fs, required_width};
-use ferroute_board::{Board, NetId, Origin};
-use ferroute_geom::Coord;
+use ferroute_board::{Board, LayerId, NetId, Origin, Side};
 use ferroute_geom::units::format_mm;
+use ferroute_geom::{Coord, Point};
 use serde::{Deserialize, Serialize};
 
 /// What kind of constraint is unmet.
@@ -114,7 +114,49 @@ fn fmt_ps(fs: i64) -> String {
     format!("{}{}.{:03}", if fs < 0 { "-" } else { "" }, fs.abs() / 1000, fs.abs() % 1000)
 }
 
-/// Routed copper length of every net (nm, sum of track lengths, rounded).
+/// Height of every via between the outermost layers where it meets a track, an arc or a pad
+/// of its net, summed per net; a via with one such layer adds nothing.
+fn via_heights(board: &Board) -> Vec<Coord> {
+    let mut out = vec![0; board.nets.len()];
+    let mut ends: Vec<(NetId, Point, LayerId)> = Vec::new();
+    let tracks = board.tracks.iter().map(|t| (t.net, t.layer, [t.start, t.end]));
+    let arcs = board.arcs.iter().map(|a| (a.net, a.layer, [a.start, a.end]));
+    for (net, layer, points) in tracks.chain(arcs) {
+        ends.extend(points.map(|p| (net, p, layer)));
+    }
+    ends.sort_unstable();
+    let mut pads = vec![Vec::new(); board.nets.len()];
+    for id in board.pad_ids() {
+        if let Some(of_net) = pads.get_mut(board.pad(id).net.idx()) {
+            of_net.push(id);
+        }
+    }
+    for v in &board.vias {
+        let Some(sum) = out.get_mut(v.net.idx()) else { continue };
+        let r = v.diameter / 2;
+        let reach = u128::from(r.unsigned_abs()).pow(2);
+        let from = ends.partition_point(|&(n, p, _)| (n, p.x) < (v.net, v.pos.x - r));
+        let met = ends[from..]
+            .iter()
+            .take_while(|&&(n, p, _)| n == v.net && p.x <= v.pos.x + r)
+            .filter(|&&(_, p, l)| v.layers.contains(l) && (p - v.pos).norm2() <= reach)
+            .map(|&(_, _, l)| l);
+        let pad = pads[v.net.idx()].iter().find(|&&id| board.pad_hull(id).contains_disk(v.pos, 0));
+        let pad = pad.and_then(|&id| {
+            let p = board.pad(id);
+            let back = board.footprints[p.footprint.idx()].side == Side::Back;
+            if p.drill.is_some() && back { p.layers.iter().max() } else { p.layers.iter().min() }
+        });
+        let layers: Vec<LayerId> = met.chain(pad).collect();
+        if let (Some(&lo), Some(&hi)) = (layers.iter().min(), layers.iter().max()) {
+            *sum += board.stackup.height_between(lo, hi);
+        }
+    }
+    out
+}
+
+/// Routed copper length of every net (nm, sum of track lengths, rounded), with the height of
+/// its vias where the board counts it ([`ferroute_board::DesignRules::length_counts_vias`]).
 #[must_use]
 pub fn net_lengths(board: &Board) -> Vec<Coord> {
     let mut len = vec![0.0f64; board.nets.len()];
@@ -129,7 +171,11 @@ pub fn net_lengths(board: &Board) -> Vec<Coord> {
         }
     }
     #[allow(clippy::cast_possible_truncation)]
-    len.into_iter().map(|l| l.round() as Coord).collect()
+    let mut len: Vec<Coord> = len.into_iter().map(|l| l.round() as Coord).collect();
+    if board.rules.length_counts_vias {
+        len.iter_mut().zip(via_heights(board)).for_each(|(l, h)| *l += h);
+    }
+    len
 }
 
 /// Gap tolerance of coupled sections: ±10 % of the target, plus 2 nm of rounding.

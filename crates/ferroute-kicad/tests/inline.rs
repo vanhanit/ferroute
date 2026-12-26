@@ -322,6 +322,19 @@ fn project_min_resolved_spokes_reads_and_roundtrips() {
 }
 
 #[test]
+fn project_via_height_in_lengths_reads_and_roundtrips() {
+    let mut b = read("").board;
+    assert!(b.rules.length_counts_vias, "KiCad default");
+    let json =
+        r#"{"board": {"design_settings": {"rules": {"use_height_for_length_calcs": false}}}}"#;
+    read_project_rules(json, &mut b).unwrap();
+    assert!(!b.rules.length_counts_vias);
+    let mut again = read("").board;
+    read_project_rules(&ferroute_kicad::project::write_project_json(&b), &mut again).unwrap();
+    assert!(!again.rules.length_counts_vias);
+}
+
+#[test]
 fn project_microvia_sizes_default_inherit_and_roundtrip() {
     let mut b = read(
         r#"(footprint "L:X" (layer "F.Cu") (at 1 1) (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net 1 "N1")))"#,

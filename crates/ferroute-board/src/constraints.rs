@@ -335,6 +335,30 @@ impl Default for Stackup {
 }
 
 impl Stackup {
+    /// Height of a via between two copper layers as KiCad counts it: the dielectrics, outer
+    /// copper whole and inner copper it stops on or starts from by half. Where the file does
+    /// not list the dielectrics, the layers share the board's thickness evenly.
+    #[must_use]
+    pub fn height_between(&self, a: LayerId, b: LayerId) -> Coord {
+        let (lo, hi) = (a.min(b), a.max(b));
+        if lo == hi {
+            return 0;
+        }
+        let last = self.copper_thickness.len().saturating_sub(1).max(usize::from(hi.0));
+        if self.dielectrics.is_empty() {
+            let gaps = Coord::try_from(last.max(1)).unwrap_or(1);
+            return self.board_thickness * Coord::from(hi.0 - lo.0) / gaps;
+        }
+        let copper = |l: usize| {
+            let t = self.copper_thickness.get(l).copied().unwrap_or(0);
+            let end = l == usize::from(lo.0) || l == usize::from(hi.0);
+            if end && l != 0 && l != last { t / 2 } else { t }
+        };
+        let between = self.dielectrics.iter().filter(|d| d.between.0 >= lo && d.between.1 <= hi);
+        between.map(|d| d.thickness).sum::<Coord>()
+            + (usize::from(lo.0)..=usize::from(hi.0)).map(copper).sum::<Coord>()
+    }
+
     /// Builds a stack-up from the file's copper thicknesses (top to bottom) and its
     /// dielectrics (top to bottom; `dielectrics[k]` separates copper `k` and `k + 1`,
     /// `between` is rewritten accordingly). Derived scalars:
