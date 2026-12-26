@@ -277,6 +277,6 @@ jobs:
           cargo clippy --workspace --all-targets --locked --message-format=json > out/clippy.json
       - name: SonarQube scan
         if: steps.cfg.outputs.enabled == 'true'
-        uses: SonarSource/sonarqube-scan-action@v8
+        uses: SonarSource/sonarqube-scan-action@v9
         env:
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
