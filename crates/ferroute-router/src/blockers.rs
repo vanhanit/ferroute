@@ -66,6 +66,40 @@ impl Way {
     }
 }
 
+/// The lattice of a connection's windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pitch {
+    /// The board's.
+    Whole,
+    /// Twice as fine ([`RouterConfig::split_pitch`]).
+    Half,
+    /// Twice as fine, and pads may be left beside the middle of a side
+    /// ([`RouterConfig::side_entries`]).
+    HalfBesideTheMiddle,
+    /// The same, four times as fine.
+    QuarterBesideTheMiddle,
+}
+
+impl Pitch {
+    /// From the coarsest to the last resort.
+    pub const ALL: [Self; 4] =
+        [Self::Whole, Self::Half, Self::HalfBesideTheMiddle, Self::QuarterBesideTheMiddle];
+
+    /// `cfg` on this lattice.
+    #[must_use]
+    pub fn of(self, cfg: &RouterConfig) -> RouterConfig {
+        RouterConfig {
+            split_pitch: match self {
+                Self::Whole => 1,
+                Self::Half | Self::HalfBesideTheMiddle => 2,
+                Self::QuarterBesideTheMiddle => 4,
+            },
+            side_entries: matches!(self, Self::HalfBesideTheMiddle | Self::QuarterBesideTheMiddle),
+            ..cfg.clone()
+        }
+    }
+}
+
 /// New copper for `open` on `board`, from which the traces that may be in the way are gone.
 ///
 /// # Errors

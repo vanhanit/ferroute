@@ -38,7 +38,7 @@
 //!   because it makes the result machine dependent).
 //! * Deterministic: fixed candidate order, first accepted order in sequence wins.
 
-use crate::blockers::{Way, probe};
+use crate::blockers::{Pitch, Way, probe};
 use crate::lns::{
     Accept, Accepted, Crossing, Gate, LnsConfig, centre, copper_boxes, coupled_free, fixed_board,
     gate, measure, merged, refresh_stats, replan_local, replan_topo, replan_with,
@@ -232,15 +232,6 @@ fn search(
     Ok(best.out)
 }
 
-/// The lattice of a connection's windows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Pitch {
-    /// The board's.
-    Whole,
-    /// Twice as fine ([`RouterConfig::half_pitch`]).
-    Half,
-}
-
 /// What the windows of one connection of a batch came to.
 struct Tried<'a> {
     search: Search<'a>,
@@ -400,7 +391,7 @@ impl Search<'_> {
         let exposed = exposed_end(board, cfg, conn);
         let wcfg = &RouterConfig { exposed_via_pad: exposed, ..cfg.clone() };
         let Some(way) = self.way(cur, conn, wcfg)? else { return Ok(false) };
-        let wcfg = &RouterConfig { half_pitch: way == Pitch::Half, ..wcfg.clone() };
+        let wcfg = &way.of(wcfg);
         if lc.window_local && self.unblock(cur, conn, attempts, wcfg)? {
             return Ok(true);
         }
@@ -477,12 +468,11 @@ impl Search<'_> {
         }
         let bare = fixed_board(self.board, &cur.out.edit, &self.loose(cur, conn));
         let mut known = None;
-        for pitch in [Pitch::Whole, Pitch::Half] {
-            let half_pitch = pitch == Pitch::Half;
-            if half_pitch && !cfg.lns.window_local {
+        for pitch in Pitch::ALL {
+            if pitch != Pitch::Whole && !cfg.lns.window_local {
                 break;
             }
-            let way = probe(&bare, conn, &RouterConfig { half_pitch, ..cfg.clone() })?;
+            let way = probe(&bare, conn, &pitch.of(cfg))?;
             if !way.new_tracks.is_empty() || !way.new_vias.is_empty() {
                 known = Some(pitch);
                 break;
@@ -519,7 +509,7 @@ impl Search<'_> {
             let hit = way.nets(board, &edit.new_tracks, &edit.new_arcs, &edit.new_vias);
             // With nothing in the way the net alone gets a window only on the finer lattice,
             // which it has not been routed on.
-            let new = cfg.half_pitch || !hit.is_empty();
+            let new = cfg.split_pitch > 1 || !hit.is_empty();
             let Some(bbox) = way.bbox().filter(|_| new) else { break };
             let hood: Vec<NetId> = std::iter::once(conn.net).chain(hit.iter().copied()).collect();
             if self.moved.insert((hole(conn), hood.clone())) {

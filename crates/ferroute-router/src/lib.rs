@@ -124,10 +124,14 @@ pub struct RouterConfig {
     pub taken_dirs: Vec<(PadId, ferroute_geom::Dir8)>,
     /// Lattice pitch (default: default-class track width + clearance).
     pub pitch: Option<Coord>,
-    /// The same lattice with a row between every two: four times the nodes, for a window whose
-    /// connection has no way on the coarse one.
+    /// The same lattice with every pitch split in so many (2: four times the nodes), for a
+    /// window whose connection has no way on the coarse one.
     #[serde(skip)]
-    pub half_pitch: bool,
+    pub split_pitch: Coord,
+    /// Pads may also be left beside the middle of a side, the trace running on to the centre
+    /// inside the pad: for a window whose connection has no way otherwise.
+    #[serde(skip)]
+    pub side_entries: bool,
     /// Restrict routing to these copper layers (default: all routable layers).
     pub layers: Option<LayerSet>,
     pub max_iterations: u32,
@@ -334,7 +338,8 @@ impl Default for RouterConfig {
             topo: topo::TopoConfig::default(),
             taken_dirs: Vec::new(),
             pitch: None,
-            half_pitch: false,
+            split_pitch: 1,
+            side_entries: false,
             layers: None,
             max_iterations: 50,
             via_cost: 8.0,
@@ -911,7 +916,7 @@ pub(crate) fn setup(board: &Board, cfg: &RouterConfig) -> Result<Setup, RouteErr
     let bbox0 =
         board.outline.bbox().ok_or_else(|| RouteError::InvalidBoard("no outline".into()))?;
     let (pitch, origin) = choose_lattice(board, bbox0, cfg.pitch);
-    let pitch = if cfg.half_pitch { pitch / 2 } else { pitch };
+    let pitch = pitch / cfg.split_pitch.max(1);
     let bbox = board.outline.bbox().ok_or_else(|| RouteError::InvalidBoard("no outline".into()))?;
     let mut cover = Rect::new(origin, bbox.max);
     if let Some(a) = cfg.area {
@@ -1194,6 +1199,7 @@ pub(crate) fn route_prepared_if(
                     plan,
                     net,
                     pad,
+                    cfg.side_entries,
                     stubs,
                 ));
                 // A direction already used by a direct link is not a break-out any more.

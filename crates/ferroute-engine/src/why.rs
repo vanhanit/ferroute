@@ -126,12 +126,15 @@ fn reason(board: &Board, u: &Unconnected, router: &RouterConfig) -> Reason {
         let c = ferroute_drc::check(b, &DrcConfig { courtyards: false, ..DrcConfig::default() });
         c.connectivity.unconnected.iter().filter(|x| x.net == u.net).count()
     };
-    let Ok(edit) = blockers::probe(&bare, u, router) else { return Reason::NoRoom };
+    // The lattices a local window tries, one after another.
     let before = open(&bare);
-    bare.apply(&edit);
-    if open(&bare) >= before {
-        return Reason::NoRoom;
-    }
+    let way = blockers::Pitch::ALL.iter().find_map(|pitch| {
+        let edit = blockers::probe(&bare, u, &pitch.of(router)).ok()?;
+        let mut with = bare.clone();
+        with.apply(&edit);
+        (open(&with) < before).then_some(edit)
+    });
+    let Some(edit) = way else { return Reason::NoRoom };
     let nets = Way::of(u.net, &edit).nets(
         board,
         others.tracks.iter().map(|t| &board.tracks[t.idx()]),

@@ -948,7 +948,7 @@ pub(crate) fn replan_local(
     let Accepted { out: cur, metrics: cur_m, gate: cur_gate } = now;
     let hood = coupled_free(board, cur, hood);
     let (left, gone) = without_crossing(board, &cur.edit, &hood, crossing);
-    if gone.is_none() && !cfg.half_pitch {
+    if gone.is_none() && cfg.split_pitch <= 1 {
         return Ok(None); // The same routes as before, on the same lattice.
     }
     let gone = gone.unwrap_or(crossing.bbox());

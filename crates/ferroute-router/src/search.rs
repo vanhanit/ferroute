@@ -206,16 +206,21 @@ pub fn net_costs(base: &Costs, c: &ferroute_board::constraints::NetConstraints) 
     k
 }
 
+/// Price of leaving a pad beside the middle, in kink penalties: a detour is better.
+const BESIDE_FACTOR: f32 = 3.0;
+
 /// Quality penalty of a pad break-out: its bend (as a regular bend cost) plus the kink
-/// penalty if its outward leg is shorter than a lattice pitch.
+/// penalty if its outward leg is shorter than a lattice pitch, and [`BESIDE_FACTOR`] times
+/// that if it crosses the pad edge beside the middle of a side.
 #[must_use]
-pub fn stub_penalty(costs: &Costs, bend: u8, kink: bool) -> f32 {
+pub fn stub_penalty(costs: &Costs, bend: u8, kink: bool, beside: bool) -> f32 {
     let b = match bend {
         0 => 0.0,
         1 => costs.bend45,
         _ => costs.bend90,
     };
-    b + if kink { costs.kink } else { 0.0 }
+    let extra = if beside { BESIDE_FACTOR } else { 0.0 } + if kink { 1.0 } else { 0.0 };
+    b + extra * costs.kink
 }
 
 /// Packed arrival state per search node: heading (0–7, 8 = none) + "arrived by via".
@@ -772,7 +777,8 @@ mod tests {
         assert_eq!(turn_cost(&c, Some(Dir8::E), Dir8::NE), Some(0.3));
         assert_eq!(turn_cost(&c, Some(Dir8::E), Dir8::N), Some(1.0));
         assert_eq!(turn_cost(&c, Some(Dir8::E), Dir8::NW), None);
-        assert_eq!(stub_penalty(&c, 1, true), 20.3);
+        assert_eq!(stub_penalty(&c, 1, true, false), 20.3);
+        assert_eq!(stub_penalty(&c, 1, true, true), 80.3);
     }
 
     /// Search memory is reused per thread: results must not depend on what ran before, and

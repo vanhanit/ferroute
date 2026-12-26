@@ -539,6 +539,7 @@ fn diag_kink_stubs() {
             &plan,
             board.pad(pid).net,
             pid,
+            false,
             &mut stubs,
         );
         eprintln!("pad {:?} at {:?} net {:?}: {} terminals", pid, c, board.pad(pid).net, ts.len());
@@ -1387,4 +1388,101 @@ fn a_rule_that_asks_for_less_beside_a_part_is_used() {
     done.apply(&out.edit);
     let rep = ferroute_drc::check(&done, &ferroute_drc::DrcConfig::default());
     assert!(rep.violations.iter().all(|v| !v.introduced), "{:#?}", rep.violations);
+}
+
+/// A pad boxed in by the copper of another net: a trace out of the middle of its east side is
+/// too near the end of a wall there, one `room` further up is not.
+fn board_with_a_wall_beside_the_middle(wall_end: ferroute_geom::Coord) -> (Board, NetId) {
+    let mut b = BoardBuilder::new(mm(30), mm(20), 1);
+    let (a, wall) = (b.net("A"), b.net("WALL"));
+    b.smd2("R1", Point::new(mm(5), mm(10)), 0.0, NetId::NONE, a);
+    b.smd2("R2", Point::new(mm(25), mm(10)), 0.0, a, NetId::NONE);
+    let mut board = b.build();
+    let at = Point::new;
+    let walls = [
+        (at(5_000_000, 9_050_000), at(6_800_000, 9_050_000)),
+        (at(6_800_000, 9_050_000), at(6_800_000, wall_end)),
+        (at(5_000_000, 10_950_000), at(6_100_000, 10_950_000)),
+    ];
+    for (start, end) in walls {
+        board.tracks.push(ferroute_board::Track {
+            start,
+            end,
+            width: board.rules.classes[0].track_width,
+            layer: ferroute_board::LayerId(0),
+            net: wall,
+            locked: true,
+            origin: ferroute_board::Origin::Existing,
+        });
+    }
+    (board, a)
+}
+
+/// Whether some new trace crosses the east side of R1's pad off its middle.
+fn leaves_beside_the_middle(board: &Board, out: &RouteOutcome) -> bool {
+    let pad = board.pad_ids().nth(1).expect("R1 has two pads");
+    let (c, east) = (board.pad_position(pad), board.pad_hull(pad).bbox().max.x);
+    out.edit.new_tracks.iter().any(|t| {
+        let (lo, hi) = (t.start.x.min(t.end.x), t.start.x.max(t.end.x));
+        lo <= east && hi > east && (t.start.y != c.y || t.end.y != c.y)
+    })
+}
+
+#[test]
+fn a_pad_that_cannot_be_left_in_the_middle_is_left_beside_it() {
+    let (board, _) = board_with_a_wall_beside_the_middle(9_800_000);
+    let out = route(&board, &RouterConfig::default()).expect("routes");
+    assert_eq!(out.failed, []);
+    assert!(leaves_beside_the_middle(&board, &out), "{:#?}", out.edit.new_tracks);
+    let c = board.pad_position(board.pad_ids().nth(1).expect("R1 has two pads"));
+    assert!(out.edit.new_tracks.iter().any(|t| t.start == c || t.end == c), "ends at the centre");
+    assert!(out.edit.new_tracks.iter().all(|t| (t.end - t.start).is_octilinear()));
+    assert_clean_and_complete(&board, &out, false);
+}
+
+#[test]
+fn a_pad_that_can_be_left_in_the_middle_is() {
+    let (board, _) = board_with_a_wall_beside_the_middle(9_300_000);
+    let out = route(&board, &RouterConfig::default()).expect("routes");
+    assert_eq!(out.failed, []);
+    assert!(!leaves_beside_the_middle(&board, &out), "{:#?}", out.edit.new_tracks);
+}
+
+#[test]
+fn a_via_with_a_hair_of_room_is_found() {
+    // The only place for a via on the whole board is a strip 60 µm wide, a quarter of a pitch
+    // off the lattice; a wall on the front keeps the trace from going without one.
+    let parts = || {
+        let mut b = BoardBuilder::new(mm(30), mm(20), 2);
+        let (a, wall) = (b.net("A"), b.net("WALL"));
+        b.smd2("R1", Point::new(mm(5), mm(10)), 0.0, NetId::NONE, a);
+        b.header("J1", Point::new(mm(25), mm(10)), 0.0, &[a]);
+        (b, wall)
+    };
+    let (mut b, wall) = parts();
+    let rules = b.rules_mut().clone();
+    let class = &rules.classes[0];
+    let (via, width) = (class.via_diameter, class.track_width);
+    let bare = parts().0.build();
+    let (pitch, origin) =
+        crate::choose_lattice(&bare, bare.outline.bbox().expect("an outline"), None);
+    let strip = origin.x + (mm(9) - origin.x) / pitch * pitch + pitch / 4;
+    let (left, right) = (strip - via / 2 - 30_000, strip + via / 2 + 30_000);
+    for (x0, x1) in [(0, left), (right, mm(30))] {
+        b.keepout(ferroute_geom::Rect::new(Point::new(x0, 0), Point::new(x1, mm(20))), false, true);
+    }
+    let mut board = b.build();
+    board.tracks.push(ferroute_board::Track {
+        start: Point::new(mm(15), 0),
+        end: Point::new(mm(15), mm(20)),
+        width,
+        layer: ferroute_board::LayerId(0),
+        net: wall,
+        locked: true,
+        origin: ferroute_board::Origin::Existing,
+    });
+    let out = route(&board, &RouterConfig::default()).expect("routes");
+    assert_eq!(out.failed, []);
+    assert_eq!(out.edit.new_vias.len(), 1);
+    assert_clean_and_complete(&board, &out, false);
 }

@@ -49,6 +49,9 @@ pub struct Stub {
     /// The stub starts on a trace of the net that is on the board already (`path[0]` lies on
     /// its centre-line) instead of at a pad; `pad` is then a pad that trace reaches.
     pub tap: bool,
+    /// The stub crosses the pad edge beside the middle of a side: only where nothing else
+    /// fits, so it is the dearest break-out.
+    pub beside: bool,
     /// A via inside a pad that must be filled and capped ([`Costs::pad_via`]).
     ///
     /// [`Costs::pad_via`]: crate::search::Costs::pad_via
@@ -109,7 +112,7 @@ fn first_false(hi: i64, pred: impl Fn(i64) -> bool) -> i64 {
 /// side midpoint for rectangular shapes); the bend `m` lies at or beyond the pad edge and
 /// may be off the lattice; the optional second segment is 0°/45°/90° and points away from
 /// the pad to the lattice node `q`. Stubs are checked exactly; only their copper outside
-/// the pad reserves lattice nodes.
+/// the pad reserves lattice nodes. With `side_entries`, [`beside_the_middle`] adds more.
 #[allow(clippy::too_many_arguments)]
 pub fn pad_terminals(
     board: &Board,
@@ -120,6 +123,7 @@ pub fn pad_terminals(
     plan: &Plan,
     net: NetId,
     pad: PadId,
+    side_entries: bool,
     stubs: &mut Vec<Stub>,
 ) -> Vec<Terminal> {
     let p = board.pad(pad);
@@ -272,6 +276,7 @@ pub fn pad_terminals(
             kink,
             via_radius: 0,
             tap: false,
+            beside: false,
             capped: false,
             node: n,
             net,
@@ -285,7 +290,148 @@ pub fn pad_terminals(
         );
         out.push(Terminal { node: n, stub: Some(id), heading });
     }
+    if side_entries {
+        beside_the_middle(board, grid, obs, leg, cp, plan, net, pad, stubs, &mut out);
+    }
     out
+}
+
+/// Places tried between the middle of a side and its end.
+const BESIDE_STEPS: Coord = 6;
+/// Most break-outs of a pad that cross its edge beside the middle of a side.
+const MAX_BESIDE: usize = 12;
+
+/// Adds the terminals of `pad` whose stubs cross the pad edge beside the middle of a side, for
+/// pads with no room for a straight one. The trace still ends at the pad centre: it leaves the
+/// centre along 45°, turns onto the exit direction inside the pad, and may bend once more
+/// outside. The ones nearest to the middle come first.
+#[allow(clippy::too_many_arguments)]
+fn beside_the_middle(
+    board: &Board,
+    grid: &Grid,
+    obs: &Obstacles,
+    leg: &ClassLegality,
+    cp: &ClassPlan,
+    plan: &Plan,
+    net: NetId,
+    pad: PadId,
+    stubs: &mut Vec<Stub>,
+    out: &mut Vec<Terminal>,
+) {
+    let p = board.pad(pad);
+    let hull = board.pad_hull(pad);
+    let c = board.pad_position(pad);
+    let r = cp.geom.track_radius;
+    let inside = |q: Point| hull.clearance_violated(&Hull::disk(q, 0), 0);
+    let bb = hull.bbox();
+    let span = bb.width().max(bb.height()) + 1;
+    let reach = stub_reach(plan, cp, obs.rules.hole_clearance);
+    let Some((i0, j0, i1, j1)) = grid.index_range(bb.inflate(3 * grid.pitch)) else { return };
+    let legal = |path: &[Point], layer: LayerId| {
+        path.windows(2).all(|w| {
+            let copper = Hull::capsule(w[0], w[1], r);
+            allows(obs.classify_track(&copper, layer, &cp.geom), net)
+        })
+    };
+    // Turning points inside the pad, with the exit direction and the distance off the axis.
+    let mut turns: Vec<(u128, Point, Dir8)> = Vec::new();
+    for (ux, uy) in entry_dirs(board, pad) {
+        let Some(exit) = Dir8::from_delta(ux, uy) else { continue };
+        // The two directions 45° beside the exit.
+        for (dx, dy) in [(ux - uy, uy + ux), (ux + uy, uy - ux)] {
+            let (dx, dy) = (dx.signum(), dy.signum());
+            let far = first_false(span, |k| inside(c + Point::new(k * dx, k * dy))) - 1;
+            for part in 1..=BESIDE_STEPS {
+                let k = far * part / BESIDE_STEPS;
+                let m = c + Point::new(k * dx, k * dy);
+                if k > 0 {
+                    turns.push(((m - c).cross(Point::new(ux, uy)).unsigned_abs(), m, exit));
+                }
+            }
+        }
+    }
+    let mut cands: Vec<(u128, u64, NodeIdx, u32, Dir8, Vec<Point>)> = Vec::new();
+    for l in (0..grid.nl()).filter(|&g| p.layers.contains(grid.layers[g as usize])) {
+        let layer = grid.layers[l as usize];
+        for &(off, m, exit) in &turns {
+            if !legal(&[c, m], layer) {
+                continue;
+            }
+            let (ux, uy) = exit.delta();
+            let out_of = Point::new(ux.into(), uy.into());
+            for j in j0..=j1 {
+                for i in i0..=i1 {
+                    let (n, q) = (grid.idx(i, j, l), grid.pos_ij(i, j));
+                    if !allows(leg.node[n as usize], net) || inside(q) {
+                        continue;
+                    }
+                    for mut path in octilinear_paths(m, q) {
+                        // Straight out of the pad first, and never back.
+                        let first = path[1] - m;
+                        if Dir8::from_vector(first) != Some(exit)
+                            || (path.len() == 3 && inside(path[1]))
+                            || (q - path[path.len() - 2]).dot(out_of) <= 0
+                        {
+                            continue;
+                        }
+                        path.insert(0, c);
+                        if legal(&path[1..], layer) {
+                            cands.push((off, path_len(&path), n, l, exit, path));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    cands.sort_by(|a, b| (a.0, a.1, a.2, &a.5).cmp(&(b.0, b.1, b.2, &b.5)));
+    let mut added = 0;
+    for (_, _, n, l, exit, path) in cands {
+        if added == MAX_BESIDE {
+            break;
+        }
+        if out.iter().any(|t| t.node == n) {
+            continue;
+        }
+        added += 1;
+        let segs: Vec<Segment> = path.windows(2).map(|w| Segment::new(w[0], w[1])).collect();
+        let mut reserved = Vec::new();
+        for spine in &segs {
+            let Some((a0, b0, a1, b1)) = grid.index_range(spine.bbox().inflate(reach)) else {
+                continue;
+            };
+            for j in b0..=b1 {
+                for i in a0..=a1 {
+                    if point_segment_dist_lt(grid.pos_ij(i, j), *spine, reach) {
+                        reserved.push(grid.idx(i, j, l));
+                    }
+                }
+            }
+        }
+        reserved.sort_unstable();
+        reserved.dedup();
+        let (keepout_nodes, keepout_edges) = stub_keepout(grid, l, n, &segs, r);
+        let heading = Dir8::from_vector(path[path.len() - 2] - grid.pos(n));
+        out.push(Terminal { node: n, stub: u32::try_from(stubs.len()).ok(), heading });
+        stubs.push(Stub {
+            path,
+            layer: grid.layers[l as usize],
+            reserved,
+            node: n,
+            net,
+            radius: r,
+            clearance: cp.geom.clearance,
+            pad,
+            dir: exit,
+            keepout_nodes,
+            keepout_edges,
+            bend: 1,
+            kink: true,
+            via_radius: 0,
+            tap: false,
+            beside: true,
+            capped: false,
+        });
+    }
 }
 
 /// Distance (nm) between the feet considered along a trace.
@@ -471,6 +617,7 @@ pub fn trace_terminals(
             kink: false,
             via_radius: 0,
             tap: true,
+            beside: false,
             capped: false,
         });
         out.push(Terminal { node, stub: Some(id), heading: Some(dir.opposite()) });
@@ -597,6 +744,7 @@ pub fn via_terminals(
             kink,
             via_radius: rv,
             tap: false,
+            beside: false,
             capped: false,
             node: n,
             net,
@@ -925,6 +1073,7 @@ mod tests {
             kink: false,
             via_radius: 0,
             tap: false,
+            beside: false,
             capped: false,
         }
     }
