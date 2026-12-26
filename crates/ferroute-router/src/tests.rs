@@ -1135,6 +1135,31 @@ fn window_reroute_is_deterministic_across_thread_counts() {
     assert_eq!(a.failed, b.failed);
 }
 
+/// Windows side by side lose nothing against windows one after another, over all boards, and
+/// do not depend on the number of threads.
+#[test]
+fn windows_side_by_side_close_as_much_as_in_turn() {
+    let mut open = [0, 0];
+    for seed in 0..6 {
+        let (board, cfg, start) = weak_start(seed);
+        let run = |window_batch: u32, threads: usize| {
+            let lns = lns::LnsConfig { window_local: true, window_batch, ..cfg.lns };
+            let cfg = RouterConfig { lns, ..cfg.clone() };
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().expect("pool");
+            pool.install(|| window::improve_windows(&board, &cfg, start.clone()).expect("windows"))
+        };
+        let (turn, side) = (run(1, 4), run(8, 4));
+        if seed < 2 {
+            assert_eq!(side.edit, run(8, 1).edit, "seed {seed}");
+        }
+        assert_clean_and_complete(&board, &side, false);
+        assert!(missing(&board, &side.edit) <= missing(&board, &start.edit), "seed {seed}");
+        open[0] += missing(&board, &turn.edit);
+        open[1] += missing(&board, &side.edit);
+    }
+    assert!(open[1] <= open[0], "side by side {} open, in turn {}", open[1], open[0]);
+}
+
 #[test]
 fn window_reroute_is_off_with_zero_rounds() {
     let (board, mut cfg, start) = weak_start(14);

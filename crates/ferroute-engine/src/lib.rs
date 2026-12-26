@@ -292,10 +292,13 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
     let t0 = Instant::now();
     let _span = tracing::info_span!("seed", seed = cfg.seed).entered();
     let deadline = cfg.router.deadline.clone().or(cfg.run_deadline.start());
-    let cfg = PipelineConfig {
+    let mut cfg = PipelineConfig {
         router: RouterConfig { deadline: deadline.clone(), ..cfg.router.clone() },
         ..cfg.clone()
     };
+    if connections(board) > LARGE_BOARD_CONNECTIONS {
+        cfg.router.lns.window_batch = cfg.router.lns.window_batch.max(LARGE_BOARD_WINDOWS);
+    }
     let cfg = &cfg;
     progress::step(|| {
         let c = ferroute_drc::connectivity::analyse(board, &ferroute_drc::copper_items(board));
@@ -903,6 +906,26 @@ fn on_lattice_placement(
 }
 
 fn run_passes(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteError> {
+    passes(board, cfg, run_plain)
+}
+
+/// The passes of a run whose window re-routes come last: a pour that copper cuts apart is
+/// left to them. They close its connections one by one, where a repair pass routes the whole
+/// board again.
+fn run_unrepaired(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteError> {
+    passes(board, cfg, |board, cfg| {
+        let res = run_once(board, cfg)?;
+        progress::step(|| result_line(&res));
+        Ok(res)
+    })
+}
+
+/// The escape and the plain pass of `run`, whichever is better.
+fn passes(
+    board: &Board,
+    cfg: &PipelineConfig,
+    run: impl Fn(&Board, &PipelineConfig) -> Result<PipelineResult, RouteError> + Sync,
+) -> Result<PipelineResult, RouteError> {
     if cfg.router.escape {
         let plain_cfg = PipelineConfig {
             router: ferroute_router::RouterConfig { escape: false, ..cfg.router.clone() },
@@ -911,10 +934,8 @@ fn run_passes(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, Rou
         // Compared as they would be emitted: after the pour fallbacks. Neither pass needs
         // the other, so on a board with an array they run side by side.
         let has_array = !ferroute_router::escape::detect_arrays(board).is_empty();
-        let (with, plain) = rayon::join(
-            || run_plain(board, cfg),
-            || has_array.then(|| run_plain(board, &plain_cfg)),
-        );
+        let (with, plain) =
+            rayon::join(|| run(board, cfg), || has_array.then(|| run(board, &plain_cfg)));
         let with = with?;
         // Without a planned escape this pass is the plain pass. A complete escape pass
         // still competes: the plain pass may complete the board more cheaply (fewer vias
@@ -927,7 +948,13 @@ fn run_passes(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, Rou
             _ => Ok(with),
         };
     }
-    run_plain(board, cfg)
+    run(board, cfg)
+}
+
+fn result_line(r: &PipelineResult) -> String {
+    let (m, split) = (&r.metrics, r.refill_disconnects);
+    let pours = if split { ", but copper cuts a pour apart" } else { "" };
+    format!("result: {} of {} connections open{pours}", m.connections_missing, m.connections_total)
 }
 
 fn run_plain(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteError> {
@@ -1000,12 +1027,8 @@ fn run_repaired(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, R
         "pour pass 0"
     );
     let result = |r: &PipelineResult| {
-        let (m, split) = (&r.metrics, r.refill_disconnects);
-        let pours = if split { ", but copper cuts a pour apart: trying again" } else { "" };
-        format!(
-            "result: {} of {} connections open{pours}",
-            m.connections_missing, m.connections_total
-        )
+        let again = if r.refill_disconnects { ": trying again" } else { "" };
+        result_line(r) + again
     };
     progress::step(|| result(&best));
     if !best.refill_disconnects {
@@ -1585,6 +1608,9 @@ struct Staged {
 /// ([`stage`]). Every ci record and `qfn_dense_2l` (138) stay below, the dense BGA and
 /// mixed boards (371–588) above.
 const LARGE_BOARD_CONNECTIONS: usize = 200;
+
+/// Open connections of a large board whose windows are searched side by side.
+const LARGE_BOARD_WINDOWS: u32 = 8;
 
 /// Does `run` compare a topological pipeline with the lattice's? Only for the topological
 /// core with its best-of, on a board of at most [`LARGE_BOARD_CONNECTIONS`]. On the larger

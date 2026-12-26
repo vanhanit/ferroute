@@ -54,6 +54,11 @@ pub struct LnsConfig {
     /// Sideways moves of the window stage: when no window completes more, it goes on from
     /// re-routes that left as many connections open elsewhere, at most this often.
     pub window_sideways: u32,
+    /// Open connections whose local windows are searched side by side, from the same copper;
+    /// results that touch different copper are merged. 1 = one after another. A fixed number,
+    /// not the number of threads, so that the result does not depend on the machine.
+    #[serde(default = "one_window")]
+    pub window_batch: u32,
     /// Windows only give up the traces that cross them, from junction to junction, instead of
     /// whole nets, and are routed on a lattice of their surroundings alone.
     #[serde(default)]
@@ -75,6 +80,7 @@ impl Default for LnsConfig {
             window_patience: 8,
             window_max_nets: 12,
             window_sideways: 8,
+            window_batch: one_window(),
             window_local: false,
             window_time_ms: 0,
         }
@@ -367,6 +373,47 @@ pub(crate) fn fixed_board(board: &Board, cur: &BoardEdit, hood: &[NetId]) -> Boa
             .map(|t| Via { origin: Origin::Existing, ..t.clone() }),
     );
     b
+}
+
+const fn one_window() -> u32 {
+    1
+}
+
+/// `cur` with the change from `base` to `next` made too, where that touches none of the copper
+/// that differs between `base` and `cur`, and completes more connections.
+pub(crate) fn merged(
+    board: &Board,
+    base: &BoardEdit,
+    cur: &Accepted,
+    next: &BoardEdit,
+) -> Option<Accepted> {
+    /// `cur` without what `next` lacks of `base`, plus what `next` adds to it. Both keep the
+    /// order of `base`.
+    fn patch<T: Clone + PartialEq>(base: &[T], cur: &[T], next: &[T]) -> Option<Vec<T>> {
+        let mut added = next.iter().peekable();
+        let gone: Vec<&T> = base.iter().filter(|&b| added.next_if(|&n| n == b).is_none()).collect();
+        let mut out = cur.to_vec();
+        for g in gone {
+            out.remove(out.iter().position(|t| t == g)?);
+        }
+        out.extend(added.cloned());
+        Some(out)
+    }
+    let mut edit = cur.out.edit.clone();
+    edit.new_tracks = patch(&base.new_tracks, &edit.new_tracks, &next.new_tracks)?;
+    edit.new_arcs = patch(&base.new_arcs, &edit.new_arcs, &next.new_arcs)?;
+    edit.new_vias = patch(&base.new_vias, &edit.new_vias, &next.new_vias)?;
+    let g = gate(board, &edit).filter(|g| g.missing < cur.gate.missing)?;
+    let mut failed: Vec<NetId> = g.unconnected.iter().map(|u| u.net).collect();
+    failed.sort_unstable();
+    failed.dedup();
+    let m = measure(board, &edit, &failed);
+    let g = accepts(board, Accept::Sideways, &edit, &m, &cur.metrics, &cur.gate)?;
+    let mut out = cur.out.clone();
+    (out.edit, out.failed) = (edit, failed);
+    out.stats.nets_failed = out.failed.len();
+    out.stats.lns_accepted += 1;
+    Some(Accepted { out, metrics: m, gate: g })
 }
 
 /// An accepted improvement.

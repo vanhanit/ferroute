@@ -29,6 +29,10 @@
 //!   window gains, the search goes on from the latest such result, never twice with the
 //!   same connections open, up to `window_sideways` times in a row without a gain. The
 //!   result is the input, or one with more connections complete.
+//! * With [`crate::LnsConfig::window_batch`] the local windows of that many connections are
+//!   searched side by side from the same copper. The first gain in queue order stands, the
+//!   others are merged into it where they touch other copper and the oracle agrees. The
+//!   queue goes on after a gain instead of starting over.
 //! * Budget: `window_rounds` windows at most, stop after `window_patience` consecutive
 //!   connections without a gain, both counted anew after a sideways move (optional wall-clock cap `window_time_ms`, off by default
 //!   because it makes the result machine dependent).
@@ -37,7 +41,7 @@
 use crate::blockers::{Way, probe};
 use crate::lns::{
     Accept, Accepted, Crossing, Gate, LnsConfig, centre, copper_boxes, coupled_free, fixed_board,
-    gate, measure, refresh_stats, replan_local, replan_topo, replan_with,
+    gate, measure, merged, refresh_stats, replan_local, replan_topo, replan_with,
 };
 use crate::plan::default_pitch;
 use crate::{RouteError, RouteOutcome, RouterConfig};
@@ -45,6 +49,7 @@ use ferroute_board::policy::criticality;
 use ferroute_board::{Board, NetId, PadId};
 use ferroute_drc::connectivity::Unconnected;
 use ferroute_geom::{Coord, Rect};
+use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
@@ -227,7 +232,16 @@ fn search(
     Ok(best.out)
 }
 
+/// What the windows of one connection of a batch came to.
+struct Tried<'a> {
+    search: Search<'a>,
+    keys: BTreeSet<Vec<NetId>>,
+    attempts: u32,
+    gain: Option<Accepted>,
+}
+
 /// The window search of one board.
+#[derive(Clone)]
 struct Search<'a> {
     board: &'a Board,
     cfg: &'a RouterConfig,
@@ -251,6 +265,9 @@ impl Search<'_> {
     /// Windows from `cur` on until none gains any more.
     fn run(&mut self, mut cur: Accepted) -> Result<Accepted, RouteError> {
         let lc = self.cfg.lns;
+        if lc.window_local && lc.window_batch > 1 {
+            return self.run_batches(cur);
+        }
         let mut tried: BTreeSet<Vec<NetId>> = BTreeSet::new();
         let (mut attempts, mut stuck) = (0u32, 0u32);
         'search: loop {
@@ -275,6 +292,83 @@ impl Search<'_> {
                 stuck += 1;
             }
             return Ok(cur);
+        }
+    }
+
+    /// [`Self::run`] with [`LnsConfig::window_batch`] connections at a time.
+    fn run_batches(&mut self, mut cur: Accepted) -> Result<Accepted, RouteError> {
+        let lc = self.cfg.lns;
+        let mut keys: BTreeSet<Vec<NetId>> = BTreeSet::new();
+        let mut done: BTreeSet<Hole> = BTreeSet::new();
+        let (mut attempts, mut stuck, mut gained) = (0u32, 0u32, false);
+        loop {
+            let open = cur.gate.missing;
+            let mut batch = queue(self.board, &cur.gate);
+            batch.retain(|c| !done.contains(&hole(c)));
+            batch.truncate(lc.window_batch as usize);
+            if batch.is_empty() && std::mem::take(&mut gained) {
+                // Once round with a gain: the others may fit now.
+                done.clear();
+                continue;
+            }
+            if batch.is_empty()
+                || stuck >= lc.window_patience
+                || attempts >= lc.window_rounds
+                || self.over_time()
+            {
+                return Ok(cur);
+            }
+            crate::progress::tick(|| {
+                format!("moving copper for what is left: {open} connections open")
+            });
+            done.extend(batch.iter().map(hole));
+            let results: Vec<Result<Tried<'_>, RouteError>> = batch
+                .par_iter()
+                .map(|conn| {
+                    let mut t = Tried {
+                        search: Self { aside: Vec::new(), ..self.clone() },
+                        keys: keys.clone(),
+                        attempts,
+                        gain: None,
+                    };
+                    let mut next = cur.clone();
+                    if t.search.reroute(&mut next, conn, &mut t.keys, &mut t.attempts)? {
+                        t.gain = Some(next);
+                    }
+                    Ok(t)
+                })
+                .collect();
+            let (base, rounds) = (cur.out.edit.clone(), cur.out.stats.lns_rounds_run);
+            let (known, at) = (self.weight.clone(), attempts);
+            let mut changed = false;
+            for t in results {
+                let t = t?;
+                // Side by side a batch takes as long as its longest member.
+                attempts = attempts.max(t.attempts);
+                keys.extend(t.keys);
+                self.moved.extend(t.search.moved);
+                self.ways.extend(t.search.ways);
+                self.aside.extend(t.search.aside);
+                for (n, w) in t.search.weight {
+                    *self.weight.entry(n).or_default() += w - known.get(&n).unwrap_or(&0);
+                }
+                match t.gain {
+                    Some(gain) if !changed => (cur, changed) = (gain, true),
+                    Some(gain) => {
+                        if let Some(both) = merged(self.board, &base, &cur, &gain.out.edit) {
+                            cur = both;
+                        }
+                    }
+                    None => {}
+                }
+            }
+            cur.out.stats.lns_rounds_run = rounds + attempts - at;
+            if cur.gate.missing < open {
+                keys.clear();
+                (stuck, gained) = (0, true);
+            } else {
+                stuck += u32::try_from(batch.len()).unwrap_or(u32::MAX);
+            }
         }
     }
 

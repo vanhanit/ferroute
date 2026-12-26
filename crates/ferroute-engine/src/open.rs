@@ -18,7 +18,7 @@
 
 use super::{
     BoardEdit, PipelineConfig, PipelineResult, RemovedItems, RouteError, RouterConfig, finish,
-    guard_pipelines, pass_key, run_passes,
+    guard_pipelines, pass_key, run_passes, run_unrepaired,
 };
 use ferroute_board::constraints::match_groups;
 use ferroute_board::{ArcTrack, Board, NetId, Origin, Track, Via};
@@ -141,7 +141,12 @@ fn windows_last(
     // Round the copper there is; the windows come afterwards, with it.
     let mut first = cfg.clone();
     first.router.lns.window_rounds = 0;
-    let around = run_passes(board, &first)?;
+    // A net in conflict keeps the connections that fit: the windows only need the rest.
+    first.router.keep_branches = old == OldCopper::Stays;
+    let around = match old {
+        OldCopper::Moves => run_passes(board, &first)?,
+        OldCopper::Stays => run_unrepaired(board, &first)?,
+    };
     let open: BTreeSet<NetId> = around.drc.connectivity.unconnected.iter().map(|u| u.net).collect();
     let missing = around.metrics.connections_missing;
     let Some(staged) = around.staged.clone().filter(|_| missing > 0) else { return Ok(around) };
