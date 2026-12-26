@@ -15,11 +15,34 @@ use ferroute_board::{Board, LayerId, NetId, PadId};
 use ferroute_drc::quality::is_sliver;
 use ferroute_geom::{Coord, Dir8, Hull, Point, Rect, Segment, point_segment_dist_lt};
 
+/// How a stub enters its pad, from the way a pad should be entered to the last resort.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Entry {
+    /// Along an axis through the centre.
+    Middle,
+    /// Beside the middle of a side, running on to the centre inside the pad.
+    BesideTheMiddle,
+    /// Not to the centre: the trace ends elsewhere inside the pad.
+    OffTheCentre,
+}
+
+impl Entry {
+    /// Its price in kink penalties: a detour is better.
+    #[must_use]
+    pub const fn factor(self) -> f32 {
+        match self {
+            Self::Middle => 0.0,
+            Self::BesideTheMiddle => 3.0,
+            Self::OffTheCentre => 6.0,
+        }
+    }
+}
+
 /// A pad-centre → lattice-node stub.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stub {
-    /// Octilinear polyline from the pad centre (first) to the lattice node (last); every
-    /// segment is 0°, 45° or 90°. Intermediate bend points may lie off the lattice.
+    /// Octilinear polyline from the pad centre (first; [`Entry::OffTheCentre`]: a point inside
+    /// the pad) to the lattice node (last); every segment is 0°, 45° or 90°. Intermediate bend points may lie off the lattice.
     pub path: Vec<Point>,
     pub layer: LayerId,
     /// Lattice nodes reserved by the stub (same grid layer).
@@ -49,9 +72,7 @@ pub struct Stub {
     /// The stub starts on a trace of the net that is on the board already (`path[0]` lies on
     /// its centre-line) instead of at a pad; `pad` is then a pad that trace reaches.
     pub tap: bool,
-    /// The stub crosses the pad edge beside the middle of a side: only where nothing else
-    /// fits, so it is the dearest break-out.
-    pub beside: bool,
+    pub entry: Entry,
     /// A via inside a pad that must be filled and capped ([`Costs::pad_via`]).
     ///
     /// [`Costs::pad_via`]: crate::search::Costs::pad_via
@@ -112,7 +133,8 @@ fn first_false(hi: i64, pred: impl Fn(i64) -> bool) -> i64 {
 /// side midpoint for rectangular shapes); the bend `m` lies at or beyond the pad edge and
 /// may be off the lattice; the optional second segment is 0°/45°/90° and points away from
 /// the pad to the lattice node `q`. Stubs are checked exactly; only their copper outside
-/// the pad reserves lattice nodes. With `side_entries`, [`beside_the_middle`] adds more.
+/// the pad reserves lattice nodes. With
+/// `last_resorts` (side entries, ends off the centre) [`beside_the_middle`] adds more.
 #[allow(clippy::too_many_arguments)]
 pub fn pad_terminals(
     board: &Board,
@@ -123,7 +145,7 @@ pub fn pad_terminals(
     plan: &Plan,
     net: NetId,
     pad: PadId,
-    side_entries: bool,
+    last_resorts: (bool, bool),
     stubs: &mut Vec<Stub>,
 ) -> Vec<Terminal> {
     let p = board.pad(pad);
@@ -276,7 +298,7 @@ pub fn pad_terminals(
             kink,
             via_radius: 0,
             tap: false,
-            beside: false,
+            entry: Entry::Middle,
             capped: false,
             node: n,
             net,
@@ -290,8 +312,13 @@ pub fn pad_terminals(
         );
         out.push(Terminal { node: n, stub: Some(id), heading });
     }
-    if side_entries {
-        beside_the_middle(board, grid, obs, leg, cp, plan, net, pad, stubs, &mut out);
+    let (side_entries, off_centre) = last_resorts;
+    for (wanted, entry) in
+        [(side_entries, Entry::BesideTheMiddle), (off_centre, Entry::OffTheCentre)]
+    {
+        if wanted {
+            beside_the_middle(board, grid, obs, leg, cp, plan, net, pad, entry, stubs, &mut out);
+        }
     }
     out
 }
@@ -304,7 +331,9 @@ const MAX_BESIDE: usize = 12;
 /// Adds the terminals of `pad` whose stubs cross the pad edge beside the middle of a side, for
 /// pads with no room for a straight one. The trace still ends at the pad centre: it leaves the
 /// centre along 45°, turns onto the exit direction inside the pad, and may bend once more
-/// outside. The ones nearest to the middle come first.
+/// outside. The ones nearest to the middle come first. With [`Entry::OffTheCentre`] the trace
+/// does not run to the centre but ends where it turned, anywhere in the pad, nearest to the
+/// centre first.
 #[allow(clippy::too_many_arguments)]
 fn beside_the_middle(
     board: &Board,
@@ -315,6 +344,7 @@ fn beside_the_middle(
     plan: &Plan,
     net: NetId,
     pad: PadId,
+    entry: Entry,
     stubs: &mut Vec<Stub>,
     out: &mut Vec<Terminal>,
 ) {
@@ -333,10 +363,16 @@ fn beside_the_middle(
             allows(obs.classify_track(&copper, layer, &cp.geom), net)
         })
     };
-    // Turning points inside the pad, with the exit direction and the distance off the axis.
+    let to_centre = entry != Entry::OffTheCentre;
+    // Turning points inside the pad, with the exit direction and the distance off the axis (or
+    // the squared distance from the centre).
     let mut turns: Vec<(u128, Point, Dir8)> = Vec::new();
     for (ux, uy) in entry_dirs(board, pad) {
         let Some(exit) = Dir8::from_delta(ux, uy) else { continue };
+        if !to_centre {
+            turns.extend(points_inside(&hull, c).map(|e| ((e - c).norm2(), e, exit)));
+            continue;
+        }
         // The two directions 45° beside the exit.
         for (dx, dy) in [(ux - uy, uy + ux), (ux + uy, uy - ux)] {
             let (dx, dy) = (dx.signum(), dy.signum());
@@ -354,7 +390,7 @@ fn beside_the_middle(
     for l in (0..grid.nl()).filter(|&g| p.layers.contains(grid.layers[g as usize])) {
         let layer = grid.layers[l as usize];
         for &(off, m, exit) in &turns {
-            if !legal(&[c, m], layer) {
+            if !legal(&[if to_centre { c } else { m }, m], layer) {
                 continue;
             }
             let (ux, uy) = exit.delta();
@@ -374,8 +410,10 @@ fn beside_the_middle(
                         {
                             continue;
                         }
-                        path.insert(0, c);
-                        if legal(&path[1..], layer) {
+                        if legal(&path, layer) {
+                            if to_centre {
+                                path.insert(0, c);
+                            }
                             cands.push((off, path_len(&path), n, l, exit, path));
                         }
                     }
@@ -428,10 +466,23 @@ fn beside_the_middle(
             kink: true,
             via_radius: 0,
             tap: false,
-            beside: true,
+            entry,
             capped: false,
         });
     }
+}
+
+/// Places inside a pad centred on `c`, its centre excepted: a grid that is as fine across a
+/// narrow pad as it is coarse along it.
+fn points_inside(hull: &Hull, c: Point) -> impl Iterator<Item = Point> + '_ {
+    let bb = hull.bbox();
+    let step = |size: Coord| (size / 2 / BESIDE_STEPS).max(1);
+    let (sx, sy) = (step(bb.width()), step(bb.height()));
+    (-BESIDE_STEPS..=BESIDE_STEPS)
+        .flat_map(move |i| {
+            (-BESIDE_STEPS..=BESIDE_STEPS).map(move |j| c + Point::new(i * sx, j * sy))
+        })
+        .filter(move |&p| p != c && hull.contains_disk(p, 0))
 }
 
 /// Distance (nm) between the feet considered along a trace.
@@ -617,7 +668,7 @@ pub fn trace_terminals(
             kink: false,
             via_radius: 0,
             tap: true,
-            beside: false,
+            entry: Entry::Middle,
             capped: false,
         });
         out.push(Terminal { node, stub: Some(id), heading: Some(dir.opposite()) });
@@ -744,7 +795,7 @@ pub fn via_terminals(
             kink,
             via_radius: rv,
             tap: false,
-            beside: false,
+            entry: Entry::Middle,
             capped: false,
             node: n,
             net,
@@ -1073,7 +1124,7 @@ mod tests {
             kink: false,
             via_radius: 0,
             tap: false,
-            beside: false,
+            entry: Entry::Middle,
             capped: false,
         }
     }

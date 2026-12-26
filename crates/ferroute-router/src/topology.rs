@@ -19,7 +19,7 @@
 //! defects (loops, self-overlaps, S-jogs) for any board.
 
 use crate::straighten::{on_interior, quality_with_overlaps, unit};
-use ferroute_board::{ArcTrack, Board, BoardEdit, LayerId, LayerSet, NetId, Track, Via};
+use ferroute_board::{ArcTrack, Board, BoardEdit, LayerId, LayerSet, NetId, PadId, Track, Via};
 use ferroute_drc::connectivity::UnionFind;
 use ferroute_geom::{Coord, Hull, Point, Segment, point_segment_dist_lt};
 use std::collections::{BTreeMap, BTreeSet};
@@ -240,6 +240,22 @@ fn plan_net(
     for (k, p) in pieces.iter().enumerate() {
         inc[p.u as usize].push(k);
         inc[p.v as usize].push(k);
+    }
+    // A trace that ends in a pad off its centre is joined to it all the same.
+    for p in &pieces {
+        for (n, at) in [(p.u, p.track.start), (p.v, p.track.end)] {
+            if anchor[n as usize] || inc[n as usize].len() != 1 {
+                continue;
+            }
+            let on = |&&id: &&PadId| {
+                base.pad(id).layers.contains(p.track.layer)
+                    && base.pad_hull(id).contains_disk(at, 0)
+            };
+            if let Some(&id) = pads.iter().find(on) {
+                anchor[n as usize] = true;
+                uf.union(n, nodes.id(p.track.layer, base.pad_position(id)));
+            }
+        }
     }
     let through = |n: u32| !anchor[n as usize] && inc[n as usize].len() == 2;
     let mut used = vec![false; pieces.len()];

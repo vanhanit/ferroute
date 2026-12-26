@@ -132,6 +132,10 @@ pub struct RouterConfig {
     /// inside the pad: for a window whose connection has no way otherwise.
     #[serde(skip)]
     pub side_entries: bool,
+    /// A trace may also end inside a pad off its centre, as near to it as is legal: for a
+    /// window whose connection has no way to the centre at all.
+    #[serde(skip)]
+    pub off_centre_ends: bool,
     /// Restrict routing to these copper layers (default: all routable layers).
     pub layers: Option<LayerSet>,
     pub max_iterations: u32,
@@ -340,6 +344,7 @@ impl Default for RouterConfig {
             pitch: None,
             split_pitch: 1,
             side_entries: false,
+            off_centre_ends: false,
             layers: None,
             max_iterations: 50,
             via_cost: 8.0,
@@ -1199,7 +1204,7 @@ pub(crate) fn route_prepared_if(
                     plan,
                     net,
                     pad,
-                    cfg.side_entries,
+                    (cfg.side_entries, cfg.off_centre_ends),
                     stubs,
                 ));
                 // A direction already used by a direct link is not a break-out any more.

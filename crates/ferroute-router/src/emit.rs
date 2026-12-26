@@ -116,7 +116,7 @@ pub fn emit(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::access::Stub;
+    use crate::access::{Entry, Stub};
     use ferroute_board::builder::{BoardBuilder, mm};
     use ferroute_board::{LayerId, PadId};
     use ferroute_geom::{Dir8, Rect};
@@ -157,7 +157,7 @@ mod tests {
             kink: false,
             via_radius: 300_000,
             tap: false,
-            beside: false,
+            entry: Entry::Middle,
             capped: false,
         };
         let site = |i: u32, kind| ViaSite { planar: 5 * grid.nx + i, lo: 0, hi: 3, kind };

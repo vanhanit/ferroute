@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Region-bounded multi-source / multi-target A* on the lattice with PathFinder costs.
 
+use crate::access::Entry;
 use crate::grid::{Grid, NodeIdx, forward_slot};
 use crate::legality::{ClassLegality, allows};
 use ferroute_board::NetId;
@@ -206,20 +207,17 @@ pub fn net_costs(base: &Costs, c: &ferroute_board::constraints::NetConstraints) 
     k
 }
 
-/// Price of leaving a pad beside the middle, in kink penalties: a detour is better.
-const BESIDE_FACTOR: f32 = 3.0;
-
 /// Quality penalty of a pad break-out: its bend (as a regular bend cost) plus the kink
-/// penalty if its outward leg is shorter than a lattice pitch, and [`BESIDE_FACTOR`] times
-/// that if it crosses the pad edge beside the middle of a side.
+/// penalty if its outward leg is shorter than a lattice pitch, and [`Entry::factor`] times
+/// that for the way it enters the pad.
 #[must_use]
-pub fn stub_penalty(costs: &Costs, bend: u8, kink: bool, beside: bool) -> f32 {
+pub fn stub_penalty(costs: &Costs, bend: u8, kink: bool, entry: Entry) -> f32 {
     let b = match bend {
         0 => 0.0,
         1 => costs.bend45,
         _ => costs.bend90,
     };
-    let extra = if beside { BESIDE_FACTOR } else { 0.0 } + if kink { 1.0 } else { 0.0 };
+    let extra = entry.factor() + if kink { 1.0 } else { 0.0 };
     b + extra * costs.kink
 }
 
@@ -777,8 +775,9 @@ mod tests {
         assert_eq!(turn_cost(&c, Some(Dir8::E), Dir8::NE), Some(0.3));
         assert_eq!(turn_cost(&c, Some(Dir8::E), Dir8::N), Some(1.0));
         assert_eq!(turn_cost(&c, Some(Dir8::E), Dir8::NW), None);
-        assert_eq!(stub_penalty(&c, 1, true, false), 20.3);
-        assert_eq!(stub_penalty(&c, 1, true, true), 80.3);
+        assert_eq!(stub_penalty(&c, 1, true, Entry::Middle), 20.3);
+        assert_eq!(stub_penalty(&c, 1, true, Entry::BesideTheMiddle), 80.3);
+        assert_eq!(stub_penalty(&c, 1, true, Entry::OffTheCentre), 140.3);
     }
 
     /// Search memory is reused per thread: results must not depend on what ran before, and

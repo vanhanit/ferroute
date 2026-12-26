@@ -78,17 +78,24 @@ pub enum Pitch {
     HalfBesideTheMiddle,
     /// The same, four times as fine.
     QuarterBesideTheMiddle,
+    /// The same, and traces may end in a pad off its centre ([`RouterConfig::off_centre_ends`]).
+    QuarterOffTheCentre,
 }
 
 impl Pitch {
     /// From the coarsest to the last resort.
-    pub const ALL: [Self; 4] =
-        [Self::Whole, Self::Half, Self::HalfBesideTheMiddle, Self::QuarterBesideTheMiddle];
+    pub const ALL: [Self; 5] = [
+        Self::Whole,
+        Self::Half,
+        Self::HalfBesideTheMiddle,
+        Self::QuarterBesideTheMiddle,
+        Self::QuarterOffTheCentre,
+    ];
 
-    /// Whether pads are left beside the middle of a side on it.
+    /// Whether pads are left beside the middle of a side on it, or traces end off the centre.
     #[must_use]
     pub fn is_last_resort(self) -> bool {
-        matches!(self, Self::HalfBesideTheMiddle | Self::QuarterBesideTheMiddle)
+        !matches!(self, Self::Whole | Self::Half)
     }
 
     /// `cfg` on this lattice.
@@ -98,9 +105,10 @@ impl Pitch {
             split_pitch: match self {
                 Self::Whole => 1,
                 Self::Half | Self::HalfBesideTheMiddle => 2,
-                Self::QuarterBesideTheMiddle => 4,
+                Self::QuarterBesideTheMiddle | Self::QuarterOffTheCentre => 4,
             },
             side_entries: self.is_last_resort(),
+            off_centre_ends: self == Self::QuarterOffTheCentre,
             ..cfg.clone()
         }
     }

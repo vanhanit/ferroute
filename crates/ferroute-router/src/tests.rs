@@ -540,7 +540,7 @@ fn diag_kink_stubs() {
             &plan,
             board.pad(pid).net,
             pid,
-            false,
+            (false, false),
             &mut stubs,
         );
         eprintln!("pad {:?} at {:?} net {:?}: {} terminals", pid, c, board.pad(pid).net, ts.len());
@@ -1447,6 +1447,68 @@ fn a_pad_that_can_be_left_in_the_middle_is() {
     let out = route(&board, &RouterConfig::default()).expect("routes");
     assert_eq!(out.failed, []);
     assert!(!leaves_beside_the_middle(&board, &out), "{:#?}", out.edit.new_tracks);
+}
+
+/// A fine-pitch pad `shift` off which a trace keeps its clearance to the locked trace beside
+/// it, with that trace on the other side.
+fn board_with_copper_near_the_centre(shift: ferroute_geom::Coord) -> (Board, Point) {
+    use ferroute_board::builder::PadSpec;
+    use ferroute_board::{PadShape, Side};
+
+    let mut b = BoardBuilder::new(mm(30), mm(20), 1);
+    let (a, wall) = (b.net("A"), b.net("WALL"));
+    let class = &b.rules_mut().classes[0];
+    let (width, clearance) = (class.track_width, class.clearance);
+    let centre = Point::new(mm(5), mm(10));
+    let pad = PadSpec {
+        number: "1".into(),
+        local_pos: Point::ORIGIN,
+        shape: PadShape::Rect { w: mm(1), h: width + 2 * shift },
+        drill: None,
+        net: a,
+    };
+    b.footprint("U1", centre, 0.0, Side::Front, &[pad]);
+    b.smd2("R2", Point::new(mm(25), mm(10)), 0.0, a, NetId::NONE);
+    let mut board = b.build();
+    // Nearer than the pad's own clearance allows, as in a part's own row of pins.
+    let y = centre.y - width - clearance + shift - 10_000;
+    board.tracks.push(ferroute_board::Track {
+        start: Point::new(0, y),
+        end: Point::new(mm(12), y),
+        width,
+        layer: ferroute_board::LayerId(0),
+        net: wall,
+        locked: true,
+        origin: ferroute_board::Origin::Existing,
+    });
+    (board, centre)
+}
+
+#[test]
+fn a_trace_ends_off_the_centre_where_the_centre_is_too_near_other_copper() {
+    let (board, centre) = board_with_copper_near_the_centre(100_000);
+    let out = route(&board, &RouterConfig::default()).expect("routes");
+    assert_eq!(out.failed, []);
+    let pad = board.pad_hull(board.pad_ids().next().expect("a pad"));
+    let end = |p: Point| pad.contains_disk(p, 0);
+    let ends: Vec<Point> =
+        out.edit.new_tracks.iter().flat_map(|t| [t.start, t.end]).filter(|&p| end(p)).collect();
+    assert_eq!(ends.len(), 1, "{:#?}", out.edit.new_tracks);
+    assert!(ends[0] != centre && (ends[0] - centre).norm2() < 200_000 * 200_000, "{ends:?}");
+    assert!(out.edit.new_tracks.iter().all(|t| (t.end - t.start).is_octilinear()));
+    let mut done = board;
+    done.apply(&out.edit);
+    let rep = ferroute_drc::check(&done, &ferroute_drc::DrcConfig::default());
+    assert!(rep.violations.iter().all(|v| !v.introduced), "{:#?}", rep.violations);
+    assert!(rep.connectivity.unconnected.is_empty());
+}
+
+#[test]
+fn a_trace_ends_at_the_centre_where_that_is_legal() {
+    let (board, centre) = board_with_copper_near_the_centre(0);
+    let out = route(&board, &RouterConfig::default()).expect("routes");
+    assert_eq!(out.failed, []);
+    assert!(out.edit.new_tracks.iter().any(|t| t.start == centre || t.end == centre));
 }
 
 #[test]
