@@ -680,7 +680,7 @@ fn topological_windows_close_what_lattice_windows_leave_open() {
         a.apply(e);
         check(&a, &DrcConfig::default()).connectivity.connections_missing
     };
-    let board = random_board(19, 20, 2);
+    let board = random_board(31, 14, 2);
     let base = RouterConfig {
         accel: Accel::Cpu,
         max_iterations: 4,
