@@ -661,6 +661,7 @@ pub fn trim_pour_ends(base: &Board, edit: &BoardEdit) -> (BoardEdit, f64, usize)
             }
         });
         let n0 = after.tracks.len() - out.new_tracks.len();
+        // One chain at a time: two that lean on each other must not both go.
         let dead: BTreeSet<usize> = (0..out.new_tracks.len())
             .filter(|&k| pours.contains(&out.new_tracks[k].net))
             .filter_map(|k| {
@@ -684,6 +685,8 @@ pub fn trim_pour_ends(base: &Board, edit: &BoardEdit) -> (BoardEdit, f64, usize)
                     in_fill(t.net, t.layer, &t.hull())
                 })
             })
+            .find_map(|chain| idle_part(&after, n0, chain))
+            .into_iter()
             .flatten()
             .collect();
         if dead.is_empty() && out.new_vias.len() == n_vias {
@@ -711,6 +714,54 @@ fn copper_touches(b: &Board, v: &Via) -> bool {
         || b.pad_ids().any(|id| {
             b.pad(id).layers.iter().any(|l| on(b.pad(id).net, l)) && near(&b.pad_hull(id))
         })
+}
+
+/// The part of the free `chain` (see [`free_chain`]), counted from its free end, that joins
+/// nothing: copper may lean on a chain by its width alone, where no end or centre line meets.
+fn idle_part(after: &Board, n0: usize, mut chain: Vec<usize>) -> Option<Vec<usize>> {
+    let first = &after.tracks[n0 + chain[0]];
+    let (net, layer) = (first.net, first.layer);
+    // The net's copper: tracks (in board order), arcs, vias, pads.
+    let mut items: Vec<(Vec<Hull>, LayerSet)> = Vec::new();
+    let mut place = BTreeMap::new();
+    for (i, t) in after.tracks.iter().enumerate().filter(|(_, t)| t.net == net) {
+        place.insert(i, items.len());
+        items.push((vec![t.hull()], LayerSet::single(t.layer)));
+    }
+    let arcs = after.arcs.iter().filter(|a| a.net == net);
+    items.extend(arcs.map(|a| (a.hulls().to_vec(), LayerSet::single(a.layer))));
+    let vias = after.vias.iter().filter(|v| v.net == net);
+    items.extend(vias.map(|v| (vec![v.hull()], v.layers)));
+    let pads = after.pad_ids().filter(|&id| after.pad(id).net == net);
+    items.extend(pads.map(|id| (vec![after.pad_hull(id)], after.pad(id).layers)));
+    let meet = |a: &(Vec<Hull>, LayerSet), b: &(Vec<Hull>, LayerSet)| {
+        a.1.0 & b.1.0 != 0 && a.0.iter().any(|h| b.0.iter().any(|g| h.clearance_violated(g, 1)))
+    };
+    while !chain.is_empty() {
+        let own: BTreeSet<usize> = chain.iter().map(|&j| place[&(n0 + j)]).collect();
+        let mut leaning: BTreeSet<usize> = (0..items.len())
+            .filter(|i| !own.contains(i) && items[*i].1.contains(layer))
+            .filter(|&i| own.iter().any(|&k| meet(&items[i], &items[k])))
+            .collect();
+        // They must hang together without the chain.
+        let mut queue: Vec<usize> = leaning.pop_first().into_iter().collect();
+        let mut left: BTreeSet<usize> = (0..items.len()).filter(|i| !own.contains(i)).collect();
+        while let Some(at) = queue.pop().filter(|_| !leaning.is_empty()) {
+            left.remove(&at);
+            leaning.remove(&at);
+            let next: Vec<usize> =
+                left.iter().copied().filter(|&i| meet(&items[at], &items[i])).collect();
+            next.iter().for_each(|i| {
+                left.remove(i);
+            });
+            queue.extend(next);
+        }
+        if leaning.is_empty() {
+            return Some(chain);
+        }
+        chain.pop();
+    }
+    None
 }
 
 /// The new-track chain from the free track `k` on through `cur`, over plain bends, up to a
@@ -1102,6 +1153,48 @@ mod tests {
         });
         let (kept, ..) = trim_pour_ends(&poured, &with);
         assert_eq!(kept.new_tracks, with.new_tracks);
+    }
+
+    /// Two traces may meet by their width alone, the end of neither on the other's centre
+    /// line. Such an end joins them and is not free; what runs on past it is.
+    #[test]
+    fn a_trace_that_meets_another_by_its_width_is_no_dead_end() {
+        use ferroute_board::{IslandRemoval, LayerSet, PadConnection, Zone};
+        use ferroute_geom::{Polygon, Rect};
+        let mut b = BoardBuilder::new(mm(20), mm(20), 1);
+        let g = b.net("GND");
+        b.smd2("R1", p(4.0, 10.0), 0.0, g, g);
+        b.smd2("R2", p(16.0, 10.0), 0.0, g, g);
+        let mut board = b.build();
+        let far = Rect::new(p(1.0, 1.0), p(3.0, 3.0));
+        board.zones.push(Zone {
+            net: g,
+            layers: LayerSet::single(LayerId(0)),
+            outline: Polygon::from_rect(far),
+            cutouts: Vec::new(),
+            fills: Vec::new(),
+            clearance: 200_000,
+            min_thickness: 250_000,
+            priority: 0,
+            pad_connection: PadConnection::Solid,
+            thermal_gap: Zone::DEFAULT_THERMAL_GAP,
+            thermal_bridge_width: Zone::DEFAULT_THERMAL_BRIDGE_WIDTH,
+            islands: IslandRemoval::Always,
+            yields: false,
+            fixed: false,
+        });
+        let pads: Vec<Point> = board.pad_ids().map(|id| board.pad_position(id)).collect();
+        let (a, z) = (pads[1], pads[2]);
+        let end = Point::new(p(10.0, 0.0).x, a.y);
+        let near = Point::new(end.x - W, a.y + W / 2);
+        let mut tracks = trk(g, 0, &[a, end]);
+        tracks.extend(trk(g, 0, &[near, Point::new(z.x, near.y)]));
+        let edit = BoardEdit { new_tracks: tracks.clone(), ..BoardEdit::default() };
+        assert_eq!(trim_pour_ends(&board, &edit).0.new_tracks, tracks);
+        // A tail on the end of the first one goes, the trace itself stays.
+        tracks.extend(trk(g, 0, &[end, p(10.0, 7.0)]));
+        let edit = BoardEdit { new_tracks: tracks.clone(), ..BoardEdit::default() };
+        assert_eq!(trim_pour_ends(&board, &edit).0.new_tracks, tracks[..2]);
     }
 
     #[allow(clippy::cast_possible_truncation)]
