@@ -19,6 +19,8 @@ use ferroute_geom::polyindex::PolyIndex;
 use ferroute_geom::{Coord, Hull, Point, Polygon, Rect, point_segment_dist};
 use ferroute_gpu::{Capsule, ClearanceBackend, FieldRequest, GridSpec};
 use rayon::prelude::*;
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 /// Site is illegal for every net.
 pub const BLOCKED: u32 = 0;
@@ -147,10 +149,62 @@ struct Places {
     widest: Coord,
     /// Per class: the nets to ask for (one, unless a rule names nets).
     nets: Vec<Vec<(NetId, TrackDues)>>,
+    /// Answers so far; `None` where a rule is about a place, since every spot then differs.
+    memo: Option<Memo>,
+}
+
+/// What the clearance rules ask for between a class and an obstacle, once asked. Obstacles of
+/// one net, part and layer set get the same answers.
+#[derive(Debug)]
+struct Memo {
+    /// Per obstacle.
+    group: Vec<usize>,
+    /// Per group, class and layer (one more for vias that meet all of the obstacle's layers).
+    needs: Vec<OnceLock<Coord>>,
+    classes: usize,
+    slots: usize,
+}
+
+impl Memo {
+    fn of(board: &Board, items: &[Obstacle]) -> Self {
+        let mut ids = BTreeMap::new();
+        let group = items
+            .iter()
+            .map(|o| {
+                let next = ids.len();
+                *ids.entry((o.net, o.part, o.layers.0)).or_insert(next)
+            })
+            .collect();
+        let (classes, slots) = (board.rules.classes.len(), usize::from(board.layer_count()) + 1);
+        let mut needs = Vec::new();
+        needs.resize_with(ids.len() * classes * slots, OnceLock::new);
+        Self { group, needs, classes, slots }
+    }
+
+    /// Place of the answer for copper of kind `kind` and class `class` on the layers `on`.
+    fn slot(
+        &self,
+        i: usize,
+        o: &Obstacle,
+        kind: ItemType,
+        class: u16,
+        on: LayerSet,
+    ) -> Option<&OnceLock<Coord>> {
+        let slot = match kind {
+            ItemType::Track if on.0.is_power_of_two() => usize::from(on.iter().next()?.0),
+            ItemType::Via if on == o.layers => self.slots - 1,
+            _ => return None,
+        };
+        let class = usize::from(class);
+        if class >= self.classes || slot >= self.slots {
+            return None;
+        }
+        self.needs.get((self.group.get(i)? * self.classes + class) * self.slots + slot)
+    }
 }
 
 impl Places {
-    fn of(board: &Board) -> Self {
+    fn of(board: &Board, items: &[Obstacle]) -> Self {
         let mut nets = vec![Vec::new(); board.rules.classes.len()];
         let every = board.rules.clearance_varies_by_net();
         for (i, n) in board.nets.iter().enumerate().skip(1) {
@@ -161,7 +215,36 @@ impl Places {
             }
         }
         let widest = board.rules.max_custom_min(ConstraintKind::Clearance);
-        Self { board: Box::new(board.clone()), widest, nets }
+        let memo = (!board.rules.clearance_varies_by_place()).then(|| Memo::of(board, items));
+        Self { board: Box::new(board.clone()), widest, nets, memo }
+    }
+
+    /// The clearance copper `h` of kind `kind` and class `cg` owes the copper `o` on the layers
+    /// `on`: the most that any net of the class owes.
+    fn need(
+        &self,
+        h: &Hull,
+        kind: ItemType,
+        on: LayerSet,
+        o: &Obstacle,
+        cg: &ClassGeom,
+    ) -> Option<Coord> {
+        let other = ItemCtx {
+            net: Some(o.net),
+            kind: o.part.map(|_| ItemType::Pad),
+            footprint: o.part,
+            ..ItemCtx::UNKNOWN
+        }
+        .shaped(&o.hull);
+        let nets = self.nets.get(usize::from(cg.class)).map_or(&[][..], Vec::as_slice);
+        nets.iter()
+            .filter(|(n, _)| *n != o.net)
+            .map(|(n, dues)| {
+                let me = ItemCtx::new(*n, kind).shaped(h);
+                let here = self.board.rules.clearance_for_layers(&self.board, &me, &other, on);
+                if kind == ItemType::Track { here.max(dues.along(h)) } else { here }
+            })
+            .max()
     }
 }
 
@@ -348,13 +431,14 @@ impl Obstacles {
             + 1;
         let boxes: Vec<Rect> = items.iter().map(|o| o.hull.bbox()).collect();
         let index = BucketGrid::new(&boxes, 2_000_000);
+        let places = board.rules.clearance_varies_by_item().then(|| Places::of(board, &items));
         Self {
             items,
             boxes,
             index,
             keep_areas,
             rule_areas: RuleArea::of_board(board),
-            places: board.rules.clearance_varies_by_item().then(|| Places::of(board)),
+            places,
             fills,
             fill_boxes,
             fill_index,
@@ -389,41 +473,30 @@ impl Obstacles {
         })
     }
 
-    /// Is new copper `h` of kind `kind` and class `cg` on `layers` too near the copper `o`,
-    /// where the net classes ask for `class`? Rules about parts and places are asked for this one.
+    /// Is new copper `h` of kind `kind` and class `cg` on `layers` too near the obstacle `i`,
+    /// if that is copper? Rules about parts and places are asked for this one.
     fn too_near(
         &self,
         h: &Hull,
         kind: ItemType,
         layers: LayerSet,
-        o: &Obstacle,
+        i: usize,
         cg: &ClassGeom,
     ) -> bool {
+        let o = &self.items[i];
         let ObsKind::Copper { clearance, .. } = o.kind else { return false };
         let class = cg.clearance.max(clearance);
         let Some(p) = &self.places else { return h.clearance_violated(&o.hull, class) };
         if !h.clearance_violated(&o.hull, class.max(p.widest)) {
             return false;
         }
-        let other = ItemCtx {
-            net: Some(o.net),
-            kind: o.part.map(|_| ItemType::Pad),
-            footprint: o.part,
-            ..ItemCtx::UNKNOWN
-        }
-        .shaped(&o.hull);
         let on = LayerSet(layers.0 & o.layers.0);
-        let nets = p.nets.get(usize::from(cg.class)).map_or(&[][..], Vec::as_slice);
-        let need = nets
-            .iter()
-            .filter(|(n, _)| *n != o.net)
-            .map(|(n, dues)| {
-                let me = ItemCtx::new(*n, kind).shaped(h);
-                let here = p.board.rules.clearance_for_layers(&p.board, &me, &other, on);
-                if kind == ItemType::Track { here.max(dues.along(h)) } else { here }
-            })
-            .max();
-        h.clearance_violated(&o.hull, need.unwrap_or(class))
+        let ask = || p.need(h, kind, on, o, cg).unwrap_or(class);
+        let need = match p.memo.as_ref().and_then(|m| m.slot(i, o, kind, cg.class, on)) {
+            Some(known) => *known.get_or_init(ask),
+            None => ask(),
+        };
+        h.clearance_violated(&o.hull, need)
     }
 
     fn inside_board(&self, p: Point) -> bool {
@@ -463,7 +536,13 @@ impl Obstacles {
                 }
                 ObsKind::Copper { .. } => {
                     if o.layers.contains(layer)
-                        && self.too_near(h, ItemType::Track, LayerSet::single(layer), o, cg)
+                        && self.too_near(
+                            h,
+                            ItemType::Track,
+                            LayerSet::single(layer),
+                            i as usize,
+                            cg,
+                        )
                     {
                         state = merge(state, o.net);
                     }
@@ -567,8 +646,13 @@ impl Obstacles {
                     if pad && copper.clearance_violated(&o.hull, 0) {
                         return BLOCKED;
                     }
-                    if self.too_near(&copper, ItemType::Via, span.unwrap_or(o.layers), o, cg)
-                        || drill.clearance_violated(&o.hull, self.rules.hole_clearance)
+                    if self.too_near(
+                        &copper,
+                        ItemType::Via,
+                        span.unwrap_or(o.layers),
+                        i as usize,
+                        cg,
+                    ) || drill.clearance_violated(&o.hull, self.rules.hole_clearance)
                     {
                         state = merge(state, o.net);
                     }

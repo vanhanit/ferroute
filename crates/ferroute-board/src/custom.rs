@@ -354,7 +354,7 @@ impl Cond {
         if pattern.is_empty() {
             return Tri::False;
         }
-        if pattern.to_ascii_uppercase().starts_with("${CLASS:") {
+        if pattern.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("${CLASS:")) {
             return Tri::Maybe;
         }
         match (owner, kind) {
