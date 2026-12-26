@@ -124,6 +124,10 @@ pub struct RouterConfig {
     pub taken_dirs: Vec<(PadId, ferroute_geom::Dir8)>,
     /// Lattice pitch (default: default-class track width + clearance).
     pub pitch: Option<Coord>,
+    /// The same lattice with a row between every two: four times the nodes, for a window whose
+    /// connection has no way on the coarse one.
+    #[serde(skip)]
+    pub half_pitch: bool,
     /// Restrict routing to these copper layers (default: all routable layers).
     pub layers: Option<LayerSet>,
     pub max_iterations: u32,
@@ -330,6 +334,7 @@ impl Default for RouterConfig {
             topo: topo::TopoConfig::default(),
             taken_dirs: Vec::new(),
             pitch: None,
+            half_pitch: false,
             layers: None,
             max_iterations: 50,
             via_cost: 8.0,
@@ -906,6 +911,7 @@ pub(crate) fn setup(board: &Board, cfg: &RouterConfig) -> Result<Setup, RouteErr
     let bbox0 =
         board.outline.bbox().ok_or_else(|| RouteError::InvalidBoard("no outline".into()))?;
     let (pitch, origin) = choose_lattice(board, bbox0, cfg.pitch);
+    let pitch = if cfg.half_pitch { pitch / 2 } else { pitch };
     let bbox = board.outline.bbox().ok_or_else(|| RouteError::InvalidBoard("no outline".into()))?;
     let mut cover = Rect::new(origin, bbox.max);
     if let Some(a) = cfg.area {

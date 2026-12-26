@@ -906,7 +906,7 @@ fn without_crossing(
     edit: &BoardEdit,
     hood: &[NetId],
     crossing: &Crossing,
-) -> Option<(BoardEdit, Rect)> {
+) -> (BoardEdit, Option<Rect>) {
     let hit = |n: NetId, h: &Hull, layers: LayerSet| {
         hood.contains(&n) && crossing.hits(board, n, h, layers)
     };
@@ -925,12 +925,12 @@ fn without_crossing(
     let tracks = edit.new_tracks.iter().filter(|t| ours(t.net) && !out.new_tracks.contains(t));
     let arcs = edit.new_arcs.iter().filter(|a| ours(a.net) && !out.new_arcs.contains(a));
     let vias = edit.new_vias.iter().filter(|v| ours(v.net) && !out.new_vias.contains(v));
-    tracks
+    let gone = tracks
         .map(|t| t.hull().bbox())
         .chain(arcs.flat_map(|a| a.hulls()).map(|h| h.bbox()))
         .chain(vias.map(|v| v.hull().bbox()))
-        .reduce(Rect::union)
-        .map(|gone| (out, gone))
+        .reduce(Rect::union);
+    (out, gone)
 }
 
 /// Re-routes the branches of `hood` that `crossing` hits together with the open connection
@@ -947,9 +947,11 @@ pub(crate) fn replan_local(
 ) -> Result<Option<Accepted>, RouteError> {
     let Accepted { out: cur, metrics: cur_m, gate: cur_gate } = now;
     let hood = coupled_free(board, cur, hood);
-    let Some((left, gone)) = without_crossing(board, &cur.edit, &hood, crossing) else {
-        return Ok(None);
-    };
+    let (left, gone) = without_crossing(board, &cur.edit, &hood, crossing);
+    if gone.is_none() && !cfg.half_pitch {
+        return Ok(None); // The same routes as before, on the same lattice.
+    }
+    let gone = gone.unwrap_or(crossing.bbox());
     let pitch = if cur.stats.pitch > 0 { cur.stats.pitch } else { default_pitch(&board.rules) };
     let fixed = fixed_board(board, &left, &[]);
     let sub = RouterConfig {

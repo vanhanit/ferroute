@@ -1299,3 +1299,41 @@ fn an_exposed_pad_gets_a_via_inside_it_by_default_in_both_cores() {
         assert!(!route(&board, &off).expect("route").failed.is_empty(), "{core:?}");
     }
 }
+
+/// The only way leads through a gap whose legal centre lines all lie between two rows of the
+/// lattice: the windows of that connection use one twice as fine.
+#[test]
+fn a_gap_between_two_rows_is_passed_on_half_the_pitch() {
+    let mut b = BoardBuilder::new(mm(30), mm(20), 1);
+    let (a, wall) = (b.net("A"), b.net("WALL"));
+    b.smd2("R1", Point::new(mm(5), mm(10)), 0.0, NetId::NONE, a);
+    b.smd2("R2", Point::new(mm(25), mm(10)), 0.0, a, NetId::NONE);
+    let mut board = b.build();
+    let r = &board.rules.classes[0];
+    let (width, clearance) = (r.track_width, r.clearance);
+    let gap = mm(10) + (width + clearance) * 11 / 2;
+    // From one track's centre line to the other's: 0.05 mm more than the trace needs.
+    let half = width + clearance + 25_000;
+    for (from, to) in [(-mm(1), gap - half), (gap + half, mm(21))] {
+        board.tracks.push(ferroute_board::Track {
+            start: Point::new(mm(15), from.max(700_000)),
+            end: Point::new(mm(15), to.min(mm(20) - 700_000)),
+            width,
+            layer: ferroute_board::LayerId(0),
+            net: wall,
+            locked: true,
+            origin: ferroute_board::Origin::Existing,
+        });
+    }
+    let cfg = RouterConfig { pitch: Some(width + clearance), ..RouterConfig::default() };
+    let no_windows = lns::LnsConfig { window_rounds: 0, ..cfg.lns };
+    let coarse = route(&board, &RouterConfig { lns: no_windows, ..cfg.clone() }).expect("routes");
+    assert_eq!(coarse.failed, [a], "the lattice passes the gap by itself");
+    let out = route(&board, &cfg).expect("routes");
+    assert_eq!(out.failed, []);
+    let mut done = board.clone();
+    done.apply(&out.edit);
+    let rep = ferroute_drc::check(&done, &ferroute_drc::DrcConfig::default());
+    assert!(rep.is_clean(), "{:#?}", rep.violations);
+    assert!(out.edit.new_tracks.iter().all(|t| (t.end - t.start).is_octilinear()));
+}

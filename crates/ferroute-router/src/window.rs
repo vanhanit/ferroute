@@ -232,6 +232,15 @@ fn search(
     Ok(best.out)
 }
 
+/// The lattice of a connection's windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pitch {
+    /// The board's.
+    Whole,
+    /// Twice as fine ([`RouterConfig::half_pitch`]).
+    Half,
+}
+
 /// What the windows of one connection of a batch came to.
 struct Tried<'a> {
     search: Search<'a>,
@@ -252,8 +261,8 @@ struct Search<'a> {
     weight: BTreeMap<NetId, u32>,
     /// Connections and the nets moved out of their way so far.
     moved: BTreeSet<(Hole, Vec<NetId>)>,
-    /// Whether a connection has a way at all, by its first probe.
-    ways: BTreeMap<Hole, bool>,
+    /// The lattice on which a connection has a way at all, by its first probes.
+    ways: BTreeMap<Hole, Option<Pitch>>,
 }
 
 impl Search<'_> {
@@ -390,9 +399,8 @@ impl Search<'_> {
         // may now take a via.
         let exposed = exposed_end(board, cfg, conn);
         let wcfg = &RouterConfig { exposed_via_pad: exposed, ..cfg.clone() };
-        if !self.has_way(cur, conn, wcfg)? {
-            return Ok(false);
-        }
+        let Some(way) = self.way(cur, conn, wcfg)? else { return Ok(false) };
+        let wcfg = &RouterConfig { half_pitch: way == Pitch::Half, ..wcfg.clone() };
         if lc.window_local && self.unblock(cur, conn, attempts, wcfg)? {
             return Ok(true);
         }
@@ -456,21 +464,31 @@ impl Search<'_> {
         coupled_free(board, &cur.out, &nets)
     }
 
-    /// Whether `conn` can be routed with every trace gone that may move. If not, no window
-    /// can help it.
-    fn has_way(
+    /// The coarsest lattice on which `conn` can be routed with every trace gone that may move.
+    /// If there is none, no window can help it. Only a local window can afford the finer one.
+    fn way(
         &mut self,
         cur: &Accepted,
         conn: &Unconnected,
         cfg: &RouterConfig,
-    ) -> Result<bool, RouteError> {
+    ) -> Result<Option<Pitch>, RouteError> {
         if let Some(&known) = self.ways.get(&hole(conn)) {
             return Ok(known);
         }
         let bare = fixed_board(self.board, &cur.out.edit, &self.loose(cur, conn));
-        let way = probe(&bare, conn, cfg)?;
-        let known = !way.new_tracks.is_empty() || !way.new_vias.is_empty();
-        if !known {
+        let mut known = None;
+        for pitch in [Pitch::Whole, Pitch::Half] {
+            let half_pitch = pitch == Pitch::Half;
+            if half_pitch && !cfg.lns.window_local {
+                break;
+            }
+            let way = probe(&bare, conn, &RouterConfig { half_pitch, ..cfg.clone() })?;
+            if !way.new_tracks.is_empty() || !way.new_vias.is_empty() {
+                known = Some(pitch);
+                break;
+            }
+        }
+        if known.is_none() {
             tracing::info!(net = conn.net.0, "no way even without the traces that may move");
         }
         self.ways.insert(hole(conn), known);
@@ -499,7 +517,10 @@ impl Search<'_> {
             let way = Way::of(conn.net, &way);
             let edit = &cur.out.edit;
             let hit = way.nets(board, &edit.new_tracks, &edit.new_arcs, &edit.new_vias);
-            let Some(bbox) = way.bbox().filter(|_| !hit.is_empty()) else { break };
+            // With nothing in the way the net alone gets a window only on the finer lattice,
+            // which it has not been routed on.
+            let new = cfg.half_pitch || !hit.is_empty();
+            let Some(bbox) = way.bbox().filter(|_| new) else { break };
             let hood: Vec<NetId> = std::iter::once(conn.net).chain(hit.iter().copied()).collect();
             if self.moved.insert((hole(conn), hood.clone())) {
                 *attempts += 1;
