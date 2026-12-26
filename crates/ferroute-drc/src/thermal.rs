@@ -185,13 +185,13 @@ impl<'a> Lookup<'a> {
             }
             let (mut spokes, mut ignored) = (0usize, 0usize);
             for c in comps.iter().filter(|c| c.area2() >= min_area2) {
-                // The vertex mean is interior (vertices sit on spoke edges = hole boundary).
-                let Some(p) = mean(&c.outer) else { continue };
-                let Some(pi) = near.iter().position(|r| r.contains(p)) else { continue };
+                let Some(p) = inner_point(c) else { continue };
+                let part_of = |rs: &[Region]| rs.iter().position(|r| r.contains(p));
+                let Some(pi) = part_of(&near) else { continue };
                 if !pad_regions[pi] {
                     continue;
                 }
-                let Some(po) = outside.iter().position(|r| r.contains(p)) else { continue };
+                let Some(po) = part_of(&outside) else { continue };
                 if self.touches_other(zone, &outside[po], layer, pad) {
                     spokes += 1;
                 } else {
@@ -225,7 +225,8 @@ const MANUAL_SPOKE_MARGIN: Coord = 10_000;
 /// axes ([`crate::fill::spoke_axes`]) to a point past the relief gap inside the zone's
 /// fill. KiCad's DRC counts such a track as a spoke, and its refill keeps it (unlike a
 /// fill cut around the pad, which it simply regenerates). Only octilinear axes whose end
-/// lies in the fill, in axis order, the ones that reach deep into it first; the caller verifies each against the oracle.
+/// lies in the fill, in axis order, the ones that reach deep into it first; the caller
+/// verifies each against the oracle.
 #[must_use]
 pub fn manual_spoke_tracks(
     board: &Board,
@@ -356,11 +357,23 @@ pub fn relief_blockers(board: &Board, zi: usize, layer: LayerId, pad: PadId) -> 
     out
 }
 
-/// Mean of the vertices (integer, rounded toward zero).
-fn mean(pts: &[Point]) -> Option<Point> {
-    let n = i64::try_from(pts.len()).ok().filter(|&n| n > 0)?;
-    let (sx, sy) = pts.iter().fold((0i64, 0i64), |a, p| (a.0 + p.x, a.1 + p.y));
-    Some(Point::new(sx / n, sy / n))
+/// A point well inside `r`: the middle of the widest piece of a horizontal cut half way up. (The
+/// mean of its vertices need not lie inside: a piece of a ring is bent.)
+fn inner_point(r: &Region) -> Option<Point> {
+    let bb = r.bbox()?;
+    let y = bb.center().y;
+    let mut xs: Vec<Coord> = Vec::new();
+    for ring in std::iter::once(&r.outer).chain(&r.holes) {
+        for (a, b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+            if (a.y > y) != (b.y > y) {
+                let run = i128::from(b.x - a.x) * i128::from(y - a.y) / i128::from(b.y - a.y);
+                xs.push(a.x + Coord::try_from(run).unwrap_or(0));
+            }
+        }
+    }
+    xs.sort_unstable();
+    let cut = xs.as_chunks::<2>().0.iter().max_by_key(|c| c[1] - c[0])?;
+    Some(Point::new(cut[0].midpoint(cut[1]), y))
 }
 
 /// Starved thermal reliefs of every non-yielding zone's stored fill.

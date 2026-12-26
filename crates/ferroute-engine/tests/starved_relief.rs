@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! A pad whose thermal relief fixed copper starves, and which no spoke can help, is cut from
-//! the written fill, but not from its net: routed copper joins it to the pour.
+//! A pad whose thermal relief fixed copper starves gets a spoke of its own. Where no spoke
+//! can help, it is cut from the written fill, but not from its net: routed copper joins it to
+//! the pour.
 
 use ferroute_board::builder::{BoardBuilder, PadSpec, mm};
 use ferroute_board::{
@@ -73,9 +74,21 @@ fn walled_ground_pad() -> Board {
     board
 }
 
+/// KiCad 10 finds no starved relief and nothing unconnected on this result.
+#[test]
+fn a_starved_relief_gets_a_spoke_on_its_open_side() {
+    let cfg = PipelineConfig { refill_zones: true, ..PipelineConfig::default() };
+    let r = run(&walled_ground_pad(), &cfg).expect("routes");
+    assert!(r.rule_notes.iter().any(|n| n.contains("manual spoke added")), "{:#?}", r.rule_notes);
+    assert!(r.metrics.drc_clean);
+    assert_eq!(r.metrics.connections_missing, 0, "{:#?}", r.rule_notes);
+}
+
 #[test]
 fn a_pad_isolated_for_a_starved_relief_still_joins_its_pour() {
-    let board = walled_ground_pad();
+    let mut board = walled_ground_pad();
+    // One more spoke on the open side is not enough for these rules.
+    board.rules.min_resolved_spokes = 3;
     let cfg = PipelineConfig { refill_zones: true, ..PipelineConfig::default() };
     let r = run(&board, &cfg).expect("routes");
     assert!(

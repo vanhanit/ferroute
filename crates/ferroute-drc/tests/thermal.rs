@@ -166,6 +166,17 @@ fn thermal_parameters_resolve_pad_then_footprint_then_zone() {
     assert_eq!((t.gap, t.bridge_width), (250_000, 400_000));
 }
 
+/// A wide spoke wraps round a corner of the pad, so the middle of its outline lies under the
+/// pad: it still is one spoke, and one is not enough.
+#[test]
+fn a_spoke_round_a_corner_of_the_pad_is_counted() {
+    let (mut board, _) = board(false, false);
+    let mut polys = board.zones[0].fills[0].polys.clone();
+    polys.push(rect_nm(6_900_000, 14_700_000, 8_000_000, 15_800_000));
+    board.zones[0].fills[0].polys = regions_of(&polys).iter().filter_map(bridge).collect();
+    assert_eq!(starved(&board), 1);
+}
+
 /// Spokes to an island that holds nothing but the pad count only when nothing else does, and
 /// KiCad looks for that among the tracks of every layer: a pad with one track on the back
 /// that ends above the island has one spoke, not two.
