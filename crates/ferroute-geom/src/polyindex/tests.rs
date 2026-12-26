@@ -225,3 +225,32 @@ fn large_staircase_is_consistent() {
         assert_eq!(idx.hull_violates(&hull, 1_000), poly.hull_violates(&hull, 1_000));
     }
 }
+
+#[test]
+fn a_distance_within_reach_is_that_to_the_nearest_of_all_edges() {
+    let cols: Vec<(u8, u8)> =
+        (0..300u32).map(|i| ((i * 7 % 251) as u8, (i * 13 % 241) as u8)).collect();
+    let poly = stair(1 << 28, -(1 << 27), 0, &cols);
+    let idx = PolyIndex::new(&poly);
+    let bb = poly.bbox().unwrap();
+    let (w, h) = (bb.max.x - bb.min.x, bb.max.y - bb.min.y);
+    let mut near = 0;
+    for i in 0..400i64 {
+        let q = p(bb.min.x + i * 7_919 % w, bb.min.y + i * 104_729 % h);
+        let hull = Hull::disk(q, 500 + i);
+        let all = poly
+            .edges()
+            .map(|e| hull.distance(&Hull::capsule(e.a, e.b, 0)))
+            .fold(f64::INFINITY, f64::min);
+        for within in [1i64, 1 << 12, 1 << 20, 1 << 24] {
+            let found = idx.edge_distance(&hull, within);
+            if all < within as f64 {
+                assert_eq!(found.to_bits(), all.to_bits());
+                near += 1;
+            } else {
+                assert!(found >= within as f64);
+            }
+        }
+    }
+    assert!(near > 100, "{near}");
+}

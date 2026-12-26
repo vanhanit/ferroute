@@ -152,7 +152,8 @@ pub fn check_fills(board: &Board, items: &[CopperItem]) -> Vec<Violation> {
                     b: Some(ItemRef::Zone(f.zone)),
                     layer: Some(f.layer),
                     at: it.bbox.center(),
-                    actual: gap(f.poly, it, overlap),
+                    // Something is nearer than `eff`: farther edges cannot be the nearest.
+                    actual: if overlap { 0.0 } else { f.index.edge_distance(&it.hull, eff) },
                     required: req,
                     introduced: it.introduced,
                     severity: Severity::Error,
@@ -161,19 +162,6 @@ pub fn check_fills(board: &Board, items: &[CopperItem]) -> Vec<Violation> {
             out
         })
         .collect()
-}
-
-/// Gap in nm between the polygon and the item (reporting only; 0 on overlap).
-fn gap(poly: &Polygon, it: &CopperItem, overlap: bool) -> f64 {
-    if overlap {
-        return 0.0;
-    }
-    let mut best = f64::INFINITY;
-    for e in poly.edges() {
-        let h = ferroute_geom::Hull::capsule(e.a, e.b, 0);
-        best = best.min(it.hull.distance(&h));
-    }
-    best
 }
 
 /// Number of fill polygons (nodes appended after the items in connectivity graphs).

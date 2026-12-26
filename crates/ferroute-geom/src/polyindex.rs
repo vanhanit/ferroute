@@ -205,6 +205,18 @@ impl<'a> PolyIndex<'a> {
         })
     }
 
+    /// Distance from the hull to the boundary, where that is less than `within`; otherwise
+    /// some value of at least `within`. For reports: it is rounded.
+    #[must_use]
+    pub fn edge_distance(&self, h: &Hull, within: Coord) -> f64 {
+        let mut best = f64::INFINITY;
+        self.any_edge_near(h.bbox().inflate(within + 2), |e| {
+            best = best.min(h.distance(&Hull::capsule(e.a, e.b, 0)));
+            false
+        });
+        best
+    }
+
     /// Same as [`Polygon::contains_hull_with_clearance`].
     #[must_use]
     pub fn contains_hull_with_clearance(&self, h: &Hull, clearance: Coord) -> bool {
