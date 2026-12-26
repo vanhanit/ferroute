@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 use super::*;
+use crate::lns::LnsConfig;
 use ferroute_board::NetId;
 use ferroute_board::builder::{BoardBuilder, mm, pt10};
 use ferroute_board::{Mobility, NetClass};
@@ -1446,6 +1447,48 @@ fn a_pad_that_can_be_left_in_the_middle_is() {
     let out = route(&board, &RouterConfig::default()).expect("routes");
     assert_eq!(out.failed, []);
     assert!(!leaves_beside_the_middle(&board, &out), "{:#?}", out.edit.new_tracks);
+}
+
+#[test]
+fn windows_leave_last_resorts_until_the_others_are_done() {
+    // Both connections are open and only one trace fits through the gap in the wall. A comes
+    // first in the queue, but its pad cannot be left in the middle; B needs half the pitch only.
+    let (bare, _) = board_with_a_wall_beside_the_middle(9_800_000);
+    let bbox = bare.outline.bbox().expect("an outline");
+    let (pitch, origin) = crate::choose_lattice(&bare, bbox, None);
+    let mut b = BoardBuilder::new(mm(30), mm(20), 1);
+    let (a, wall) = (b.net("A"), b.net("WALL"));
+    b.smd2("R1", Point::new(mm(5), mm(10)), 0.0, NetId::NONE, a);
+    b.smd2("R2", Point::new(mm(25), mm(10)), 0.0, a, NetId::NONE);
+    // On the same lattice as the pads of A.
+    let below = mm(10) + 9 * pitch;
+    let other = b.net("B");
+    b.smd2("R3", Point::new(mm(5), below), 0.0, NetId::NONE, other);
+    b.smd2("R4", Point::new(mm(25), below), 0.0, other, NetId::NONE);
+    let mut board = b.build();
+    board.tracks.clone_from(&bare.tracks);
+    let class = &board.rules.classes[0];
+    let (width, clearance) = (class.track_width, class.clearance);
+    let row = origin.y + (mm(12) - origin.y) / pitch * pitch + pitch / 2;
+    let off = width + clearance + 30_000;
+    for (y0, y1) in [(0, row - off), (row + off, mm(20))] {
+        board.tracks.push(ferroute_board::Track {
+            start: Point::new(mm(17), y0),
+            end: Point::new(mm(17), y1),
+            width,
+            layer: ferroute_board::LayerId(0),
+            net: wall,
+            locked: true,
+            origin: ferroute_board::Origin::Existing,
+        });
+    }
+    let nothing = RouteOutcome { failed: vec![a, other], ..RouteOutcome::default() };
+    for window_batch in [1, 8] {
+        let lns = LnsConfig { window_local: true, window_batch, ..LnsConfig::default() };
+        let cfg = RouterConfig { lns, ..RouterConfig::default() };
+        let out = crate::window::improve_windows(&board, &cfg, nothing.clone()).expect("routes");
+        assert_eq!(out.failed, [a], "windows of {window_batch}");
+    }
 }
 
 #[test]

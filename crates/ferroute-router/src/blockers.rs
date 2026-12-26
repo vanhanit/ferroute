@@ -85,6 +85,12 @@ impl Pitch {
     pub const ALL: [Self; 4] =
         [Self::Whole, Self::Half, Self::HalfBesideTheMiddle, Self::QuarterBesideTheMiddle];
 
+    /// Whether pads are left beside the middle of a side on it.
+    #[must_use]
+    pub fn is_last_resort(self) -> bool {
+        matches!(self, Self::HalfBesideTheMiddle | Self::QuarterBesideTheMiddle)
+    }
+
     /// `cfg` on this lattice.
     #[must_use]
     pub fn of(self, cfg: &RouterConfig) -> RouterConfig {
@@ -94,7 +100,7 @@ impl Pitch {
                 Self::Half | Self::HalfBesideTheMiddle => 2,
                 Self::QuarterBesideTheMiddle => 4,
             },
-            side_entries: matches!(self, Self::HalfBesideTheMiddle | Self::QuarterBesideTheMiddle),
+            side_entries: self.is_last_resort(),
             ..cfg.clone()
         }
     }

@@ -200,6 +200,7 @@ fn search(
         weight: BTreeMap::new(),
         moved: BTreeSet::new(),
         ways: BTreeMap::new(),
+        last_resorts: false,
     };
     let mut best = search.run(Accepted { out, metrics, gate: first })?;
     let mut seen = BTreeSet::from([holes(&best.gate)]);
@@ -254,6 +255,8 @@ struct Search<'a> {
     moved: BTreeSet<(Hole, Vec<NetId>)>,
     /// The lattice on which a connection has a way at all, by its first probes.
     ways: BTreeMap<Hole, Option<Pitch>>,
+    /// Whether connections that fit only as a last resort have their turn.
+    last_resorts: bool,
 }
 
 impl Search<'_> {
@@ -262,13 +265,30 @@ impl Search<'_> {
         self.cfg.deadline.expired() || (cap > 0 && self.start.elapsed().as_millis() as u64 >= cap)
     }
 
-    /// Windows from `cur` on until none gains any more.
-    fn run(&mut self, mut cur: Accepted) -> Result<Accepted, RouteError> {
+    /// Windows from `cur` on until none gains any more. Connections that fit only as a last
+    /// resort wait until the others are done, whose room they would take.
+    fn run(&mut self, cur: Accepted) -> Result<Accepted, RouteError> {
+        let mut tried = BTreeSet::new();
+        self.last_resorts = false;
+        let cur = self.run_stage(cur, &mut tried)?;
+        let waits =
+            |u| self.ways.get(&hole(u)).is_some_and(|w| w.is_some_and(Pitch::is_last_resort));
+        if !cur.gate.unconnected.iter().any(waits) {
+            return Ok(cur);
+        }
+        self.last_resorts = true;
+        self.run_stage(cur, &mut tried)
+    }
+
+    fn run_stage(
+        &mut self,
+        mut cur: Accepted,
+        tried: &mut BTreeSet<Vec<NetId>>,
+    ) -> Result<Accepted, RouteError> {
         let lc = self.cfg.lns;
         if lc.window_local && lc.window_batch > 1 {
-            return self.run_batches(cur);
+            return self.run_batches(cur, tried);
         }
-        let mut tried: BTreeSet<Vec<NetId>> = BTreeSet::new();
         let (mut attempts, mut stuck) = (0u32, 0u32);
         'search: loop {
             for conn in queue(self.board, &cur.gate) {
@@ -279,7 +299,7 @@ impl Search<'_> {
                 crate::progress::tick(|| {
                     format!("moving copper for what is left: {open} connections open")
                 });
-                if self.reroute(&mut cur, &conn, &mut tried, &mut attempts)? {
+                if self.reroute(&mut cur, &conn, tried, &mut attempts)? {
                     if cur.gate.missing == open {
                         // Tidier copper only: no reason to try the same windows again.
                         stuck += 1;
@@ -296,9 +316,12 @@ impl Search<'_> {
     }
 
     /// [`Self::run`] with [`LnsConfig::window_batch`] connections at a time.
-    fn run_batches(&mut self, mut cur: Accepted) -> Result<Accepted, RouteError> {
+    fn run_batches(
+        &mut self,
+        mut cur: Accepted,
+        keys: &mut BTreeSet<Vec<NetId>>,
+    ) -> Result<Accepted, RouteError> {
         let lc = self.cfg.lns;
-        let mut keys: BTreeSet<Vec<NetId>> = BTreeSet::new();
         let mut done: BTreeSet<Hole> = BTreeSet::new();
         let (mut attempts, mut stuck, mut gained) = (0u32, 0u32, false);
         loop {
@@ -391,6 +414,9 @@ impl Search<'_> {
         let exposed = exposed_end(board, cfg, conn);
         let wcfg = &RouterConfig { exposed_via_pad: exposed, ..cfg.clone() };
         let Some(way) = self.way(cur, conn, wcfg)? else { return Ok(false) };
+        if way.is_last_resort() && !self.last_resorts {
+            return Ok(false);
+        }
         let wcfg = &way.of(wcfg);
         if lc.window_local && self.unblock(cur, conn, attempts, wcfg)? {
             return Ok(true);
