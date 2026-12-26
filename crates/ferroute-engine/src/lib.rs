@@ -1224,21 +1224,22 @@ fn manual_spoke(
 ) -> Option<(ferroute_board::Track, DrcReport)> {
     let net = board.pad(pad).net;
     let width = board.rules.class_of(board, net).track_width;
-    let before = drc.introduced().count();
-    let starved_here = |r: &DrcReport| {
-        r.violations.iter().any(|v| {
-            v.kind == ferroute_drc::ViolationKind::StarvedThermal
-                && v.a == ferroute_drc::ItemRef::Pad(pad)
-                && v.layer == Some(layer)
-        })
+    let this = |v: &ferroute_drc::Violation| {
+        v.kind == ferroute_drc::ViolationKind::StarvedThermal
+            && v.a == ferroute_drc::ItemRef::Pad(pad)
+            && v.layer == Some(layer)
     };
+    // The relief itself need not be an introduced violation: copper of an earlier run may
+    // have starved it.
+    let others = |r: &DrcReport| r.introduced().filter(|v| !this(v)).count();
+    let before = others(drc);
     ferroute_drc::thermal::manual_spoke_tracks(board, zi as usize, layer, pad, width)
         .into_iter()
         .find_map(|t| {
             let mut trial = board.clone();
             trial.tracks.push(t.clone());
             let rep = ferroute_drc::check(&trial, &DrcConfig::default());
-            (!starved_here(&rep) && rep.introduced().count() < before).then_some((t, rep))
+            (!rep.violations.iter().any(this) && others(&rep) <= before).then_some((t, rep))
         })
 }
 

@@ -73,6 +73,14 @@ impl Copper {
         }
     }
 
+    /// Adds it to `board` as copper that was there before: the router steers round that only.
+    fn stand_on(&self, board: &mut Board) {
+        let origin = Origin::Existing;
+        board.tracks.extend(self.tracks.iter().map(|t| Track { origin, ..t.clone() }));
+        board.arcs.extend(self.arcs.iter().map(|a| ArcTrack { origin, ..a.clone() }));
+        board.vias.extend(self.vias.iter().map(|v| Via { origin, ..v.clone() }));
+    }
+
     fn nets(&self) -> BTreeSet<NetId> {
         let tracks = self.tracks.iter().map(|t| t.net);
         tracks
@@ -118,8 +126,24 @@ pub(super) fn pours_first(
     board: &Board,
     cfg: &PipelineConfig,
 ) -> Result<PipelineResult, RouteError> {
-    windows_last(board, cfg, OldCopper::Stays)
+    let mut res = windows_last(board, cfg, OldCopper::Stays)?;
+    // Finishing cuts the pours round the new tracks, and that can leave a pad or an island of
+    // them open again: the windows go on from the finished board while that closes anything.
+    for _ in 1..MAX_WINDOW_STAGES {
+        let open = res.metrics.connections_missing;
+        if open == 0 || cfg.router.deadline.expired() {
+            break;
+        }
+        res = reroute_open(board, cfg, OldCopper::Stays, res)?;
+        if res.metrics.connections_missing >= open {
+            break;
+        }
+    }
+    Ok(res)
 }
+
+/// Window stages of an ordinary run, each with its finishing.
+const MAX_WINDOW_STAGES: usize = 4;
 
 /// Routes the open connections of `board`, see the module docs.
 pub(super) fn finish_open(
@@ -147,6 +171,16 @@ fn windows_last(
         OldCopper::Moves => run_passes(board, &first)?,
         OldCopper::Stays => run_unrepaired(board, &first)?,
     };
+    reroute_open(board, cfg, old, around)
+}
+
+/// The windows for what `around` leaves open, and the finishing stage after them.
+fn reroute_open(
+    board: &Board,
+    cfg: &PipelineConfig,
+    old: OldCopper,
+    around: PipelineResult,
+) -> Result<PipelineResult, RouteError> {
     let open: BTreeSet<NetId> = around.drc.connectivity.unconnected.iter().map(|u| u.net).collect();
     let missing = around.metrics.connections_missing;
     let Some(staged) = around.staged.clone().filter(|_| missing > 0) else { return Ok(around) };
@@ -165,9 +199,7 @@ fn windows_last(
     for (z, now) in base.zones.iter_mut().zip(&around.board_after.zones) {
         z.fills.clone_from(&now.fills);
     }
-    base.tracks.extend(held.tracks.iter().cloned());
-    base.arcs.extend(held.arcs.iter().cloned());
-    base.vias.extend(held.vias.iter().cloned());
+    held.stand_on(&mut base);
     let mut before = Copper::of_removed(policy, &loose);
     before.extend(match old {
         OldCopper::Moves => new.clone(),
@@ -267,4 +299,39 @@ fn keep_unchanged(board: &Board, res: &mut PipelineResult, removed: RemovedItems
     on.tracks.extend(tracks.into_iter().map(|t| Track { origin, ..t }));
     on.arcs.extend(arcs.into_iter().map(|a| ArcTrack { origin, ..a }));
     on.vias.extend(vias.into_iter().map(|v| Via { origin, ..v }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Board, Copper, Origin, Track};
+    use ferroute_board::builder::{BoardBuilder, mm};
+    use ferroute_board::{LayerId, NetId};
+    use ferroute_geom::Point;
+
+    /// Nets with length rules keep the copper the run gave them. The windows must see it as an
+    /// obstacle: they went straight through it, and the gate then threw their routes away.
+    #[test]
+    fn windows_go_round_the_copper_that_is_held() {
+        let mut b = BoardBuilder::new(mm(30), mm(20), 1);
+        let (a, held) = (b.net("A"), b.net("HELD"));
+        b.smd2("R1", Point::new(mm(5), mm(10)), 0.0, NetId::NONE, a);
+        b.smd2("R2", Point::new(mm(25), mm(10)), 0.0, a, NetId::NONE);
+        let mut board: Board = b.build();
+        let wall = Copper {
+            tracks: vec![Track {
+                start: Point::new(mm(15), mm(5)),
+                end: Point::new(mm(15), mm(15)),
+                width: 200_000,
+                layer: LayerId(0),
+                net: held,
+                locked: false,
+                origin: Origin::Routed,
+            }],
+            ..Copper::default()
+        };
+        wall.stand_on(&mut board);
+        let r = ferroute_router::route(&board, &super::RouterConfig::default()).expect("routes");
+        assert_eq!((r.stats.drc_gate_rips, r.failed.len()), (0, 0));
+        assert!(!r.edit.new_tracks.is_empty());
+    }
 }
