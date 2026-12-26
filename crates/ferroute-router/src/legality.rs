@@ -139,7 +139,7 @@ impl FillObs {
     }
 }
 
-/// What [`Obstacles`] keeps to ask clearance rules about places.
+/// What [`Obstacles`] keeps to ask clearance rules about parts and places.
 #[derive(Debug)]
 struct Places {
     board: Box<Board>,
@@ -190,7 +190,7 @@ pub struct Obstacles {
     pub keep_areas: Vec<KeepArea>,
     /// `disallow` rules of the `.kicad_dru`.
     pub rule_areas: Vec<RuleArea>,
-    /// What rules about places need, when a clearance rule is about one.
+    /// What rules about parts and places need, when a clearance rule is about one.
     places: Option<Places>,
     /// Stored zone fills (copper pours).
     pub fills: Vec<FillObs>,
@@ -340,7 +340,7 @@ impl Obstacles {
             .max(r.effective_hole_to_hole())
             .max(r.edge_clearance)
             .max(fills.iter().map(|f| f.clearance).max().unwrap_or(0))
-            .max(if r.clearance_varies_by_place() {
+            .max(if r.clearance_varies_by_item() {
                 r.max_custom_min(ConstraintKind::Clearance)
             } else {
                 0
@@ -354,7 +354,7 @@ impl Obstacles {
             index,
             keep_areas,
             rule_areas: RuleArea::of_board(board),
-            places: board.rules.clearance_varies_by_place().then(|| Places::of(board)),
+            places: board.rules.clearance_varies_by_item().then(|| Places::of(board)),
             fills,
             fill_boxes,
             fill_index,
@@ -390,7 +390,7 @@ impl Obstacles {
     }
 
     /// Is new copper `h` of kind `kind` and class `cg` on `layers` too near the copper `o`,
-    /// where the net classes ask for `class`? Rules about places are asked for this place.
+    /// where the net classes ask for `class`? Rules about parts and places are asked for this one.
     fn too_near(
         &self,
         h: &Hull,

@@ -398,6 +398,19 @@ impl Cond {
         }
     }
 
+    /// `true` when the condition looks at more than the items' nets and layers: their kind,
+    /// their part or their place.
+    #[must_use]
+    pub fn names_an_item(&self) -> bool {
+        match self {
+            Self::And(v) | Self::Or(v) => v.iter().any(Self::names_an_item),
+            Self::Not(c) => c.names_an_item(),
+            Self::Cmp { field, .. } => *field == Field::Type,
+            Self::MemberOfFootprint { .. } | Self::Spatial { .. } => true,
+            _ => false,
+        }
+    }
+
     /// `true` when the condition may tell two nets of one class apart.
     fn names_a_net(&self) -> bool {
         match self {
@@ -695,6 +708,15 @@ impl crate::DesignRules {
         self.custom
             .iter()
             .any(|r| r.limits(ConstraintKind::Clearance).is_some() && r.condition.names_a_place())
+    }
+
+    /// `true` when some clearance rule is about more than nets and layers, for example about
+    /// the pads of one part: then the nets alone do not tell what copper keeps between.
+    #[must_use]
+    pub fn clearance_varies_by_item(&self) -> bool {
+        self.custom
+            .iter()
+            .any(|r| r.limits(ConstraintKind::Clearance).is_some() && r.condition.names_an_item())
     }
 
     /// `true` when a clearance rule may treat nets of one class differently.

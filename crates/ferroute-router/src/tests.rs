@@ -1337,3 +1337,54 @@ fn a_gap_between_two_rows_is_passed_on_half_the_pitch() {
     assert!(rep.is_clean(), "{:#?}", rep.violations);
     assert!(out.edit.new_tracks.iter().all(|t| (t.end - t.start).is_octilinear()));
 }
+
+/// A custom rule lets copper come nearer to one part's pads than the net classes ask for: a
+/// trace may use that room, and only beside that part.
+#[test]
+fn a_rule_that_asks_for_less_beside_a_part_is_used() {
+    use ferroute_board::builder::PadSpec;
+    use ferroute_board::custom::{Cond, ConstraintKind, CustomRule, Limits, RuleSide, Severity};
+    use ferroute_board::{PadShape, Side};
+    let board = |allowed: &str| {
+        let mut b = BoardBuilder::new(mm(30), mm(20), 1);
+        let (a, w1, w2) = (b.net("A"), b.net("W1"), b.net("W2"));
+        b.rules_mut().classes[0].clearance = 300_000;
+        let width = b.rules_mut().classes[0].track_width;
+        b.smd2("R1", Point::new(mm(5), mm(10)), 0.0, NetId::NONE, a);
+        b.smd2("R2", Point::new(mm(25), mm(10)), 0.0, a, NetId::NONE);
+        // Two pads from edge to edge, with room for the trace and 0.2 mm on each side.
+        let h = mm(10) - width / 2 - 200_000;
+        let shape = PadShape::Rect { w: mm(1), h };
+        let pad = |n: &str, y, net| PadSpec {
+            number: n.into(),
+            local_pos: Point::new(0, y),
+            shape: shape.clone(),
+            drill: None,
+            net,
+        };
+        let y = mm(10) - h / 2;
+        let pads = [pad("1", -y, w1), pad("2", y, w2)];
+        b.footprint("U1", Point::new(mm(15), mm(10)), 0.0, Side::Front, &pads);
+        let mut board = b.build();
+        board.rules.edge_clearance = 0;
+        let nearer = Limits { min: Some(150_000), ..Limits::default() };
+        board.rules.custom.push(CustomRule {
+            name: "fine pitch".into(),
+            condition: Cond::MemberOfFootprint { side: RuleSide::A, pattern: allowed.into() },
+            layer: None,
+            constraints: vec![(ConstraintKind::Clearance, nearer)],
+            severity: Severity::Error,
+        });
+        (board, a)
+    };
+    let (narrow, a) = board("U2");
+    let out = route(&narrow, &RouterConfig::default()).expect("routes");
+    assert_eq!(out.failed, [a], "the rule is about another part");
+    let (open, _) = board("U*");
+    let out = route(&open, &RouterConfig::default()).expect("routes");
+    assert_eq!(out.failed, []);
+    let mut done = open;
+    done.apply(&out.edit);
+    let rep = ferroute_drc::check(&done, &ferroute_drc::DrcConfig::default());
+    assert!(rep.violations.iter().all(|v| !v.introduced), "{:#?}", rep.violations);
+}
