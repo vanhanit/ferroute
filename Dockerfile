@@ -79,9 +79,12 @@ CMD ["bash"]
 FROM base AS builder
 WORKDIR /src
 COPY . .
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/usr/local/cargo/git \
-    --mount=type=cache,target=/src/target \
+# The platforms of an image are built side by side: each has its own caches, or they unpack the
+# same crates at once and overwrite each other's binary.
+ARG TARGETPLATFORM
+RUN --mount=type=cache,id=registry-$TARGETPLATFORM,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=git-$TARGETPLATFORM,target=/usr/local/cargo/git \
+    --mount=type=cache,id=target-$TARGETPLATFORM,target=/src/target \
     cargo build --release --locked -p ferroute-cli \
     && mkdir -p /out && cp target/release/ferroute /out/ferroute
 
