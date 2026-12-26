@@ -14,7 +14,7 @@
 //!    fills of higher-priority other-net zones (outlines at equal priority).
 //! 4. **Thermal spokes** are added back for thermal pads whose spoke end reaches the
 //!    fill, then the clearance negatives are subtracted again.
-//! 5. Min-thickness opening, island policy, vertex thinning and hole bridging reuse the
+//! 5. Min-thickness opening (with the spokes in, since other copper may pare one down), island policy, vertex thinning and hole bridging reuse the
 //!    code of [`crate::refill`] (KiCad's DRC needs the same vertex hygiene).
 //!
 //! All negatives are conservative supersets (`circumscribed`, mitred `offset`), so the
@@ -31,8 +31,8 @@ use ferroute_geom::boolean::{
 use ferroute_geom::{Angle, Coord, Point, Polygon, Rect};
 use std::collections::BTreeMap;
 
-/// How far past a spoke's outer end the "is there fill" probe lies (nm).
-const PROBE_NM: Coord = 2_000;
+/// KiCad draws the relief gap this much wider before it measures its spokes.
+const RELIEF_TOLERANCE_NM: Coord = 5_000;
 
 /// Generates the fill of every filled, non-fixed zone of `board` from scratch. The result
 /// lists every such zone (changed or not), like [`crate::refill::refill_zones`] does for
@@ -232,17 +232,16 @@ fn layer_fill(
 
     let mut regions = subtract(&base, &clr, &holed);
     regions = difference(&regions, &relief);
-    regions = ctx.open(regions);
+    let uncut = regions;
+    let mut regions = ctx.open(uncut.clone());
 
     // 4. Thermal spokes.
-    if !thermal_pads.is_empty() && !regions.is_empty() {
+    if !thermal_pads.is_empty() && !uncut.is_empty() {
         let mut spokes: Vec<(Polygon, Point)> = Vec::new();
         for &k in &thermal_pads {
             spokes_of(ctx, k, &mut spokes);
         }
-        let in_fill = |p: Point| {
-            regions.iter().any(|r| r.bbox().is_some_and(|bx| bx.contains(p)) && r.contains(p))
-        };
+        let in_fill = ctx.opened(&uncut);
         let mut kept = vec![false; spokes.len()];
         loop {
             let mut progress = false;
@@ -263,8 +262,7 @@ fn layer_fill(
             spokes.iter().zip(&kept).filter(|&(_, &k)| k).map(|((p, _), _)| p.clone()).collect();
         if !polys.is_empty() {
             let sp = intersection(&regions_of(&polys), &base);
-            regions = union(&regions, &sp);
-            regions = subtract(&regions, &clr, &holed);
+            regions = ctx.cut_necks(subtract(&union(&uncut, &sp), &clr, &holed));
         }
     }
 
@@ -291,13 +289,15 @@ fn layer_fill(
     (polys, kept)
 }
 
-/// One thermal spoke axis of a pad: from the pad centre along `dir`, `len` long (to the
-/// spoke's end past the relief gap), `half_width` either side.
+/// One thermal spoke axis of a pad: from the pad centre along `dir`, `half_width` either side.
+/// The spoke ends at `len`, half the zone's minimum width past the relief gap; copper that
+/// keeps clear of the axis up to `clear` leaves room for fill there.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct SpokeAxis {
     pub centre: Point,
     pub dir: Angle,
     pub len: Coord,
+    pub clear: Coord,
     pub half_width: Coord,
 }
 
@@ -359,12 +359,14 @@ pub fn spoke_axes(
                 .max()
                 .unwrap_or(0);
             let extent = Coord::try_from((proj + 999_999) / 1_000_000).unwrap_or(0) + hull.radius;
-            SpokeAxis { centre, dir, len: extent + spec.gap + hw, half_width: hw }
+            let gap = extent + spec.gap;
+            let len = gap + RELIEF_TOLERANCE_NM + z.min_thickness / 2;
+            SpokeAxis { centre, dir, len, clear: gap + hw, half_width: hw }
         })
         .collect()
 }
 
-/// Four candidate spokes of thermal pad `k`: `(rectangle, probe point past its end)`.
+/// Four candidate spokes of thermal pad `k`: `(rectangle, middle of its end)`.
 fn spokes_of(ctx: &Ctx<'_>, k: usize, out: &mut Vec<(Polygon, Point)>) {
     let it = &ctx.items[k];
     let ItemRef::Pad(p) = it.item else { return };
@@ -373,6 +375,6 @@ fn spokes_of(ctx: &Ctx<'_>, k: usize, out: &mut Vec<(Polygon, Point)>) {
         let local =
             [Point::new(0, -hw), Point::new(len, -hw), Point::new(len, hw), Point::new(0, hw)];
         let poly = Polygon::new(local.iter().map(|&pt| pt.rotated(a.dir) + a.centre).collect());
-        out.push((poly, a.at(len + PROBE_NM)));
+        out.push((poly, a.at(len)));
     }
 }

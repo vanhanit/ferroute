@@ -125,14 +125,15 @@ impl<'a> Lookup<'a> {
         })
     }
 
-    /// Manual spokes: same-net tracks with one end on the pad and the other inside the fill.
-    fn manual_spokes(&self, pad: &CopperItem, layer: LayerId, fill: &[Region]) -> usize {
+    /// Manual spokes: same-net tracks on `layers` with one end on the pad and the other inside
+    /// the fill.
+    fn manual_spokes(&self, pad: &CopperItem, layers: LayerSet, fill: &[Region]) -> usize {
         let core = circumscribed(&pad.hull, 0);
         let in_fill = |p: Point| {
             fill.iter().any(|r| r.bbox().is_some_and(|b| b.contains(p)) && r.contains(p))
         };
         self.near(pad.bbox.inflate(CONTACT_TOLERANCE))
-            .filter(|it| it.net == pad.net && it.layers.contains(layer))
+            .filter(|it| it.net == pad.net && it.layers.0 & layers.0 != 0)
             .filter_map(|it| match it.item {
                 ItemRef::Track(i) => {
                     let t = &self.board.tracks[i as usize];
@@ -207,7 +208,10 @@ impl<'a> Lookup<'a> {
         }
         let needed = usize::try_from(self.board.rules.min_resolved_spokes).unwrap_or(usize::MAX);
         if spokes < needed {
-            spokes += self.manual_spokes(pad, layer, fill);
+            // KiCad counts tracks on every layer. That matters where they void the spokes to
+            // an island; elsewhere a track on another layer does not relieve this one.
+            let layers = if ignored > 0 { pad.layers } else { LayerSet::single(layer) };
+            spokes += self.manual_spokes(pad, layers, fill);
         }
         Some(SpokeCount { spokes, ignored, needed })
     }
@@ -221,7 +225,7 @@ const MANUAL_SPOKE_MARGIN: Coord = 10_000;
 /// axes ([`crate::fill::spoke_axes`]) to a point past the relief gap inside the zone's
 /// fill. KiCad's DRC counts such a track as a spoke, and its refill keeps it (unlike a
 /// fill cut around the pad, which it simply regenerates). Only octilinear axes whose end
-/// lies in the fill, in axis order; the caller verifies each against the oracle.
+/// lies in the fill, in axis order, the ones that reach deep into it first; the caller verifies each against the oracle.
 #[must_use]
 pub fn manual_spoke_tracks(
     board: &Board,
@@ -241,10 +245,15 @@ pub fn manual_spoke_tracks(
     let in_fill =
         |p: Point| fill.iter().any(|r| r.bbox().is_some_and(|b| b.contains(p)) && r.contains(p));
     let hull = board.pad_hull(pad);
-    crate::fill::spoke_axes(board, zone, pad, &hull)
-        .into_iter()
-        .filter_map(|a| {
-            let end = a.at(a.len + (width / 2).max(a.half_width) + MANUAL_SPOKE_MARGIN);
+    let axes = crate::fill::spoke_axes(board, zone, pad, &hull);
+    let deep = axes.iter().map(|a| (a, a.clear + (width / 2).max(a.half_width), width));
+    // In a thin strip of fill only the end of the relief's own spoke is left. That spoke's
+    // copper surrounds the track, which carries nothing and only makes KiCad count it.
+    let thin = board.rules.min_track_width.clamp(1, width);
+    let short = axes.iter().map(|a| (a, a.len - 2 * MANUAL_SPOKE_MARGIN, thin));
+    deep.chain(short)
+        .filter_map(|(a, len, width)| {
+            let end = a.at(len + MANUAL_SPOKE_MARGIN);
             ((end - a.centre).is_octilinear() && in_fill(end)).then_some(Track {
                 start: a.centre,
                 end,
@@ -269,7 +278,7 @@ pub fn spoke_corridors(board: &Board, zi: usize, pad: PadId) -> Vec<Polygon> {
     crate::fill::spoke_axes(board, zone, pad, &hull)
         .into_iter()
         .map(|a| {
-            let (len, hw) = (a.len + c, a.half_width + c);
+            let (len, hw) = (a.clear + c, a.half_width + c);
             let local =
                 [Point::new(0, -hw), Point::new(len, -hw), Point::new(len, hw), Point::new(0, hw)];
             Polygon::new(local.iter().map(|&p| p.rotated(a.dir) + a.centre).collect())
@@ -314,7 +323,7 @@ pub fn relief_blockers(board: &Board, zi: usize, layer: LayerId, pad: PadId) -> 
     let hull = board.pad_hull(pad);
     let spokes: Vec<Hull> = crate::fill::spoke_axes(board, zone, pad, &hull)
         .into_iter()
-        .map(|a| Hull::capsule(a.centre, a.at(a.len), a.half_width))
+        .map(|a| Hull::capsule(a.centre, a.at(a.clear), a.half_width))
         .collect();
     let clr = |net: NetId| zone.clearance.max(board.rules.max_clearance_for_net(board, net));
     let walls = |h: &Hull, net: NetId| spokes.iter().any(|s| s.clearance_violated(h, clr(net)));

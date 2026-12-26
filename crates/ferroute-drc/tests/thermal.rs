@@ -166,6 +166,60 @@ fn thermal_parameters_resolve_pad_then_footprint_then_zone() {
     assert_eq!((t.gap, t.bridge_width), (250_000, 400_000));
 }
 
+/// Spokes to an island that holds nothing but the pad count only when nothing else does, and
+/// KiCad looks for that among the tracks of every layer: a pad with one track on the back
+/// that ends above the island has one spoke, not two.
+#[test]
+fn a_track_on_another_layer_voids_the_spokes_to_an_island_of_the_pad_alone() {
+    let (mut board, _) = board(true, true);
+    let island = rect_nm(5_500_000, 13_500_000, 8_200_000, 16_500_000);
+    let polys = regions_of(&board.zones[0].fills[0].polys);
+    let cut = ferroute_geom::boolean::intersection(&polys, &regions_of(&[island]));
+    board.zones[0].fills[0].polys = cut.iter().filter_map(bridge).collect();
+    board.pads[0].layers = LayerSet(3);
+    assert_eq!(starved(&board), 0, "both spokes count as long as they are alone");
+    let gnd = board.zones[0].net;
+    board.tracks.push(Track {
+        start: Point::new(7_200_000, 15_000_000),
+        end: Point::new(7_200_000, 16_200_000),
+        width: 250_000,
+        layer: LayerId(1),
+        net: gnd,
+        locked: false,
+        origin: Origin::Routed,
+    });
+    assert_eq!(starved(&board), 1);
+    // A second track, on the layer of the pour, makes it two.
+    let front = Track {
+        end: Point::new(8_100_000, 15_000_000),
+        layer: LayerId(0),
+        ..board.tracks[0].clone()
+    };
+    board.tracks.push(front);
+    assert_eq!(starved(&board), 0);
+}
+
+/// Where the fill past the relief gap is a strip too thin for a track to run on into, a
+/// manual spoke ends where the relief's own spoke does.
+#[test]
+fn a_manual_spoke_ends_inside_a_thin_strip_of_fill() {
+    let (mut board, _) = board(true, false);
+    let pad = board.pad_ids().next().unwrap();
+    // Right of the pad the pour is 0.28 mm wide, from the relief gap (0.5 mm) on.
+    let x = board.pad_hull(pad).bbox().max.x + 500_000;
+    let polys = regions_of(&board.zones[0].fills[0].polys);
+    let cut = |x0, x1| rect_nm(x0, 13_000_000, x1, 17_000_000);
+    let rest = difference(&polys, &[cut(6_000_000, x), cut(x + 280_000, x + 2_000_000)]);
+    board.zones[0].fills[0].polys = rest.iter().filter_map(bridge).collect();
+    let ends: Vec<i64> =
+        ferroute_drc::thermal::manual_spoke_tracks(&board, 0, LayerId(0), pad, 250_000)
+            .iter()
+            .map(|t| t.end.x)
+            .filter(|&e| e > x)
+            .collect();
+    assert!(ends.iter().any(|&e| e < x + 155_000), "{ends:?}");
+}
+
 #[test]
 fn a_same_net_track_into_the_fill_counts_as_a_manual_spoke() {
     let (mut board, _) = board(true, false);

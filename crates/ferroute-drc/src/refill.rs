@@ -28,7 +28,7 @@ use ferroute_geom::boolean::{
     ANY_SWEEPS, Region, SAFETY_NM, bridge, circumscribed, difference, intersection, offset,
     offset_bevel, regions_of, simplify, union,
 };
-use ferroute_geom::{Coord, Polygon, Rect};
+use ferroute_geom::{Coord, Hull, Point, Polygon, Rect};
 
 /// Smallest distance between consecutive vertices of a refilled polygon: KiCad 10
 /// triangulates stored fills for its DRC and misreads near-coincident vertices (a few nm
@@ -37,6 +37,9 @@ pub const VERTEX_GAP_NM: Coord = 20;
 
 /// Convex vertices (cutting them only removes copper) closer than this to a neighbour go.
 pub const CONVEX_GAP_NM: Coord = 1_000;
+
+/// KiCad's tolerance when it removes necks narrower than a zone's minimum width.
+const NECK_TOLERANCE_NM: Coord = 1_000;
 
 /// Extra erosion of a refilled fill: covers the boundary drift of the turn-independent
 /// vertex drops (`ANY_SWEEPS * VERTEX_GAP_NM`), sliver holes filled up to an inradius of
@@ -347,6 +350,43 @@ impl Ctx<'_> {
         // intersection (which would put vertices nanometres apart along every edge).
         // `THIN_MARGIN_NM` also leaves room for the vertex thinning of `simplify`.
         offset_bevel(&offset(&regions, -(r + THIN_MARGIN_NM)), r)
+    }
+
+    /// Half the width of the narrowest neck KiCad leaves in this zone's fill.
+    fn half_neck(&self) -> Coord {
+        self.zone.min_thickness / 2 - NECK_TOLERANCE_NM
+    }
+
+    /// [`Self::open`] for a fill with thermal spokes: without its extra erosion, as in KiCad,
+    /// so a spoke of exactly the minimum width stays.
+    pub(crate) fn cut_necks(&self, regions: Vec<Region>) -> Vec<Region> {
+        let r = self.half_neck();
+        if r <= THIN_MARGIN_NM {
+            return self.open(regions);
+        }
+        // Grown a little less than it was eroded: room for the vertex thinning of `simplify`.
+        offset_bevel(&offset(&regions, -r), r - THIN_MARGIN_NM)
+    }
+
+    /// Whether a point lies in the true (round) opening of `regions`, which is where KiCad
+    /// looks for the end of a spoke.
+    pub(crate) fn opened(&self, regions: &[Region]) -> impl Fn(Point) -> bool {
+        let r = self.half_neck().max(0);
+        let core: Vec<(Rect, Polygon, Vec<Polygon>)> = offset(regions, -r)
+            .into_iter()
+            .filter_map(|c| {
+                let holes = c.holes.iter().map(|h| Polygon::new(h.clone())).collect();
+                Some((c.bbox()?.inflate(r), Polygon::new(c.outer), holes))
+            })
+            .collect();
+        move |p| {
+            let at = Hull::disk(p, 0);
+            core.iter().any(|(bb, outer, holes)| {
+                bb.contains(p)
+                    && outer.hull_violates(&at, r)
+                    && !holes.iter().any(|h| h.contains_hull_with_clearance(&at, r))
+            })
+        }
     }
 
     /// Island policy: `true` when the region stays.

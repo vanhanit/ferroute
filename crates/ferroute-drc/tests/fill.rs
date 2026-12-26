@@ -131,6 +131,48 @@ fn thermal_pads_get_a_relief_gap_and_enough_spokes() {
     }
 }
 
+/// KiCad removes necks below the minimum width after it has added the spokes, so a spoke that
+/// a track pares down that far is gone in its refill: a relief that counts it is starved.
+#[test]
+fn a_spoke_pared_down_below_the_minimum_width_goes() {
+    let mut board = thermal_board(0.0);
+    let pad = board.pad_position(board.pad_ids().next().unwrap());
+    let neck = |x: i64| Point::new(pad.x + x, pad.y + 850_000);
+    let other = NetId(u32::try_from(board.nets.len()).unwrap());
+    board.nets.push(ferroute_board::Net { name: "A".into(), ..board.nets[1].clone() });
+    // The spoke spans ±0.25 mm; the track's clearance takes all but 0.15 mm of it.
+    board.tracks.push(track(neck(-1_200_000), neck(-225_000), other));
+    let after = generated(&board);
+    assert!(!hits(&after, 0, neck(175_000)));
+    // 0.35 mm left: wide enough.
+    board.tracks[0].end = neck(-425_000);
+    let after = generated(&board);
+    assert!(hits(&after, 0, neck(175_000)));
+    clean(&after);
+}
+
+/// KiCad ends a spoke half the zone's minimum width past the relief gap, whatever the width
+/// of the spoke, so it reaches a strip of fill that is only a little wider than that minimum.
+#[test]
+fn a_spoke_reaches_a_strip_barely_wider_than_the_minimum() {
+    let mut board = thermal_board(0.0);
+    board.zones[0].min_thickness = 200_000;
+    let ids: Vec<_> = board.pad_ids().collect();
+    let pad = board.pad_position(ids[0]);
+    let hull = board.pad_hull(ids[0]);
+    let relief = hull.bbox().max.y + board.zones[0].thermal_gap;
+    let other = NetId(u32::try_from(board.nets.len()).unwrap());
+    board.nets.push(ferroute_board::Net { name: "A".into(), ..board.nets[1].clone() });
+    // The strip between the relief gap and the track's clearance is 0.23 mm wide.
+    let y = relief + 230_000 + 200_000 + 125_000;
+    let at = |x: i64| Point::new(pad.x + x, y);
+    board.tracks.push(track(at(-3_000_000), at(3_000_000), other));
+    let after = generated(&board);
+    assert!(hits(&after, 0, Point::new(pad.x, relief + 115_000)), "no strip");
+    assert!(hits(&after, 0, Point::new(pad.x, relief - 100_000)), "no spoke");
+    clean(&after);
+}
+
 #[test]
 fn solid_pads_touch_the_fill_and_none_pads_are_isolated() {
     let mut b = BoardBuilder::new(mm(30), mm(20), 2);
