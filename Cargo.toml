@@ -70,8 +70,8 @@ spade = "2.15.1"
 smallvec = { version = "1.16.6", features = ["union", "const_generics"] }
 tempfile = "3.27.0"
 thiserror = "2.0.21"
-# `termination`: also `kill`/`timeout` (SIGTERM), not only Ctrl-C.
-ctrlc = { version = "3.5.4", features = ["termination"] }
+# Ctrl-C and SIGTERM; needs no Apple frameworks, which the cross container has not (ctrlc does).
+signal-hook = { version = "0.4.6", default-features = false }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
 wgpu = "30.0.2"

@@ -2,29 +2,47 @@
 //! Ctrl-C and `kill`: the first one ends the run with the best board so far, the next one
 //! ends the program at once.
 
-use std::sync::Arc;
-use std::sync::OnceLock;
+use signal_hook::consts::{SIGINT, SIGTERM};
+use signal_hook::flag;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 /// Exit code after a second signal, as shells report an interrupted program.
 const INTERRUPTED: i32 = 130;
+
+/// How often the flag is looked at to tell the user about the first signal.
+const LOOK: Duration = Duration::from_millis(100);
 
 /// The flag the first signal sets. Handlers are per process, so they are installed once.
 pub fn requested() -> Arc<AtomicBool> {
     static STOP: OnceLock<Arc<AtomicBool>> = OnceLock::new();
     STOP.get_or_init(|| {
         let stop = Arc::new(AtomicBool::new(false));
-        let flag = stop.clone();
-        let handler = move || {
-            if flag.swap(true, Ordering::Relaxed) {
-                std::process::exit(INTERRUPTED);
-            }
-            eprintln!("stopping: writing the best board so far (once more to quit at once)");
-        };
-        if let Err(e) = ctrlc::set_handler(handler) {
-            eprintln!("warning: an interrupt will discard the result: {e}");
+        match install(&stop) {
+            // A handler may not print, so a thread that waits for the flag does.
+            Ok(()) => tell(stop.clone()),
+            Err(e) => eprintln!("warning: an interrupt will discard the result: {e}"),
         }
         stop
     })
     .clone()
+}
+
+fn install(stop: &Arc<AtomicBool>) -> std::io::Result<()> {
+    for signal in [SIGINT, SIGTERM] {
+        // In this order: the second signal finds the flag set and quits.
+        flag::register_conditional_shutdown(signal, INTERRUPTED, stop.clone())?;
+        flag::register(signal, stop.clone())?;
+    }
+    Ok(())
+}
+
+fn tell(stop: Arc<AtomicBool>) {
+    std::thread::spawn(move || {
+        while !stop.load(Ordering::Relaxed) {
+            std::thread::sleep(LOOK);
+        }
+        eprintln!("stopping: writing the best board so far (once more to quit at once)");
+    });
 }

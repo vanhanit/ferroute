@@ -26,7 +26,7 @@ gpu = ["ferroute-gpu/gpu"]
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
-ctrlc.workspace = true
+signal-hook.workspace = true
 rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
