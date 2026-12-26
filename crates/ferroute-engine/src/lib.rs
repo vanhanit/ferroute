@@ -1550,16 +1550,82 @@ fn split_pours(mut grown: Vec<NetId>, poured: &std::collections::BTreeSet<NetId>
     grown
 }
 
-/// `edit` with the new copper of `nets` taken from `from`.
-fn with_copper_of(mut edit: BoardEdit, from: &BoardEdit, nets: &[NetId]) -> BoardEdit {
-    edit.new_tracks.retain(|t| !nets.contains(&t.net));
-    edit.new_arcs.retain(|t| !nets.contains(&t.net));
-    edit.new_vias.retain(|v| !nets.contains(&v.net));
-    edit.new_tracks.extend(from.new_tracks.iter().filter(|t| nets.contains(&t.net)).cloned());
-    edit.new_arcs.extend(from.new_arcs.iter().filter(|t| nets.contains(&t.net)).cloned());
-    edit.new_vias.extend(from.new_vias.iter().filter(|v| nets.contains(&v.net)).cloned());
-    edit
+/// A new track, arc or via of an edit, by its index there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Piece {
+    Track(usize),
+    Arc(usize),
+    Via(usize),
 }
+
+impl Piece {
+    /// The new copper of `edit` that is missing from `trimmed`, which holds the rest of it in
+    /// the same order.
+    fn removed(edit: &BoardEdit, trimmed: &BoardEdit) -> Vec<Self> {
+        fn gone<T: PartialEq>(all: &[T], left: &[T]) -> Vec<usize> {
+            let mut left = left.iter().peekable();
+            (0..all.len()).filter(|&k| left.next_if(|&l| *l == all[k]).is_none()).collect()
+        }
+        let tracks = gone(&edit.new_tracks, &trimmed.new_tracks).into_iter().map(Self::Track);
+        let arcs = gone(&edit.new_arcs, &trimmed.new_arcs).into_iter().map(Self::Arc);
+        let vias = gone(&edit.new_vias, &trimmed.new_vias).into_iter().map(Self::Via);
+        tracks.chain(arcs).chain(vias).collect()
+    }
+
+    fn net(self, edit: &BoardEdit) -> NetId {
+        match self {
+            Self::Track(k) => edit.new_tracks[k].net,
+            Self::Arc(k) => edit.new_arcs[k].net,
+            Self::Via(k) => edit.new_vias[k].net,
+        }
+    }
+
+    /// `gone` and those of `suspects` that can go too, by `fine`, which judges everything
+    /// that would be gone. All of them together are known not to be, so halves are tried,
+    /// down to single pieces, with at most [`MAX_TRIM_CHECKS`] calls.
+    fn harmless(
+        mut gone: Vec<Self>,
+        suspects: &[Self],
+        fine: &mut dyn FnMut(&[Self]) -> bool,
+    ) -> Vec<Self> {
+        let halves = |g: &[Self]| {
+            let (l, r) = g.split_at(g.len() / 2);
+            [r.to_vec(), l.to_vec()]
+        };
+        let mut groups = halves(suspects).to_vec();
+        let mut checks = 0;
+        while let Some(group) = groups.pop() {
+            if group.is_empty() || checks == MAX_TRIM_CHECKS {
+                continue;
+            }
+            checks += 1;
+            let cand: Vec<Self> = gone.iter().chain(&group).copied().collect();
+            if fine(&cand) {
+                gone = cand;
+            } else if group.len() > 1 {
+                groups.extend(halves(&group));
+            }
+        }
+        gone
+    }
+
+    /// `edit` without `pieces`.
+    fn without(edit: &BoardEdit, pieces: &[Self]) -> BoardEdit {
+        fn rest<T: Clone>(all: &[T], piece: fn(usize) -> Piece, pieces: &[Piece]) -> Vec<T> {
+            let kept = all.iter().enumerate().filter(|(k, _)| !pieces.contains(&piece(*k)));
+            kept.map(|(_, x)| x.clone()).collect()
+        }
+        BoardEdit {
+            new_tracks: rest(&edit.new_tracks, Self::Track, pieces),
+            new_arcs: rest(&edit.new_arcs, Self::Arc, pieces),
+            new_vias: rest(&edit.new_vias, Self::Via, pieces),
+            ..edit.clone()
+        }
+    }
+}
+
+/// Boards checked at most to find which dead ends of a net a fresh fill needs.
+const MAX_TRIM_CHECKS: usize = 16;
 
 /// Merges `new` fills into `into`, a later fill of the same zone replacing the earlier one.
 fn merge_fills(
@@ -2196,8 +2262,12 @@ fn finish(staged: Staged) -> Result<PipelineResult, RouteError> {
     }
     // Dead-end copper (partial routes of failed connections, hairpins of a failed pair)
     // connects nothing and is never emitted (INV-ROUTE-3).
-    let (trimmed, cut_nm, cut_vias) =
-        ferroute_router::topology::trim_dangling(&policy_board, &edit);
+    let (trimmed, cut_nm, cut_vias) = {
+        use ferroute_router::topology::{trim_dangling, trim_pour_ends};
+        let (once, nm, vias) = trim_dangling(&policy_board, &edit);
+        let (twice, more_nm, more_vias) = trim_pour_ends(&policy_board, &once);
+        (twice, nm + more_nm, vias + more_vias)
+    };
     if cut_nm > 0.0 || cut_vias > 0 {
         let with_fills = |mut edit: BoardEdit| {
             let mut b = policy_board.clone();
@@ -2213,12 +2283,29 @@ fn finish(staged: Staged) -> Result<PipelineResult, RouteError> {
         let missing = |b: &Board| {
             missing_per_net(&ferroute_drc::check(b, &DrcConfig::default()).connectivity)
         };
+        let was = missing(&board_after);
         let (mut b, mut e) = with_fills(trimmed.clone());
-        // Copper that ends in its own fill may be what keeps another pour out of there: the
-        // nets a fresh fill then cuts keep theirs.
-        let lost = grown_nets(&missing(&board_after), &missing(&b));
+        // Copper that ends in its own fill may be what keeps another pour out of there: of the
+        // nets a fresh fill then cuts, only the ends that turn out harmless go, found by
+        // halving.
+        let lost = grown_nets(&was, &missing(&b));
         if !lost.is_empty() {
-            (b, e) = with_fills(with_copper_of(trimmed, &edit, &lost));
+            let (suspects, gone): (Vec<Piece>, Vec<Piece>) = Piece::removed(&edit, &trimmed)
+                .into_iter()
+                .partition(|p| lost.contains(&p.net(&edit)));
+            (b, e) = with_fills(Piece::without(&edit, &gone));
+            let gone = Piece::harmless(gone, &suspects, &mut |cand| {
+                if router.deadline.expired() {
+                    return false;
+                }
+                let next = with_fills(Piece::without(&edit, cand));
+                let fine = grown_nets(&was, &missing(&next.0)).is_empty();
+                if fine {
+                    (b, e) = next;
+                }
+                fine
+            });
+            tracing::debug!(removed = gone.len(), of = suspects.len(), "dead ends");
         }
         let length = |e: &BoardEdit| e.new_tracks.iter().map(|t| t.start.dist(t.end)).sum::<f64>();
         let (cut_nm, cut_vias) =
@@ -2549,6 +2636,44 @@ mod tests {
         cut.edit.check_invariants(&cut.policy_board).expect("INV-EDIT-1");
         assert!(cut.route.negotiation.iterations <= 1, "{}", cut.route.negotiation.iterations);
         assert!(cut.rule_notes.iter().any(|n| n.contains("time limit")));
+    }
+}
+
+#[cfg(test)]
+mod trim_tests {
+    use super::Piece::{self, Track, Via};
+    use ferroute_board::{BoardEdit, LayerId, NetId, Origin};
+    use ferroute_geom::Point;
+
+    #[test]
+    fn only_the_dead_end_a_fill_needs_is_put_back() {
+        let track = |x: i64| ferroute_board::Track {
+            start: Point::new(x, 0),
+            end: Point::new(x, 1_000_000),
+            width: 200_000,
+            layer: LayerId(0),
+            net: NetId(1),
+            locked: false,
+            origin: Origin::Routed,
+        };
+        let edit = BoardEdit {
+            new_tracks: (0..9).map(|k| track(k / 2)).collect(),
+            ..BoardEdit::default()
+        };
+        let trimmed = BoardEdit { new_tracks: vec![track(0), track(4)], ..BoardEdit::default() };
+        let removed = Piece::removed(&edit, &trimmed);
+        assert_eq!(removed, (1..8).map(Track).collect::<Vec<_>>());
+        assert_eq!(Piece::without(&edit, &removed), trimmed);
+
+        let mut calls = 0;
+        let gone = Piece::harmless(vec![Via(3)], &removed, &mut |g| {
+            calls += 1;
+            assert!(g.contains(&Via(3)));
+            !g.contains(&Track(5))
+        });
+        assert_eq!(gone.len(), 7);
+        assert!(!gone.contains(&Track(5)));
+        assert!(calls <= 6, "{calls} checks");
     }
 }
 

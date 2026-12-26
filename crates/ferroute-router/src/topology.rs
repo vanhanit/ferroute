@@ -628,6 +628,111 @@ fn trim_pour_tails(base: &Board, out: &mut BoardEdit, pours: &BTreeSet<NetId>) -
     removed_nm
 }
 
+/// Trims what [`trim_dangling`] leaves of nets with a pour, whose fills in `base` and `edit`
+/// must be the ones the board ends with: new vias with copper on one layer only and no fill,
+/// or in one fill and no other copper, and new track chains with a free end that touch no
+/// fill of their net. Such leftovers of re-routed plane drops connect nothing. Returns the
+/// trimmed edit, the removed track length (nm) and via count.
+#[must_use]
+pub fn trim_pour_ends(base: &Board, edit: &BoardEdit) -> (BoardEdit, f64, usize) {
+    let pours = pour_nets(base);
+    let mut out = edit.clone();
+    let mut removed_nm = 0.0;
+    loop {
+        let mut after = base.clone();
+        after.apply(&out);
+        let in_fill = |net: NetId, layer: LayerId, h: &Hull| {
+            after.zones.iter().filter(|z| z.net == net).any(|z| {
+                z.fills
+                    .iter()
+                    .filter(|f| f.layer == layer)
+                    .any(|f| f.polys.iter().any(|poly| poly.hull_violates(h, 1)))
+            })
+        };
+        let n_vias = out.new_vias.len();
+        out.new_vias.retain(|v| {
+            if !pours.contains(&v.net) || !joins_nothing(&after, v) {
+                return true;
+            }
+            match v.layers.iter().filter(|&l| in_fill(v.net, l, &v.hull())).count() {
+                0 => false,
+                1 => copper_touches(&after, v),
+                _ => true,
+            }
+        });
+        let n0 = after.tracks.len() - out.new_tracks.len();
+        let dead: BTreeSet<usize> = (0..out.new_tracks.len())
+            .filter(|&k| pours.contains(&out.new_tracks[k].net))
+            .filter_map(|k| {
+                let t = &out.new_tracks[k];
+                let free = |p: Point| {
+                    !anchored_at(&after, t.net, t.layer, p)
+                        && copper_at(&after, t.net, t.layer, p, (true, n0 + k)).is_empty()
+                };
+                let from = if free(t.start) {
+                    t.end
+                } else if free(t.end) {
+                    t.start
+                } else {
+                    return None;
+                };
+                Some(free_chain(&after, n0, k, from))
+            })
+            .filter(|chain| {
+                !chain.iter().any(|&j| {
+                    let t = &out.new_tracks[j];
+                    in_fill(t.net, t.layer, &t.hull())
+                })
+            })
+            .flatten()
+            .collect();
+        if dead.is_empty() && out.new_vias.len() == n_vias {
+            break;
+        }
+        removed_nm +=
+            dead.iter().map(|&k| out.new_tracks[k].start.dist(out.new_tracks[k].end)).sum::<f64>();
+        let mut k = 0;
+        out.new_tracks.retain(|_| {
+            k += 1;
+            !dead.contains(&(k - 1))
+        });
+    }
+    let vias = edit.new_vias.len() - out.new_vias.len();
+    (out, removed_nm, vias)
+}
+
+/// A track, arc or pad of the via's net touches it.
+fn copper_touches(b: &Board, v: &Via) -> bool {
+    let disc = v.hull();
+    let near = |h: &Hull| h.clearance_violated(&disc, 1);
+    let on = |net: NetId, l: LayerId| net == v.net && v.layers.contains(l);
+    b.tracks.iter().any(|t| on(t.net, t.layer) && near(&t.hull()))
+        || b.arcs.iter().any(|a| on(a.net, a.layer) && a.hulls().iter().any(near))
+        || b.pad_ids().any(|id| {
+            b.pad(id).layers.iter().any(|l| on(b.pad(id).net, l)) && near(&b.pad_hull(id))
+        })
+}
+
+/// The new-track chain from the free track `k` on through `cur`, over plain bends, up to a
+/// pad, a via, a junction or copper that was there before (indices as in [`pour_tail`]).
+fn free_chain(after: &Board, n0: usize, k: usize, mut cur: Point) -> Vec<usize> {
+    let (net, layer) = (after.tracks[n0 + k].net, after.tracks[n0 + k].layer);
+    let mut chain = vec![k];
+    let mut last = k;
+    while !anchored_at(after, net, layer, cur) {
+        let [(true, i)] = copper_at(after, net, layer, cur, (true, n0 + last))[..] else { break };
+        let t = &after.tracks[i];
+        let Some(j) = i.checked_sub(n0) else { break };
+        if chain.contains(&j) || (t.start != cur && t.end != cur) {
+            break;
+        }
+        cur = if t.start == cur { t.end } else { t.start };
+        chain.push(j);
+        last = j;
+    }
+    chain
+}
+
 /// The new-track chain (indices into the edit's new tracks; `n0` = index of the first new
 /// track on `after`) from track `k` on through `cur` to a via, when removing it adds no
 /// connection (see [`trim_pour_tails`]).
@@ -974,6 +1079,29 @@ mod tests {
         assert_eq!(out.new_tracks, kept);
         assert_eq!(vias, 0);
         assert_eq!(trim_dangling(&board, &out).0, out);
+
+        // What a re-routed plane drop leaves: a stub from the pad to where its via was, and a
+        // via that only sits in the fill. The drop itself and a via that joins the fill to a
+        // track stay.
+        let via = |at: Point| Via { pos: at, ..edit.new_vias[0].clone() };
+        let stub = trk(g, 0, &[a, p(a.x as f64 / 1e6, 8.5), p(a.x as f64 / 1e6 - 0.5, 8.0)]);
+        let with = BoardEdit {
+            new_tracks: out.new_tracks.iter().chain(&stub).cloned().collect(),
+            new_vias: vec![out.new_vias[0].clone(), via(p(18.0, 13.0))],
+            ..BoardEdit::default()
+        };
+        let (clean, cut_nm, vias) = trim_pour_ends(&board, &with);
+        assert_eq!((&clean.new_tracks, &clean.new_vias), (&out.new_tracks, &out.new_vias));
+        assert!(cut_nm > 0.0);
+        assert_eq!(vias, 1);
+        // A stub whose end reaches a fill of its own layer is a connection.
+        let mut poured = board.clone();
+        poured.zones[0].fills.push(ZoneFill {
+            layer: LayerId(0),
+            polys: vec![Polygon::from_rect(Rect::new(p(1.0, 6.0), p(12.0, 8.1)))],
+        });
+        let (kept, ..) = trim_pour_ends(&poured, &with);
+        assert_eq!(kept.new_tracks, with.new_tracks);
     }
 
     #[allow(clippy::cast_possible_truncation)]
