@@ -294,7 +294,9 @@ fn keep_unchanged(board: &Board, res: &mut PipelineResult, removed: RemovedItems
         }),
         arcs: split(removed.arcs, arc, &mut edit.new_arcs, &mut arcs, PartialEq::eq),
         vias: split(removed.vias, via, &mut edit.new_vias, &mut vias, PartialEq::eq),
-    };
+        teardrops: Vec::new(),
+    }
+    .with_teardrops(board);
     let origin = Origin::Existing;
     on.tracks.extend(tracks.into_iter().map(|t| Track { origin, ..t }));
     on.arcs.extend(arcs.into_iter().map(|a| ArcTrack { origin, ..a }));

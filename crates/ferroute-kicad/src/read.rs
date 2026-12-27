@@ -355,6 +355,9 @@ impl Reader {
             self.warnings
                 .push(format!("zone {name:?} has no fill; refill in KiCad before routing"));
         }
+        if node.child("attr").is_some_and(|a| a.child("teardrop").is_some()) {
+            self.board.teardrops.push(u32::try_from(self.board.zones.len()).unwrap_or(u32::MAX));
+        }
         self.board.zones.push(zone);
         Ok(())
     }

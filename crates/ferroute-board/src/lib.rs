@@ -905,6 +905,10 @@ pub struct Board {
     /// defaults from the project file.
     #[serde(default)]
     pub policy: policy::RoutingPolicy,
+    /// Zones that are teardrops KiCad drew at trace ends (indices into [`Self::zones`]): they
+    /// go with their trace.
+    #[serde(default)]
+    pub teardrops: Vec<u32>,
     /// Copper removed by an explicit rip-up ([`ripup::ripup`]): the stored fills still hold
     /// its clearance cut-outs, which a refill may grow back into.
     #[serde(default)]

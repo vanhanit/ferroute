@@ -262,18 +262,18 @@ pub(crate) fn via_node(
 /// Replaces the `(filled_polygon ...)` children of the zones named by `edit.zone_fills`
 /// (indices into `Board::zones`, i.e. top-level copper zones in file order). Nothing else in
 /// the zone nodes is touched.
+/// Root-list positions of the copper zones, in the order of [`Board::zones`].
+fn copper_zone_nodes(root: &SExpr) -> Vec<usize> {
+    let zone = |c: &SExpr| c.head() == Some("zone") && c.child("keepout").is_none();
+    let items = root.items().unwrap_or(&[]).iter().enumerate();
+    items.filter(|(_, c)| zone(c)).map(|(i, _)| i).collect()
+}
+
 fn apply_zone_fills(root: &mut SExpr, board: &Board, edit: &BoardEdit) -> Result<(), KicadError> {
     if edit.zone_fills.is_empty() {
         return Ok(());
     }
-    let nodes: Vec<usize> = root
-        .items()
-        .unwrap_or(&[])
-        .iter()
-        .enumerate()
-        .filter(|(_, c)| c.head() == Some("zone") && c.child("keepout").is_none())
-        .map(|(i, _)| i)
-        .collect();
+    let nodes = copper_zone_nodes(root);
     if nodes.len() != board.zones.iter().filter(|z| !z.fixed).count() {
         return Err(KicadError::Format(
             "board does not match this document (copper zone count differs)".into(),
@@ -368,6 +368,11 @@ impl KicadDocument {
         }
         for v in &removed.vias {
             nodes.insert(self.via_nodes[v.idx()]);
+        }
+        let zones = copper_zone_nodes(&self.root);
+        for &z in &removed.teardrops {
+            let node = zones.get(z as usize);
+            nodes.insert(*node.ok_or_else(|| KicadError::Format("unknown teardrop".into()))?);
         }
         // A degenerate arc node is read as two pieces: both must be removed together.
         for (i, n) in self.track_nodes.iter().enumerate() {

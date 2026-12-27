@@ -72,6 +72,40 @@ fn no_scope_is_byte_identical_to_a_plain_edit() {
     assert_eq!(b.doc.to_kicad_string(), before);
 }
 
+/// KiCad demo `complex_hierarchy`: ripped traces left their teardrops behind, orphans that
+/// KiCad reported as unconnected and that stood in the way of other nets.
+#[test]
+fn teardrops_go_with_their_trace() {
+    let drop = |net: &str, x: i32, y: i32, id: &str| {
+        let pts = format!("(pts (xy {x} {y}) (xy {} {y}) (xy {x} {}))", x + 1, y + 1);
+        format!(
+            r#"(zone (net "{net}") (layer "F.Cu") (uuid "{id}") (attr (teardrop (type padvia)))
+  (connect_pads yes (clearance 0)) (min_thickness 0.0254) (fill yes) (polygon {pts})
+  (filled_polygon (layer "F.Cu") {pts})) "#
+        )
+    };
+    let plain = drop("B", 1, 4, "pour").replace("(attr (teardrop (type padvia)))", "");
+    // At the end of `s0` (A), of the locked trace of A, and of `s1` (B).
+    let zones = [drop("A", 1, 1, "d0"), plain, drop("A", 1, 5, "d1"), drop("B", 1, 4, "d2")];
+    let src = SRC.replace("  (gr_rect", &format!("  {}\n  (gr_rect", zones.concat()));
+    let mut kb = read_board(&src, &ReadOptions::default()).unwrap();
+    assert_eq!(kb.board.teardrops, [0, 2, 3]);
+    let some = ripup(&kb.board, &RipupScope::Nets(vec!["A".into()]));
+    assert_eq!(some.removed.teardrops, [0]);
+    let r = ripup(&kb.board, &RipupScope::All);
+    assert_eq!(r.removed.teardrops, [0, 3]);
+    assert!(r.board.zones[0].is_unfilled() && r.board.zones[0].net == NetId::NONE);
+    kb.doc
+        .apply_edit_removing(
+            &r.board,
+            &BoardEdit::default(),
+            &rm(&kb.board, &r.removed, &r.scope),
+            1,
+        )
+        .unwrap();
+    assert_eq!(uuid_of(&kb, "zone"), ["pour", "d1"]);
+}
+
 #[test]
 fn removed_nodes_are_gone_and_everything_else_is_byte_identical() {
     let mut kb = load();

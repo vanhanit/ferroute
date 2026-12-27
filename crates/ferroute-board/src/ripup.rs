@@ -106,6 +106,9 @@ pub struct RemovedItems {
     /// Indices into [`Board::arcs`].
     pub arcs: Vec<u32>,
     pub vias: Vec<ViaId>,
+    /// Teardrops left without their trace (indices into [`Board::zones`]).
+    #[serde(default)]
+    pub teardrops: Vec<u32>,
 }
 
 impl RemovedItems {
@@ -128,7 +131,38 @@ impl RemovedItems {
             tracks: ids(tracks).map(TrackId).collect(),
             arcs: ids(arcs).collect(),
             vias: ids(vias).map(ViaId).collect(),
+            teardrops: Vec::new(),
         }
+        .with_teardrops(board)
+    }
+
+    /// Also takes the teardrops these items leave behind: they touch a removed trace or via
+    /// of their net and no trace that stays.
+    #[must_use]
+    pub fn with_teardrops(mut self, board: &Board) -> Self {
+        let gone = |i: usize| self.tracks.contains(&TrackId(id32(i)));
+        let left_alone = |z: &crate::Zone| {
+            let drop = ferroute_geom::Hull::polygon(&z.outline.pts, 0);
+            let on = |net: NetId, layers: LayerSet, hull: &ferroute_geom::Hull| {
+                net == z.net && layers.intersects(z.layers) && hull.clearance_violated(&drop, 1)
+            };
+            let mut touches = [false; 2];
+            for (i, t) in board.tracks.iter().enumerate() {
+                touches[usize::from(gone(i))] |= on(t.net, LayerSet::single(t.layer), &t.hull());
+            }
+            for (i, a) in board.arcs.iter().enumerate() {
+                touches[usize::from(self.arcs.contains(&id32(i)))] |=
+                    a.hulls().iter().any(|h| on(a.net, LayerSet::single(a.layer), h));
+            }
+            for v in &self.vias {
+                let v = &board.vias[v.idx()];
+                touches[1] |= on(v.net, v.layers, &v.hull());
+            }
+            touches == [false, true]
+        };
+        let zone = |k: &u32| board.zones.get(*k as usize).is_some_and(left_alone);
+        self.teardrops = board.teardrops.iter().copied().filter(zone).collect();
+        self
     }
 
     /// `board` without these items.
@@ -155,6 +189,12 @@ impl RemovedItems {
         for v in &removed.vias {
             let v = &board.vias[v.idx()];
             out.vacated.push(Vacated { hull: v.hull(), layers: v.layers, net: v.net });
+        }
+        // Their place in the list stays, so that the other zones keep their indices.
+        for &z in &removed.teardrops {
+            let z = &mut out.zones[z as usize];
+            (z.net, z.layers) = (NetId::NONE, LayerSet::EMPTY);
+            z.fills.clear();
         }
         drop_indices(&mut out.tracks, &removed.tracks.iter().map(|t| t.idx()).collect::<Vec<_>>());
         drop_indices(&mut out.arcs, &removed.arcs.iter().map(|&a| a as usize).collect::<Vec<_>>());
@@ -199,6 +239,9 @@ impl RemovedItems {
         for v in &self.vias {
             let f = board.vias.get(v.idx()).map(|t| (t.net, t.locked, t.origin));
             check("via", v.idx(), f)?;
+        }
+        if self.clone().with_teardrops(board).teardrops != self.teardrops {
+            return Err("removal of a zone that is no teardrop of the removed copper".into());
         }
         Ok(())
     }
@@ -347,6 +390,7 @@ pub fn ripup_with(board: &Board, scope: &RipupScope, pours: PourNetPolicy) -> Ri
             removed.vias.push(ViaId(id32(i)));
         }
     }
+    let removed = removed.with_teardrops(board);
     let unmatched_patterns = set.map_or_else(Vec::new, |set| {
         set.unmatched(
             &board
