@@ -457,7 +457,8 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
         if pours_close_connections(cfg, board) {
             open::pours_first(board, own)?
         } else {
-            run_passes(board, own)?
+            let res = run_passes(board, own)?;
+            if res.windows_wait() { open::windows_after(board, own, res)? } else { res }
         }
     };
     if cfg.return_vias && !cfg.only_open && !deadline.expired() {
@@ -1133,11 +1134,11 @@ fn run_repaired(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, R
         "pour pass 0"
     );
     let result = |r: &PipelineResult| {
-        let again = if r.refill_disconnects { ": trying again" } else { "" };
+        let again = if r.refill_disconnects && !r.windows_wait() { ": trying again" } else { "" };
         result_line(r) + again
     };
     progress::step(|| result(&best));
-    if !best.refill_disconnects {
+    if !best.refill_disconnects || best.windows_wait() {
         return Ok(best);
     }
     let mut base = cfg.clone();
@@ -1226,7 +1227,7 @@ fn finish_refill(
     cfg: &PipelineConfig,
     first: PipelineResult,
 ) -> Result<PipelineResult, RouteError> {
-    if !first.refill_disconnects {
+    if !first.refill_disconnects || first.windows_wait() {
         return Ok(first);
     }
     if cfg.router.deadline.expired() {
@@ -1752,6 +1753,11 @@ fn run_once(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, Route
 }
 
 impl PipelineResult {
+    /// The window re-routes of its open connections are still to come ([`windows_wait`]).
+    fn windows_wait(&self) -> bool {
+        self.staged.as_ref().is_some_and(|s| s.windows_wait)
+    }
+
     /// Appends a note that stays the last one when the result is finished again.
     fn note_last(&mut self, note: String) {
         if let Some(s) = &mut self.staged {
@@ -1772,6 +1778,8 @@ struct Staged {
     rule_notes: Vec<String>,
     best: Candidate,
     rounds: u32,
+    /// The window re-routes of `best` wait until the pours are cut ([`windows_wait`]).
+    windows_wait: bool,
     /// Notes the caller added after finishing (kept last when finished again).
     trailing_notes: Vec<String>,
 }
@@ -1807,8 +1815,30 @@ fn pours_close_connections(cfg: &PipelineConfig, board: &Board) -> bool {
     cfg.refill_zones
         && connections(board) > LARGE_BOARD_CONNECTIONS
         && !board.tracks.is_empty()
-        && board.zones.iter().any(|z| z.is_refillable() && z.net != NetId::NONE)
+        && has_refillable_pour(board)
         && routed()
+}
+
+/// The same question for a large board from scratch, once it is routed: where much is still
+/// open, the windows would spend the time on it before the cut pours open more. Few open
+/// connections get their windows first, which leaves tidier copper.
+fn windows_wait(cfg: &PipelineConfig, best: &Candidate) -> bool {
+    let board = &best.placed;
+    let large = || connections(board) > LARGE_BOARD_CONNECTIONS;
+    let much_open = || {
+        let mut b = board.clone();
+        b.apply(&best.out.edit);
+        let c = ferroute_drc::connectivity::analyse(&b, &ferroute_drc::copper_items(&b));
+        c.connections_missing * MUCH_OPEN > c.connections_total
+    };
+    cfg.refill_zones && !cfg.only_open && has_refillable_pour(board) && large() && much_open()
+}
+
+/// Much of a board is open when more than one in this many connections is.
+const MUCH_OPEN: usize = 40;
+
+fn has_refillable_pour(board: &Board) -> bool {
+    board.zones.iter().any(|z| z.is_refillable() && z.net != NetId::NONE)
 }
 
 /// A board is partly routed once one in this many connections is complete.
@@ -2042,7 +2072,11 @@ fn stage(
     if router_full.pitch.is_none() && best.out.stats.pitch > 0 {
         router_full.pitch = Some(best.out.stats.pitch);
     }
-    if windows && !best.windowed && !best.out.failed.is_empty() {
+    let wait = windows
+        && obstacle_nets.is_empty()
+        && !best.out.failed.is_empty()
+        && windows_wait(cfg, &best);
+    if windows && !wait && !best.windowed && !best.out.failed.is_empty() {
         best.out = ferroute_router::window::improve_windows(&best.placed, &router_full, best.out)?;
     }
     if !best.out.failed.is_empty() {
@@ -2056,6 +2090,7 @@ fn stage(
         rule_notes,
         best,
         rounds,
+        windows_wait: wait,
         trailing_notes: Vec::new(),
     })
 }
@@ -2074,6 +2109,7 @@ fn finish(staged: Staged) -> Result<PipelineResult, RouteError> {
         mut best,
         rounds,
         trailing_notes,
+        ..
     } = staged;
     let (cfg, obstacle_nets) = (&cfg, obstacle_nets.as_slice());
     // The re-stitch passes route with the window re-routes off, like the nudge rounds.
@@ -2702,6 +2738,67 @@ mod tests {
         };
         assert_eq!(cut(0), BTreeSet::from([(1, LayerId(2))]));
         assert!(cut(1).is_empty(), "beside every supply pour");
+    }
+
+    /// 210 two-pad links on one layer over a ground plane, `walled` of them with no way.
+    fn large_board(walled: usize) -> Board {
+        use ferroute_board::builder::{BoardBuilder, mm, pt10};
+        use ferroute_board::{IslandRemoval, PadConnection, Zone, ZoneFill};
+        use ferroute_geom::{Polygon, Rect};
+        let mut b = BoardBuilder::new(mm(100), mm(50), 2);
+        for k in 0..210usize {
+            let at = |v: usize| i64::try_from(v).expect("small");
+            let (x, y) = (30 + 45 * at(k % 21), 30 + 45 * at(k / 21));
+            let net = b.net(&format!("N{k}"));
+            b.smd2(&format!("R{k}"), pt10(x, y), 0.0, net, net);
+            if k < walled {
+                b.keepout(Rect::new(pt10(x - 1, y - 12), pt10(x + 1, y + 12)), true, true);
+                b.keepout(Rect::new(pt10(x - 15, y + 7), pt10(x + 15, y + 12)), true, true);
+                b.keepout(Rect::new(pt10(x - 15, y - 12), pt10(x + 15, y - 7)), true, true);
+                b.keepout(Rect::new(pt10(x - 17, y - 12), pt10(x - 14, y + 12)), true, true);
+            }
+        }
+        let gnd = b.net("GND");
+        let mut board = b.build();
+        let outline = Polygon::from_rect(Rect::new(pt10(5, 5), pt10(995, 495)));
+        let layer = LayerId(1);
+        board.zones.push(Zone {
+            net: gnd,
+            layers: LayerSet::EMPTY.with(layer),
+            fills: vec![ZoneFill { layer, polys: vec![outline.clone()] }],
+            outline,
+            cutouts: Vec::new(),
+            clearance: 200_000,
+            min_thickness: 250_000,
+            priority: 0,
+            pad_connection: PadConnection::default(),
+            islands: IslandRemoval::default(),
+            yields: true,
+            fixed: false,
+            thermal_gap: 500_000,
+            thermal_bridge_width: 500_000,
+        });
+        board
+    }
+
+    #[test]
+    fn windows_wait_for_the_pours_where_much_is_open() {
+        let cfg = PipelineConfig {
+            router: RouterConfig { accel: ferroute_router::Accel::Cpu, ..RouterConfig::default() },
+            ..PipelineConfig::default()
+        };
+        let staged = |walled| stage(&large_board(walled), &cfg, &[]).expect("routes");
+        for (walled, wait) in [(0, false), (3, false), (8, true)] {
+            let s = staged(walled);
+            assert_eq!((s.best.out.failed.len(), s.windows_wait), (walled, wait));
+        }
+        let r = run(&large_board(8), &cfg).expect("runs");
+        assert!(r.metrics.drc_clean);
+        assert_eq!(r.metrics.connections_missing, 8);
+        // Without a pour there is nothing to wait for.
+        let mut bare = large_board(8);
+        bare.zones.clear();
+        assert!(!stage(&bare, &cfg, &[]).expect("routes").windows_wait);
     }
 
     #[test]

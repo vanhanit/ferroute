@@ -126,10 +126,29 @@ pub(super) fn pours_first(
     board: &Board,
     cfg: &PipelineConfig,
 ) -> Result<PipelineResult, RouteError> {
-    let mut res = windows_last(board, cfg, OldCopper::Stays)?;
+    let res = windows_last(board, cfg, OldCopper::Stays)?;
+    windows_again(board, cfg, res, MAX_WINDOW_STAGES - 1)
+}
+
+/// The window stages of an ordinary run whose routing left them for after the pours.
+pub(super) fn windows_after(
+    board: &Board,
+    cfg: &PipelineConfig,
+    res: PipelineResult,
+) -> Result<PipelineResult, RouteError> {
+    windows_again(board, cfg, res, MAX_WINDOW_STAGES)
+}
+
+/// Up to `stages` window stages from the finished board `res`.
+fn windows_again(
+    board: &Board,
+    cfg: &PipelineConfig,
+    mut res: PipelineResult,
+    stages: usize,
+) -> Result<PipelineResult, RouteError> {
     // Finishing cuts the pours round the new tracks, and that can leave a pad or an island of
     // them open again: the windows go on from the finished board while that closes anything.
-    for _ in 1..MAX_WINDOW_STAGES {
+    for _ in 0..stages {
         let open = res.metrics.connections_missing;
         if open == 0 || cfg.router.deadline.expired() {
             break;
