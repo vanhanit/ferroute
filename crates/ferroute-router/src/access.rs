@@ -597,12 +597,17 @@ const TAP_STEP: Coord = 1_000_000;
 /// Most taps kept per island, nearest to the net's other pads first.
 const MAX_TAPS: usize = 24;
 
+/// A way from a via to a lattice node: whether it has a short leg, its length, the node (on
+/// the lattice's first layer) and the path.
+type Way = (bool, u64, NodeIdx, Vec<Point>);
+
 /// Terminals on the traces an island of `net` already has: a stub leaves the centre-line of
 /// one of `tracks` (indices into `board`) square to it, on either side, and ends on the first
 /// lattice node clear of its copper. Whatever turns off there meets the trace at 90° and
 /// cannot run over it. `pads` are the island's pads, `goals` the places the net still has to
 /// reach. Feet that other copper of the net covers are left out. The island's `vias` are left
-/// along any axis at least 90° from the traces that end there.
+/// along any axis at least 90° from the traces that end there, with one 45° bend outside the
+/// via where the axis itself meets no lattice node.
 #[allow(clippy::too_many_arguments)]
 pub fn trace_terminals(
     board: &Board,
@@ -629,8 +634,8 @@ pub fn trace_terminals(
         let pads = own.map(|p| (None, board.pad(p).layers, board.pad_hull(p)));
         traces.chain(vias).chain(pads).collect()
     };
-    // (distance to the nearest goal, node, foot, layer index, side)
-    let mut cands: Vec<(u128, NodeIdx, Point, u32, Dir8)> = Vec::new();
+    // (distance to the nearest goal, node, path from the foot, layer index, side)
+    let mut cands: Vec<(u128, NodeIdx, Vec<Point>, u32, Dir8)> = Vec::new();
     for &k in tracks {
         let t = &board.tracks[k];
         let Some(l) = grid.layers.iter().position(|&x| x == t.layer) else { continue };
@@ -687,7 +692,7 @@ pub fn trace_terminals(
                     });
                 if free {
                     let far = goals.iter().map(|&g| (g - q).norm2()).min().unwrap_or(0);
-                    cands.push((far, node, foot, l, d));
+                    cands.push((far, node, vec![foot, q], l, d));
                 }
             }
         }
@@ -695,26 +700,26 @@ pub fn trace_terminals(
     for &k in vias {
         let v = &board.vias[k];
         let clear = v.diameter / 2 + r + 1;
-        // Closest lattice node outside the via on each of its axes.
-        let mut axes = [None::<(u128, u32, u32)>; 8];
+        // Per axis, the ways to the lattice nodes around, best first.
+        let mut axes: [Vec<Way>; 8] = Default::default();
         let around = Rect::new(v.pos, v.pos).inflate(clear + 2 * grid.pitch);
         let Some((i0, j0, i1, j1)) = grid.index_range(around) else { continue };
-        for j in j0..=j1 {
-            for i in i0..=i1 {
-                let leg = grid.pos_ij(i, j) - v.pos;
-                let Some(d) = Dir8::from_vector(leg) else { continue };
-                let far = leg.norm2();
-                let nearer = axes[d.index()].is_none_or(|(b, ..)| far < b);
-                if far >= u128::from(clear.unsigned_abs()).pow(2) && nearer {
-                    axes[d.index()] = Some((far, i, j));
+        let outside = |p: Point| (p - v.pos).norm2() >= u128::from(clear.unsigned_abs()).pow(2);
+        for (j, i) in (j0..=j1).flat_map(|j| (i0..=i1).map(move |i| (j, i))) {
+            let q = grid.pos_ij(i, j);
+            if !outside(q) {
+                continue;
+            }
+            for path in octilinear_paths(v.pos, q).into_iter().filter(|p| outside(p[1])) {
+                if let Some(d) = Dir8::from_vector(path[1] - v.pos) {
+                    let kink = stub_shape(&path, grid.pitch).1;
+                    axes[d.index()].push((kink, path_len(&path), grid.idx(i, j, 0), path));
                 }
             }
         }
+        axes.iter_mut().for_each(|ways| ways.sort_unstable());
         for (l, &layer) in (0u32..).zip(&grid.layers).filter(|(_, l)| v.layers.contains(**l)) {
             for d in Dir8::ALL {
-                let Some((_, i, j)) = axes[d.index()] else { continue };
-                let (node, q) = (grid.idx(i, j, l), grid.pos_ij(i, j));
-                let body = Hull::capsule(v.pos, q, r);
                 let square = |t: &ferroute_board::Track| {
                     let away = match v.pos {
                         p if p == t.start => t.end - t.start,
@@ -723,17 +728,26 @@ pub fn trace_terminals(
                     };
                     Dir8::from_vector(away).is_some_and(|a| a.turn(d) >= 2)
                 };
-                let free = allows(leg.node[node as usize], net)
-                    && allows(obs.classify_track(&body, layer, &cp.geom), net)
-                    && !copper.iter().any(|(o, on, h)| {
-                        on.contains(layer)
-                            && h.clearance_violated(&body, 0)
-                            && !o.is_some_and(|o| square(&board.tracks[o]))
-                            && !(o.is_none() && *h == v.hull())
-                    });
-                if free {
+                let free = |path: &[Point]| {
+                    path.windows(2).enumerate().all(|(leg, w)| {
+                        let body = Hull::capsule(w[0], w[1], r);
+                        allows(obs.classify_track(&body, layer, &cp.geom), net)
+                            && !copper.iter().any(|(o, on, h)| {
+                                on.contains(layer)
+                                    && h.clearance_violated(&body, 0)
+                                    && !(leg == 0 && o.is_some_and(|o| square(&board.tracks[o])))
+                                    && !(leg == 0 && o.is_none() && *h == v.hull())
+                            })
+                    })
+                };
+                let way = axes[d.index()].iter().find_map(|(_, _, node, path)| {
+                    let node = grid.on_layer(*node, l);
+                    (allows(leg.node[node as usize], net) && free(path)).then_some((node, path))
+                });
+                if let Some((node, path)) = way {
+                    let q = grid.pos(node);
                     let far = goals.iter().map(|&g| (g - q).norm2()).min().unwrap_or(0);
-                    cands.push((far, node, v.pos, l, d));
+                    cands.push((far, node, path.clone(), l, d));
                 }
             }
         }
@@ -743,10 +757,13 @@ pub fn trace_terminals(
     cands.truncate(MAX_TAPS);
     let reach = stub_reach(plan, cp, obs.rules.hole_clearance);
     let mut out = Vec::new();
-    for (_, node, foot, l, dir) in cands {
-        let seg = Segment::new(foot, grid.pos(node));
+    for (_, node, path, l, dir) in cands {
+        let segs: Vec<Segment> = path.windows(2).map(|w| Segment::new(w[0], w[1])).collect();
         let mut reserved = Vec::new();
-        if let Some((a0, b0, a1, b1)) = grid.index_range(seg.bbox().inflate(reach)) {
+        for &seg in &segs {
+            let Some((a0, b0, a1, b1)) = grid.index_range(seg.bbox().inflate(reach)) else {
+                continue;
+            };
             for j in b0..=b1 {
                 for i in a0..=a1 {
                     if point_segment_dist_lt(grid.pos_ij(i, j), seg, reach) {
@@ -757,10 +774,12 @@ pub fn trace_terminals(
         }
         reserved.sort_unstable();
         reserved.dedup();
-        let (keepout_nodes, keepout_edges) = stub_keepout(grid, l, node, &[seg], r);
+        let (keepout_nodes, keepout_edges) = stub_keepout(grid, l, node, &segs, r);
         let id = u32::try_from(stubs.len()).unwrap_or(u32::MAX);
+        let (bend, kink) = stub_shape(&path, grid.pitch);
+        let heading = Dir8::from_vector(path[path.len() - 2] - path[path.len() - 1]);
         stubs.push(Stub {
-            path: vec![foot, grid.pos(node)],
+            path,
             layer: grid.layers[l as usize],
             reserved,
             node,
@@ -771,15 +790,15 @@ pub fn trace_terminals(
             dir,
             keepout_nodes,
             keepout_edges,
-            bend: 0,
-            kink: false,
+            bend,
+            kink,
             via_radius: 0,
             tap: true,
             entry: Entry::Middle,
             capped: false,
             neck: None,
         });
-        out.push(Terminal { node, stub: Some(id), heading: Some(dir.opposite()) });
+        out.push(Terminal { node, stub: Some(id), heading });
     }
     out
 }
