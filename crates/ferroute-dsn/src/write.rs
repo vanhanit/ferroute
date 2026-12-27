@@ -3,6 +3,7 @@
 
 use crate::DsnError;
 use ferroute_board::constraints::required_width;
+use ferroute_board::regions::{MASK_OPENING, RuleKeepout};
 use ferroute_board::{Board, LayerId, LayerSet, NetId, Origin, PadShape};
 use ferroute_geom::{Angle, Coord, Point, Polygon};
 use std::collections::BTreeMap;
@@ -228,8 +229,10 @@ pub fn write_dsn(board: &Board, out: &mut dyn std::io::Write) -> Result<(), DsnE
             .unwrap_or(());
         }
     }
-    // `disallow` rules: DSN has no per-net keep-out, so a rule for some nets bars all.
-    for k in &board.rule_keepouts {
+    // `disallow` rules: DSN has no per-net keep-out, so a rule for some nets bars all. A mask
+    // opening with copper in it is left out, or its own net could not reach that copper.
+    let mask = |k: &RuleKeepout| k.rule == MASK_OPENING && k.nets.is_some();
+    for k in board.rule_keepouts.iter().filter(|k| !mask(k)) {
         let kind = match (k.items.tracks, k.items.vias) {
             (true, true) => "keepout",
             (true, false) => "wire_keepout",

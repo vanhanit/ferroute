@@ -9,7 +9,7 @@ use crate::pad::{build_shape, offset_shape, shape_offset};
 use crate::sexpr::SExpr;
 use crate::util::{circumscribed_polygon, float, mm, same_angle};
 use ferroute_board::constraints::{Dielectric, Stackup};
-use ferroute_board::regions::{NamedArea, PartCopper};
+use ferroute_board::regions::{MaskOpening, NamedArea, PartCopper};
 use ferroute_board::{
     ArcTrack, Board, Drill, Footprint, FootprintId, IslandRemoval, Keepout, LayerId, LayerSet,
     Mobility, Net, NetId, Origin, Pad, PadConnection, PadId, Placement, Side, Track, Via, ViaKind,
@@ -44,6 +44,7 @@ pub(crate) struct Parsed {
     /// Root-list index of the source node of every `Board::vias` entry.
     pub via_nodes: Vec<usize>,
     pub warnings: Vec<String>,
+    pub mask_openings: Vec<MaskOpening>,
 }
 
 struct Reader {
@@ -57,6 +58,7 @@ struct Reader {
     /// Copper graphics as fixed zones; appended after the file's pours so zone indices
     /// of `(zone ...)` nodes stay positional.
     fixed_zones: Vec<Zone>,
+    mask_openings: Vec<MaskOpening>,
 }
 
 fn is_locked(node: &SExpr) -> bool {
@@ -416,6 +418,25 @@ impl Reader {
         Ok(())
     }
 
+    /// A shape on a solder-mask layer lays the copper below it bare.
+    fn read_mask_opening(
+        &mut self,
+        node: &SExpr,
+        pl: Option<Placement>,
+        owner: Option<FootprintId>,
+    ) -> Result<(), KicadError> {
+        let names = ["layer", "layers"].iter().filter_map(|k| node.child(k));
+        let names: Vec<&str> = names.flat_map(|n| (1..).map_while(|i| n.atom(i))).collect();
+        let last = LayerId(u8::try_from(self.layers.copper.len()).unwrap_or(1).saturating_sub(1));
+        for (mask, layer) in [("F.Mask", LayerId(0)), ("B.Mask", last)] {
+            if names.contains(&mask) || names.contains(&"*.Mask") {
+                let polys = copper_polygons(node, pl)?;
+                self.mask_openings.push(MaskOpening { polys, layer, owner });
+            }
+        }
+        Ok(())
+    }
+
     #[allow(clippy::too_many_lines)]
     fn read_footprint(&mut self, node: &SExpr) -> Result<(), KicadError> {
         let lib_id = node.atom(1).unwrap_or("").to_owned();
@@ -480,6 +501,7 @@ impl Reader {
                 }
                 _ if is_copper_graphic(h) => {
                     self.read_copper_graphic(g, Some(placement), &reference)?;
+                    self.read_mask_opening(g, Some(placement), Some(id))?;
                 }
                 _ => {}
             }
@@ -885,6 +907,7 @@ pub(crate) fn parse_board(root: &SExpr) -> Result<Parsed, KicadError> {
         board: Board::default(),
         edge: EdgeBuilder::default(),
         fixed_zones: Vec::new(),
+        mask_openings: Vec::new(),
     };
     // Net table (KiCad <= 9). Items reference it by code.
     let mut table: BTreeMap<i64, String> = BTreeMap::new();
@@ -937,6 +960,7 @@ pub(crate) fn parse_board(root: &SExpr) -> Result<Parsed, KicadError> {
                     }
                 } else if is_copper_graphic(h) {
                     r.read_copper_graphic(child, None, "")?;
+                    r.read_mask_opening(child, None, None)?;
                 }
             }
             _ => {}
@@ -982,5 +1006,6 @@ pub(crate) fn parse_board(root: &SExpr) -> Result<Parsed, KicadError> {
         arc_nodes,
         via_nodes,
         warnings: r.warnings,
+        mask_openings: r.mask_openings,
     })
 }

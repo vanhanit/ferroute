@@ -5,17 +5,46 @@ mod common;
 
 use common::{load, mm};
 use ferroute_board::{LayerId, NetId, Zone};
-use ferroute_geom::{Point, Polygon};
+use ferroute_geom::{Hull, Point, Polygon};
 use ferroute_kicad::{KicadBoard, ReadOptions, read_board, write_new_board};
 
 const LAYERS: &str = r#"(layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))"#;
 const RECT: &str = r#"(gr_rect (start 0 0) (end 40 40) (layer "Edge.Cuts") (width 0.1))"#;
 
-fn read(extra: &str) -> KicadBoard {
-    let src = format!(
+fn board(extra: &str) -> String {
+    format!(
         "(kicad_pcb (version 20211014) (generator pcbnew) (general (thickness 1.6)) (paper \"A4\") {LAYERS} (net 0 \"\") (net 1 \"GND\") {extra} {RECT})"
-    );
-    read_board(&src, &ReadOptions::default()).unwrap()
+    )
+}
+
+fn read(extra: &str) -> KicadBoard {
+    read_board(&board(extra), &ReadOptions::default()).unwrap()
+}
+
+#[test]
+fn a_mask_opening_admits_only_the_nets_it_already_lays_bare() {
+    let opening = |x: f64, layer: &str| {
+        format!(
+            "(gr_rect (start {x} 10) (end {} 14) (layer \"{layer}\") (width 0) (fill solid))",
+            x + 4.0
+        )
+    };
+    let gnd = "(segment (start 12 5) (end 12 20) (width 0.3) (layer \"F.Cu\") (net 1))";
+    let more = "(net 2 \"A\")";
+    let src = format!("{more} {gnd} {} {}", opening(10.0, "F.Mask"), opening(20.0, "B.Mask"));
+    let b = read(&src).board;
+    let (g, a) = (b.net_by_name("GND").unwrap(), b.net_by_name("A").unwrap());
+    let at = |x: f64| Hull::disk(pt(x, 12.0), mm(0.1));
+    let (front, back) = (LayerId(0), LayerId(1));
+    assert!(!b.bars_track(g, front, &at(11.0)) && b.bars_track(a, front, &at(11.0)));
+    assert!(!b.bars_track(a, back, &at(11.0)), "the other side stays covered");
+    assert!(b.bars_track(g, back, &at(21.0)), "nothing may lie in an empty opening");
+    assert!(b.bars_via(a, b.all_layers(), &at(21.0)) && !b.bars_track(a, back, &at(30.0)));
+
+    let off =
+        r#"{"board":{"design_settings":{"rule_severities":{"solder_mask_bridge":"ignore"}}}}"#;
+    let opts = ReadOptions { project_json: Some(off.into()), ..ReadOptions::default() };
+    assert!(read_board(&board(&src), &opts).unwrap().board.rule_keepouts.is_empty());
 }
 
 fn covers(z: &Zone, layer: u8, p: Point) -> bool {

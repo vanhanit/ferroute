@@ -388,6 +388,86 @@ fn keepouts_of(
     Ok(out)
 }
 
+/// The name [`Board::rule_keepouts`] made from solder-mask openings carry.
+pub const MASK_OPENING: &str = "solder-mask opening";
+
+/// An opening drawn on a solder-mask layer (a pad's own opening is not one).
+#[derive(Clone, Debug)]
+pub struct MaskOpening {
+    pub polys: Vec<Polygon>,
+    /// The outer copper layer it lays bare.
+    pub layer: LayerId,
+    /// The footprint it is drawn in.
+    pub owner: Option<FootprintId>,
+}
+
+/// Copper of two nets in one mask opening is a solder bridge (KiCad: `solder_mask_bridge`).
+/// An opening therefore bars tracks and vias of every net that has no pad, copper or pour
+/// in it yet.
+pub fn keep_out_of_openings(board: &mut Board, openings: &[MaskOpening], severity: Severity) {
+    if severity.is_suppressed() {
+        return;
+    }
+    let mut out = Vec::new();
+    for o in openings {
+        let Some(bb) = o.polys.iter().filter_map(Polygon::bbox).reduce(Rect::union) else {
+            continue;
+        };
+        let on = |layers: LayerSet, h: &Hull| {
+            layers.contains(o.layer)
+                && h.bbox().intersects(bb)
+                && o.polys.iter().any(|p| p.hull_violates(h, 0))
+        };
+        let pads: Vec<(NetId, Hull)> = (0..board.pads.len())
+            .map(|i| PadId(u32::try_from(i).unwrap_or(u32::MAX)))
+            .map(|id| (board.pad(id), board.pad_hull(id)))
+            .filter(|(p, h)| on(p.layers, h))
+            .map(|(p, h)| (p.net, h))
+            .collect();
+        let tracks = board.tracks.iter().filter(|t| on(LayerSet::single(t.layer), &t.hull()));
+        let arcs = board
+            .arcs
+            .iter()
+            .filter(|a| a.hulls().iter().any(|h| on(LayerSet::single(a.layer), h)));
+        let vias = board.vias.iter().filter(|v| on(v.layers, &v.hull()));
+        let pours = board.zones.iter().filter(|z| {
+            z.layers.contains(o.layer) && o.polys.iter().any(|p| p.intersects(&z.outline))
+        });
+        let bare: BTreeSet<NetId> = pads
+            .iter()
+            .map(|p| p.0)
+            .chain(tracks.map(|t| t.net))
+            .chain(arcs.map(|a| a.net))
+            .chain(vias.map(|v| v.net))
+            .chain(pours.map(|z| z.net))
+            .collect();
+        let nets = (!bare.is_empty()).then(|| {
+            let ids = (1..board.nets.len()).map(|i| NetId(u32::try_from(i).unwrap_or(u32::MAX)));
+            ids.filter(|n| !bare.contains(n)).collect::<Vec<_>>()
+        });
+        // The pad's clearance keeps other nets out of an opening that only frames the pad.
+        let framed = |p: &Polygon| {
+            pads.iter().any(|(net, h)| {
+                let c = board.rules.class_of(board, *net).clearance;
+                *net != NetId::NONE
+                    && p.pts.iter().all(|&q| h.clearance_violated(&Hull::disk(q, 0), c))
+            })
+        };
+        out.extend(o.polys.iter().filter(|p| !framed(p)).map(|p| RuleKeepout {
+            rule: MASK_OPENING.into(),
+            severity,
+            area: p.clone(),
+            holes: Vec::new(),
+            layers: LayerSet::single(o.layer),
+            items: DisallowItems { tracks: true, vias: true, pads: true, footprints: false },
+            nets: nets.clone(),
+            owner: o.owner,
+            routing_only: false,
+        }));
+    }
+    board.rule_keepouts.extend(out);
+}
+
 /// Clearance rules about a place (`A.insideCourtyard('T1')`: 2 mm) that ask for more than
 /// twice the net classes' clearance would close the board if every net kept that distance
 /// everywhere. Nets without a pad there stay out of the place instead, and only those with

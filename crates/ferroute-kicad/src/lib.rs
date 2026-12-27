@@ -93,6 +93,8 @@ pub fn read_board(src: &str, opts: &ReadOptions) -> Result<KicadBoard, KicadErro
         rules_warnings = parsed.warnings;
         rules_warnings.extend(ferroute_board::regions::compile_disallow(&mut board));
     }
+    let bridges = project::mask_bridge_severity(opts.project_json.as_deref());
+    ferroute_board::regions::keep_out_of_openings(&mut board, &parsed.mask_openings, bridges);
     let doc = KicadDocument::new(
         root,
         parsed.version,

@@ -16,6 +16,7 @@
 //!   `min_through_hole_diameter`.
 
 use crate::KicadError;
+use ferroute_board::custom::Severity;
 use ferroute_board::policy::ClassPairRules;
 use ferroute_board::rules::{DEFAULT_MICROVIA_DIAMETER, DEFAULT_MICROVIA_DRILL};
 use ferroute_board::{Board, NetClass};
@@ -47,6 +48,16 @@ fn class_pair_rules(
 }
 
 use ferroute_board::glob;
+
+/// What the project makes of copper of two nets in one solder-mask opening.
+pub(crate) fn mask_bridge_severity(json: Option<&str>) -> Severity {
+    let v: Option<Value> = json.and_then(|j| serde_json::from_str(j).ok());
+    v.as_ref()
+        .and_then(|v| v.pointer("/board/design_settings/rule_severities/solder_mask_bridge"))
+        .and_then(Value::as_str)
+        .and_then(Severity::from_keyword)
+        .unwrap_or_default()
+}
 
 /// Fills `board.rules` (net classes, board-level minima) and each net's class from the
 /// contents of a `.kicad_pro` file.
@@ -187,6 +198,7 @@ pub fn read_project_rules(json: &str, board: &mut Board) -> Result<(), KicadErro
     board.rules.classes = classes;
     class_pairs.retain(|c| c.width.is_some() || c.gap.is_some() || c.via_gap.is_some());
     board.policy.class_pairs = class_pairs;
+    ferroute_board::autopair::admit_narrow_pair_gaps(board);
     Ok(())
 }
 
