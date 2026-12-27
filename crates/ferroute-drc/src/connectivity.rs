@@ -105,26 +105,18 @@ pub fn analyse(board: &Board, items: &[CopperItem]) -> Connectivity {
     for (a, b) in crate::zones::fill_links(board, items) {
         uf.union(a, b);
     }
-    // Pads of the same footprint with the same number are internally connected in
-    // KiCad (e.g. thermal pads split into several pads). Join them.
-    let mut by_fp_num: Vec<((u32, &str, NetId), u32)> = items
-        .iter()
-        .enumerate()
-        .filter_map(|(k, it)| match it.item {
-            ItemRef::Pad(p) => {
-                let pad = board.pad(p);
-                Some((
-                    (pad.footprint.0, pad.number.as_str(), pad.net),
-                    u32::try_from(k).unwrap_or(u32::MAX),
-                ))
+    if board.footprints.iter().any(|f| !f.jumpers.is_empty()) {
+        let item_of: std::collections::BTreeMap<_, u32> = (0u32..)
+            .zip(items)
+            .filter_map(|(k, it)| match it.item {
+                ItemRef::Pad(p) => Some((p, k)),
+                _ => None,
+            })
+            .collect();
+        for w in board.footprints.iter().flat_map(|f| &f.jumpers).flat_map(|g| g.windows(2)) {
+            if let (Some(&a), Some(&b)) = (item_of.get(&w[0]), item_of.get(&w[1])) {
+                uf.union(a, b);
             }
-            _ => None,
-        })
-        .collect();
-    by_fp_num.sort_unstable();
-    for w in by_fp_num.windows(2) {
-        if w[0].0 == w[1].0 && w[0].0.2 != NetId::NONE && !w[0].0.1.is_empty() {
-            uf.union(w[0].1, w[1].1);
         }
     }
 

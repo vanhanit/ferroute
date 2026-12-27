@@ -266,6 +266,15 @@ fn footprint_node(board: &Board, fp: &Footprint, ids: &mut Ids) -> SExpr {
             ],
         ));
     }
+    if !fp.jumpers.is_empty() {
+        let group = |g: &Vec<ferroute_board::PadId>| {
+            let mut names: Vec<&str> = g.iter().map(|&p| board.pad(p).number.as_str()).collect();
+            names.sort_unstable();
+            names.dedup();
+            SExpr::List(names.into_iter().map(SExpr::quoted).collect())
+        };
+        v.push(node("jumper_pad_groups", fp.jumpers.iter().map(group).collect()));
+    }
     for &pid in &fp.pads {
         v.push(pad_node(board, fp, board.pad(pid), ids));
     }

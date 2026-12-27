@@ -449,3 +449,31 @@ fn solder_mask_margins_are_read() {
     let none = read("").board;
     assert_eq!((none.mask.margin, none.mask.min_width), (0, 0));
 }
+
+/// Pads of one part that share a number are joined inside it only where the footprint says
+/// so; groups of pads can be named as well (KiCad 10).
+#[test]
+fn pads_joined_inside_a_part() {
+    let jumpers = |extra: &str| {
+        let pads: String = [("1", 0), ("1", 2), ("2", 4), ("3", 6)]
+            .iter()
+            .map(|(n, x)| {
+                format!(
+                    r#"(pad "{n}" smd rect (at {x} 0) (size 1 1) (layers "F.Cu") (net 1 "N1"))"#
+                )
+            })
+            .collect();
+        let kb = read(&format!(r#"(footprint "L:X" (layer "F.Cu") (at 5 5) {extra} {pads})"#));
+        let again =
+            read_board(&ferroute_kicad::write_new_board(&kb.board, 1), &ReadOptions::default());
+        let groups = |b: &Board| -> Vec<Vec<u32>> {
+            b.footprints[0].jumpers.iter().map(|g| g.iter().map(|p| p.0).collect()).collect()
+        };
+        assert_eq!(groups(&again.unwrap().board), groups(&kb.board), "written and read again");
+        groups(&kb.board)
+    };
+    assert!(jumpers("").is_empty());
+    assert!(jumpers("(duplicate_pad_numbers_are_jumpers no)").is_empty());
+    assert_eq!(jumpers("(duplicate_pad_numbers_are_jumpers yes)"), [vec![0, 1]]);
+    assert_eq!(jumpers(r#"(jumper_pad_groups ("2" "3"))"#), [vec![2, 3]]);
+}

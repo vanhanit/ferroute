@@ -124,6 +124,7 @@ impl BoardBuilder {
             has_courtyard: true,
             courtyard_exact: true,
             pads: pad_ids,
+            jumpers: Vec::new(),
             zone_connect: None,
             thermal_gap: None,
             thermal_bridge_width: None,

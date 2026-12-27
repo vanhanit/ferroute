@@ -307,3 +307,20 @@ fn footprints_without_a_drawn_courtyard_never_overlap() {
     board.footprints[1].has_courtyard = false;
     assert!(check_courtyards(&board).is_empty());
 }
+
+/// Two pads that share a number still need copper between them, unless the part joins them.
+#[test]
+fn pads_with_one_number_are_not_joined_by_it() {
+    let mut b = BoardBuilder::new(mm(30), mm(20), 2);
+    let a = b.net("A");
+    b.smd2("SW1", pt10(100, 50), 0.0, a, a);
+    let mut board = b.build();
+    let pads = board.footprints[0].pads.clone();
+    for p in &pads {
+        board.pads[p.idx()].number = "1".into();
+    }
+    let missing = |b: &Board| check(b, &DrcConfig::default()).connectivity.connections_missing;
+    assert_eq!(missing(&board), 1);
+    board.footprints[0].jumpers = vec![pads];
+    assert_eq!(missing(&board), 0, "a jumper");
+}

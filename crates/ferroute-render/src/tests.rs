@@ -44,6 +44,7 @@ fn test_board() -> Board {
         has_courtyard: true,
         courtyard_exact: true,
         pads: vec![PadId(0), PadId(1), PadId(2)],
+        jumpers: Vec::new(),
         zone_connect: None,
         thermal_gap: None,
         thermal_bridge_width: None,

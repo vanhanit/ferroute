@@ -226,6 +226,10 @@ pub struct Footprint {
     #[serde(default)]
     pub courtyard_exact: bool,
     pub pads: Vec<PadId>,
+    /// Pads joined inside the part (jumpers): traces to one pad of a group reach them all.
+    /// Pads that merely share a number are not joined.
+    #[serde(default)]
+    pub jumpers: Vec<Vec<PadId>>,
     /// Footprint-level zone connection override (`(zone_connect N)`); pads inherit it.
     #[serde(default)]
     pub zone_connect: Option<PadConnection>,

@@ -532,6 +532,7 @@ impl Reader {
             self.read_zone(z, Some(id), &reference)?;
         }
 
+        let jumpers = self.jumpers(node, &pad_ids);
         self.board.footprints.push(Footprint {
             reference,
             lib_id,
@@ -544,12 +545,35 @@ impl Reader {
             has_courtyard,
             courtyard_exact,
             pads: pad_ids,
+            jumpers,
             zone_connect: zone_connect_of(node),
             thermal_gap: opt_mm(node, "thermal_gap")?,
             thermal_bridge_width: opt_mm(node, "thermal_width")?,
         });
         self.tie_copper(node, id, first_graphic);
         Ok(())
+    }
+
+    /// The pads KiCad takes for joined inside the part: those of a `jumper_pad_groups` group,
+    /// and those with the same number where `duplicate_pad_numbers_are_jumpers` says so.
+    fn jumpers(&self, node: &SExpr, pads: &[PadId]) -> Vec<Vec<PadId>> {
+        let number = |p: PadId| self.board.pad(p).number.as_str();
+        let named = node.child("jumper_pad_groups").and_then(SExpr::items).unwrap_or_default();
+        let mut names: Vec<Vec<&str>> = named
+            .iter()
+            .filter_map(SExpr::items)
+            .map(|g| g.iter().filter_map(SExpr::text).collect())
+            .collect();
+        let duplicates = node.child("duplicate_pad_numbers_are_jumpers");
+        if duplicates.and_then(|d| d.atom(1)) == Some("yes") {
+            let all: std::collections::BTreeSet<&str> = pads.iter().map(|&p| number(p)).collect();
+            names.extend(all.into_iter().filter(|n| !n.is_empty()).map(|n| vec![n]));
+        }
+        names
+            .iter()
+            .map(|g| pads.iter().copied().filter(|&p| g.contains(&number(p))).collect::<Vec<_>>())
+            .filter(|g| g.len() > 1)
+            .collect()
     }
 
     /// Records the copper graphics of footprint `id` (fixed zones from `first` on) and the
