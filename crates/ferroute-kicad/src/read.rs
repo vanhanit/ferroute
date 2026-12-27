@@ -971,6 +971,7 @@ pub(crate) fn parse_board(root: &SExpr) -> Result<Parsed, KicadError> {
     } else if let Some(t) = general_t {
         board.stackup.board_thickness = t;
     }
+    ferroute_board::policy::open_bare_outer_layers(&mut board);
     board.validate().map_err(|e| KicadError::Format(e.to_string()))?;
     Ok(Parsed {
         board,

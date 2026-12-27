@@ -247,6 +247,21 @@ pub fn plane_layers(board: &Board) -> Vec<PlaneLayer> {
     out
 }
 
+/// Lets traces onto the outer layers that are declared `power` but carry no plane. KiCad
+/// attaches no meaning to the type, and an outer layer holds parts and their fan-out. An
+/// inner one stays closed: its pours may be drawn later.
+pub fn open_bare_outer_layers(board: &mut Board) {
+    let planes = plane_layers(board);
+    let last = board.layer_count().saturating_sub(1);
+    for l in [0, last] {
+        if let Some(c) = board.copper_layers.get_mut(usize::from(l))
+            && !planes.iter().any(|p| p.layer == LayerId(l))
+        {
+            c.routable = true;
+        }
+    }
+}
+
 fn routable_layers(board: &Board) -> LayerSet {
     board
         .copper_layers
@@ -590,6 +605,20 @@ mod tests {
         board.copper_layers[3].routable = false; // `(31 "B.Cu" power)`
         let layers: Vec<LayerId> = plane_layers(&board).iter().map(|p| p.layer).collect();
         assert_eq!(layers, vec![LayerId(1), LayerId(2), LayerId(3)]);
+    }
+
+    /// `complex_hierarchy` of KiCad's demos: `(0 "F.Cu" power)` with traces and no pour.
+    #[test]
+    fn an_outer_power_layer_without_a_plane_takes_traces() {
+        let (mut board, gnd, _, sig) = planes();
+        for l in [0, 1, 3] {
+            board.copper_layers[l].routable = false;
+        }
+        board.zones.push(zone(gnd, 3, 40, 20));
+        open_bare_outer_layers(&mut board);
+        let routable: Vec<bool> = board.copper_layers.iter().map(|c| c.routable).collect();
+        assert_eq!(routable, [true, false, true, false]);
+        assert!(allowed_layers(&board, sig).contains(LayerId(0)));
     }
 
     #[test]
