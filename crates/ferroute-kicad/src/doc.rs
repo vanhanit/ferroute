@@ -427,7 +427,7 @@ impl KicadDocument {
             .position(|c| {
                 matches!(
                     c.head(),
-                    Some("zone" | "group" | "generator" | "embedded_fonts" | "embedded_files")
+                    Some("zone" | "group" | "generated" | "embedded_fonts" | "embedded_files")
                 )
             })
             .unwrap_or(items.len())

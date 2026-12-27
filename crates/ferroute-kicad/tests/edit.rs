@@ -2,12 +2,13 @@
 mod common;
 
 use common::{fp_id, load, mm, near};
+use ferroute_board::ripup::{RipupScope, ripup};
 use ferroute_board::{
     Board, BoardEdit, FootprintMove, LayerId, LayerSet, Mobility, NetId, Origin, Placement, Track,
     Via,
 };
 use ferroute_geom::{Angle, Point};
-use ferroute_kicad::{ReadOptions, read_board};
+use ferroute_kicad::{ReadOptions, Removal, read_board};
 
 fn movable(b: &mut Board, refs: &[&str]) {
     for r in refs {
@@ -529,4 +530,23 @@ fn via_in_pad_follows_moved_footprints() {
     let mut doc = kb.doc;
     doc.apply_edit(&board, &edit, 7).unwrap();
     assert_eq!(doc.to_kicad_string().matches("(capping yes)").count(), 1);
+}
+
+/// KiCad reads a board from top to bottom: copper before the layer and net tables loses its net.
+/// A board without traces (new, or after a full rip-up) had them written after `version`.
+#[test]
+fn first_traces_follow_the_tables_and_footprints() {
+    for name in ["legacy_v9_numeric.kicad_pcb", "demo_2layer.kicad_pcb"] {
+        let mut kb = load(name);
+        let scope = RipupScope::All;
+        let r = ripup(&kb.board, &scope);
+        let rm = Removal { original: &kb.board, removed: &r.removed, scope: &scope };
+        let edit = arc_edit(kb.board.net_by_name("GND").unwrap());
+        kb.doc.apply_edit_removing(&r.board, &edit, &rm, 1).unwrap();
+        let text = kb.doc.to_kicad_string();
+        let first = text.find("\n\t(arc").expect("the new arc");
+        for before in ["\n\t(generator ", "\n\t(layers", "\n\t(setup", "\n\t(footprint"] {
+            assert!(text.rfind(before).expect(before) < first, "{name}: {before}");
+        }
+    }
 }
