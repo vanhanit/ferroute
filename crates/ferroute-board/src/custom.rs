@@ -407,6 +407,16 @@ impl Cond {
         }
     }
 
+    /// Calls `f` for every place the condition names.
+    pub(crate) fn each_place<'a>(&'a self, f: &mut impl FnMut(SpatialFn, &'a str)) {
+        match self {
+            Self::And(v) | Self::Or(v) => v.iter().for_each(|c| c.each_place(f)),
+            Self::Not(c) => c.each_place(f),
+            Self::Spatial { what, pattern, .. } => f(*what, pattern),
+            _ => {}
+        }
+    }
+
     /// `true` when the condition looks at more than the items' nets and layers: their kind,
     /// their part or their place.
     #[must_use]

@@ -12,15 +12,16 @@
 use crate::grid::{FORWARD, Grid, NodeIdx};
 use crate::vspan::ViaModel;
 use ferroute_board::custom::{ConstraintKind, ItemCtx, ItemType};
-use ferroute_board::regions::{RuleKeepout, TrackDues};
+use ferroute_board::regions::{RuleKeepout, Spots, TrackDues};
 use ferroute_board::{Board, DesignRules, FootprintId, LayerId, LayerSet, NetId, Origin};
 use ferroute_drc::BucketGrid;
 use ferroute_geom::polyindex::PolyIndex;
 use ferroute_geom::{Coord, Hull, Point, Polygon, Rect, point_segment_dist};
 use ferroute_gpu::{Capsule, ClearanceBackend, FieldRequest, GridSpec};
 use rayon::prelude::*;
+use rustc_hash::FxHashMap;
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
+use std::sync::{OnceLock, RwLock};
 
 /// Site is illegal for every net.
 pub const BLOCKED: u32 = 0;
@@ -171,36 +172,45 @@ struct Places {
     widest: Coord,
     /// Per class: the nets to ask for (one, unless a rule names nets).
     nets: Vec<Vec<(NetId, TrackDues)>>,
-    /// Answers so far; `None` where a rule is about a place, since every spot then differs.
+    /// Answers so far; `None` where a rule is about places that are not known.
     memo: Option<Memo>,
 }
 
 /// What the clearance rules ask for between a class and an obstacle, once asked. Obstacles of
-/// one net, part and layer set get the same answers.
+/// one net, part and layer set in the same places get the same answers.
 #[derive(Debug)]
 struct Memo {
     /// Per obstacle.
     group: Vec<usize>,
     /// Per group, class and layer (one more for vias that meet all of the obstacle's layers).
     needs: Vec<OnceLock<Coord>>,
+    /// Those for copper inside some place, by where it is ([`Spots::of`]).
+    inside: Vec<RwLock<FxHashMap<(usize, u64), Coord>>>,
+    spots: Spots,
     classes: usize,
     slots: usize,
 }
 
+/// Parts of [`Memo::inside`], so that threads seldom wait for each other.
+const SHARDS: usize = 64;
+
 impl Memo {
-    fn of(board: &Board, items: &[Obstacle]) -> Self {
+    fn of(board: &Board, items: &[Obstacle]) -> Option<Self> {
+        let spots = Spots::of_clearances(board)?;
         let mut ids = BTreeMap::new();
         let group = items
             .iter()
             .map(|o| {
                 let next = ids.len();
-                *ids.entry((o.net, o.part, o.layers.0)).or_insert(next)
+                *ids.entry((o.net, o.part, o.layers.0, spots.of(&o.hull))).or_insert(next)
             })
             .collect();
         let (classes, slots) = (board.rules.classes.len(), usize::from(board.layer_count()) + 1);
         let mut needs = Vec::new();
         needs.resize_with(ids.len() * classes * slots, OnceLock::new);
-        Self { group, needs, classes, slots }
+        let mut inside = Vec::new();
+        inside.resize_with(SHARDS, RwLock::default);
+        Some(Self { group, needs, inside, spots, classes, slots })
     }
 
     /// Place of the answer for copper of kind `kind` and class `class` on the layers `on`.
@@ -211,7 +221,7 @@ impl Memo {
         kind: ItemType,
         class: u16,
         on: LayerSet,
-    ) -> Option<&OnceLock<Coord>> {
+    ) -> Option<usize> {
         let slot = match kind {
             ItemType::Track if on.0.is_power_of_two() => usize::from(on.iter().next()?.0),
             ItemType::Via if on == o.layers => self.slots - 1,
@@ -221,7 +231,25 @@ impl Memo {
         if class >= self.classes || slot >= self.slots {
             return None;
         }
-        self.needs.get((self.group.get(i)? * self.classes + class) * self.slots + slot)
+        Some((self.group.get(i)? * self.classes + class) * self.slots + slot)
+    }
+
+    /// The answer in `slot` for copper `h`, from `ask` the first time.
+    fn get(&self, slot: usize, h: &Hull, ask: impl FnOnce() -> Coord) -> Coord {
+        let place = self.spots.of(h);
+        if place == 0 {
+            return *self.needs[slot].get_or_init(ask);
+        }
+        let shard = &self.inside[slot % SHARDS];
+        let known = |m: &FxHashMap<_, _>| m.get(&(slot, place)).copied();
+        if let Some(c) = shard.read().ok().and_then(|m| known(&m)) {
+            return c;
+        }
+        let c = ask();
+        if let Ok(mut m) = shard.write() {
+            m.insert((slot, place), c);
+        }
+        c
     }
 }
 
@@ -237,12 +265,27 @@ impl Places {
             }
         }
         let widest = board.rules.max_custom_min(ConstraintKind::Clearance);
-        let memo = (!board.rules.clearance_varies_by_place()).then(|| Memo::of(board, items));
+        let memo = Memo::of(board, items);
         Self { board: Box::new(board.clone()), widest, nets, memo }
     }
 
+    /// The nets that stand for class `cg` beside the copper `o`.
+    fn nets_beside<'a>(
+        &'a self,
+        o: &'a Obstacle,
+        cg: &ClassGeom,
+    ) -> impl Iterator<Item = &'a (NetId, TrackDues)> {
+        let nets = self.nets.get(usize::from(cg.class)).map_or(&[][..], Vec::as_slice);
+        nets.iter().filter(|(n, _)| *n != o.net)
+    }
+
+    /// What a track `h` of class `cg` owes the copper `o` for the places it leads into.
+    fn due(&self, h: &Hull, o: &Obstacle, cg: &ClassGeom) -> Coord {
+        self.nets_beside(o, cg).map(|(_, dues)| dues.along(h)).max().unwrap_or(0)
+    }
+
     /// The clearance copper `h` of kind `kind` and class `cg` owes the copper `o` on the layers
-    /// `on`: the most that any net of the class owes.
+    /// `on` where it is: the most that any net of the class owes.
     fn need(
         &self,
         h: &Hull,
@@ -258,13 +301,10 @@ impl Places {
             ..ItemCtx::UNKNOWN
         }
         .shaped(&o.hull);
-        let nets = self.nets.get(usize::from(cg.class)).map_or(&[][..], Vec::as_slice);
-        nets.iter()
-            .filter(|(n, _)| *n != o.net)
-            .map(|(n, dues)| {
+        self.nets_beside(o, cg)
+            .map(|(n, _)| {
                 let me = ItemCtx::new(*n, kind).shaped(h);
-                let here = self.board.rules.clearance_for_layers(&self.board, &me, &other, on);
-                if kind == ItemType::Track { here.max(dues.along(h)) } else { here }
+                self.board.rules.clearance_for_layers(&self.board, &me, &other, on)
             })
             .max()
     }
@@ -542,11 +582,10 @@ impl Obstacles {
         }
         let on = LayerSet(layers.0 & o.layers.0);
         let ask = || p.need(h, kind, on, o, cg).unwrap_or(class);
-        let need = match p.memo.as_ref().and_then(|m| m.slot(i, o, kind, cg.class, on)) {
-            Some(known) => *known.get_or_init(ask),
-            None => ask(),
-        };
+        let memo = p.memo.as_ref().and_then(|m| Some((m, m.slot(i, o, kind, cg.class, on)?)));
+        let need = memo.map_or_else(ask, |(m, slot)| m.get(slot, h, ask));
         h.clearance_violated(&o.hull, need)
+            || (kind == ItemType::Track && h.clearance_violated(&o.hull, p.due(h, o, cg)))
     }
 
     fn inside_board(&self, p: Point) -> bool {
@@ -994,6 +1033,87 @@ pub fn compute_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Answers remembered per place are those the rules give for every single shape.
+    #[test]
+    fn remembered_clearances_are_those_of_the_rules() {
+        use ferroute_board::builder::{BoardBuilder, mm, pt10};
+        use ferroute_board::custom::{Cond, CustomRule, Limits, RuleSide, Severity, SpatialFn};
+        use ferroute_board::regions::NamedArea;
+        let mut b = BoardBuilder::new(mm(20), mm(20), 2);
+        let nets: Vec<NetId> = (0..4).map(|k| b.net(&format!("N{k}"))).collect();
+        for (k, at) in [pt10(50, 50), pt10(120, 60), pt10(70, 140)].into_iter().enumerate() {
+            b.smd2(&format!("U{k}"), at, 45.0 * k as f64, nets[k], nets[k + 1]);
+        }
+        b.track(pt10(20, 100), pt10(180, 100), 200_000, 0, nets[0], Origin::Existing);
+        b.via(pt10(150, 150), 600_000, 300_000, nets[1], Origin::Existing);
+        let mut board = b.build();
+        for f in &mut board.footprints {
+            (f.has_courtyard, f.courtyard_exact) = (true, true);
+        }
+        let area = Polygon::from_rect(Rect::new(pt10(90, 90), pt10(190, 190)));
+        board.areas.push(NamedArea {
+            name: "RF".into(),
+            area,
+            layers: LayerSet::single(LayerId(0)),
+        });
+        let place =
+            |side, what, pattern: &str| Cond::Spatial { side, what, pattern: pattern.into() };
+        let (a, b) = (RuleSide::A, RuleSide::B);
+        let rules = [
+            (place(a, SpatialFn::Courtyard, "U*"), 50_000),
+            (place(b, SpatialFn::Courtyard, "U1"), 400_000),
+            (
+                Cond::And(vec![
+                    place(a, SpatialFn::Area, "RF"),
+                    Cond::Not(Box::new(place(b, SpatialFn::EnclosedByArea, "RF"))),
+                ]),
+                900_000,
+            ),
+        ];
+        board.rules.custom = rules
+            .map(|(condition, min)| CustomRule {
+                name: "r".into(),
+                condition,
+                layer: None,
+                constraints: vec![(
+                    ConstraintKind::Clearance,
+                    Limits { min: Some(min), ..Limits::default() },
+                )],
+                severity: Severity::Error,
+            })
+            .to_vec();
+        let obs = Obstacles::from_board(&board);
+        let mut plain = Obstacles::from_board(&board);
+        plain.places.as_mut().expect("rules about places").memo = None;
+        assert!(obs.places.as_ref().is_some_and(|p| p.memo.is_some()));
+        let cg = ClassGeom {
+            track_width: 200_000,
+            track_radius: 100_000,
+            clearance: 200_000,
+            via_diameter: 600_000,
+            via_radius: 300_000,
+            via_drill: 300_000,
+            micro_diameter: 300_000,
+            micro_drill: 100_000,
+            class: 0,
+        };
+        let mut rng = ferroute_geom::rng::Rng::new(3);
+        let mut states = [0_u32; 2];
+        for _ in 0..20_000 {
+            let mut at = || mm(1) + Coord::try_from(rng.next_u64() % 18_000_000).unwrap();
+            let p = Point::new(at(), at());
+            let q = Point::new(p.x + at() / 8, p.y + at() / 8);
+            let h = Hull::capsule(p, q, cg.track_radius);
+            for l in [LayerId(0), LayerId(1)] {
+                let s = obs.classify_track(&h, l, &cg);
+                assert_eq!(s, plain.classify_track(&h, l, &cg), "{h:?}");
+                states[usize::from(s == FREE)] += 1;
+            }
+            assert_eq!(obs.classify_via(p, &cg), plain.classify_via(p, &cg), "{p:?}");
+        }
+        assert!(states.iter().all(|&n| n > 1_000), "{states:?}");
+    }
 
     #[test]
     fn indexed_rule_areas_answer_as_the_rule_does() {

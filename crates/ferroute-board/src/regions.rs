@@ -181,25 +181,11 @@ impl SpatialFn {
             if ctx.layer.is_some_and(|l| !r.layers.contains(l)) {
                 continue;
             }
-            let hit = match (ctx.hull, self) {
-                (None, _) => {
-                    let near = |w: Rect| r.area.bbox().is_none_or(|b| b.inflate(1).intersects(w));
-                    if ctx.within.is_none_or(near) { Tri::Maybe } else { Tri::False }
-                }
-                (Some(h), Self::EnclosedByArea) => {
-                    Tri::from(r.area.contains_hull_with_clearance(h, 0))
-                }
-                (Some(h), _) if !r.area.hull_violates(h, 1) => Tri::False,
-                (Some(h), Self::Courtyard) if r.exact => {
-                    match r.area.inset(COURTYARD_DEPTH_NM) {
-                        Some(core) if core.hull_violates(h, 0) => Tri::True,
-                        // The inset is exact to the nanometre.
-                        Some(core) if !core.hull_violates(h, 3) => Tri::False,
-                        _ => Tri::Maybe,
-                    }
-                }
-                (Some(h), _) if r.exact && r.area.hull_violates(h, 0) => Tri::True,
-                _ => Tri::Maybe,
+            let hit = if let Some(h) = ctx.hull {
+                self.holds(&r.area, r.exact, h, || r.area.inset(COURTYARD_DEPTH_NM).map(Cow::Owned))
+            } else {
+                let near = |w: Rect| r.area.bbox().is_none_or(|b| b.inflate(1).intersects(w));
+                if ctx.within.is_none_or(near) { Tri::Maybe } else { Tri::False }
             };
             let hit = if ctx.layer.is_none() && r.layers != board.all_layers() {
                 hit.and(Tri::Maybe)
@@ -209,6 +195,98 @@ impl SpatialFn {
             out = out.or(hit);
         }
         out
+    }
+
+    /// Whether `h` is in the place `area`, whose inset by [`COURTYARD_DEPTH_NM`] is `core`.
+    fn holds<'a>(
+        self,
+        area: &Polygon,
+        exact: bool,
+        h: &Hull,
+        core: impl FnOnce() -> Option<Cow<'a, Polygon>>,
+    ) -> Tri {
+        match self {
+            Self::EnclosedByArea => Tri::from(area.contains_hull_with_clearance(h, 0)),
+            _ if !area.hull_violates(h, 1) => Tri::False,
+            Self::Courtyard if exact => match core() {
+                Some(core) if core.hull_violates(h, 0) => Tri::True,
+                // The inset is exact to the nanometre.
+                Some(core) if !core.hull_violates(h, 3) => Tri::False,
+                _ => Tri::Maybe,
+            },
+            _ if exact && area.hull_violates(h, 0) => Tri::True,
+            _ => Tri::Maybe,
+        }
+    }
+}
+
+/// The places that the conditions of the clearance rules name, ready to be asked often.
+#[derive(Clone, Debug)]
+pub struct Spots {
+    places: Vec<Spot>,
+}
+
+#[derive(Clone, Debug)]
+struct Spot {
+    what: SpatialFn,
+    area: Polygon,
+    bbox: Rect,
+    core: Option<Polygon>,
+    exact: bool,
+    /// Position of its answer: places of one term on the same layers share it.
+    bit: u32,
+}
+
+impl Spots {
+    /// `None` where the places are not known or there are too many kinds of them.
+    #[must_use]
+    pub fn of_clearances(board: &Board) -> Option<Self> {
+        let mut terms: Vec<(SpatialFn, &str)> = Vec::new();
+        let rules = board.rules.custom.iter();
+        for r in rules.filter(|r| r.limits(ConstraintKind::Clearance).is_some()) {
+            r.condition.each_place(&mut |what, pattern| {
+                if !terms.contains(&(what, pattern)) {
+                    terms.push((what, pattern));
+                }
+            });
+        }
+        let (mut kinds, mut places) = (Vec::new(), Vec::new());
+        for (k, (what, pattern)) in terms.into_iter().enumerate() {
+            for r in regions(board, what, pattern, None)? {
+                let kind = (k, r.layers);
+                let bit = kinds.iter().position(|x| *x == kind).unwrap_or(kinds.len());
+                if bit == kinds.len() {
+                    kinds.push(kind);
+                }
+                let Some(bbox) = r.area.bbox() else { continue };
+                let courtyard = what == SpatialFn::Courtyard && r.exact;
+                places.push(Spot {
+                    what,
+                    bbox: bbox.inflate(4),
+                    core: courtyard.then(|| r.area.inset(COURTYARD_DEPTH_NM)).flatten(),
+                    exact: r.exact,
+                    area: r.area.into_owned(),
+                    bit: u32::try_from(bit).ok()?,
+                });
+            }
+        }
+        (kinds.len() <= 32).then_some(Self { places })
+    }
+
+    /// Where `h` is: 0 outside all places. Items with the same answer are alike to every
+    /// place a clearance rule names.
+    #[must_use]
+    pub fn of(&self, h: &Hull) -> u64 {
+        let bb = h.bbox();
+        self.places.iter().filter(|s| s.bbox.intersects(bb)).fold(0, |all, s| {
+            let held = s.what.holds(&s.area, s.exact, h, || s.core.as_ref().map(Cow::Borrowed));
+            let bits = match held {
+                Tri::False => 0,
+                Tri::Maybe => 1,
+                Tri::True => 3,
+            };
+            all | bits << (2 * s.bit)
+        })
     }
 }
 
