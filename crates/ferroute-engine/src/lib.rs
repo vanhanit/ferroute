@@ -23,9 +23,10 @@ pub mod synth;
 pub mod why;
 
 use ferroute_board::ripup::RemovedItems;
-use ferroute_board::{Board, BoardEdit, FootprintMove, LayerId, LayerSet, NetId};
+use ferroute_board::{Board, BoardEdit, FootprintMove, LayerId, LayerSet, NetId, Origin, ZoneFill};
 use ferroute_drc::rules::ConstraintIssue;
-use ferroute_drc::{DrcConfig, DrcReport};
+use ferroute_drc::{DrcConfig, DrcReport, ItemRef};
+use ferroute_geom::Coord;
 use ferroute_place::{MovePolicy, PlaceConfig, PlaceResult};
 use ferroute_router::deadline::Deadline;
 use ferroute_router::progress;
@@ -65,6 +66,10 @@ pub struct PipelineConfig {
     /// and via count (`ferroute_router::spread`).
     #[serde(default = "default_true")]
     pub spread: bool,
+    /// Curves in place of the bends of new traces, with radii up to this (nm); `None` keeps
+    /// 45° bends (`ferroute_router::curves`).
+    #[serde(default)]
+    pub curves: Option<Coord>,
     /// Only finish a routed board: open connections are routed round its copper, and where
     /// there is no way, unlocked copper beside them is routed again. All other copper stays,
     /// parts stay, and [`PipelineResult::removed`] lists what was taken off.
@@ -127,6 +132,7 @@ impl Default for PipelineConfig {
             return_vias: true,
             capacitor_vias: true,
             spread: true,
+            curves: None,
             only_open: false,
             run_deadline: RunDeadline::default(),
         }
@@ -460,6 +466,9 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
     if cfg.capacitor_vias && !cfg.only_open && !deadline.expired() {
         add_capacitor_vias(&mut res, &deadline);
     }
+    if let Some(radius) = cfg.curves.filter(|&r| r > 0 && !deadline.expired()) {
+        curve_bends(&mut res, radius, &deadline);
+    }
     res.timed_out = deadline.expired();
     if res.timed_out {
         tracing::warn!("deadline reached: returning the best result so far");
@@ -517,6 +526,94 @@ fn add_capacitor_vias(res: &mut PipelineResult, deadline: &Deadline) {
         res.rule_notes
             .push(format!("{kept} via(s) added beside capacitors far from the way to their plane"));
     }
+}
+
+/// Rounds of tighter curves before those still in the way are given up.
+const CURVE_ROUNDS: usize = 8;
+
+/// Curves the bends of the new traces ([`ferroute_router::curves`]) as wide as the oracle
+/// allows, with the pours cut back round them. Nothing changes if that costs a connection.
+fn curve_bends(res: &mut PipelineResult, max_radius: Coord, deadline: &Deadline) {
+    use ferroute_router::curves::{Bend, bends, curved};
+    let refilled = refilled_zones(res);
+    let mut found = bends(&res.board_after, max_radius);
+    // Curves shorten a trace a little: where a length rule needs every bit, bends stay.
+    let mut matched = vec![false; res.board_after.nets.len()];
+    for n in
+        ferroute_board::constraints::match_groups(&res.board_after).iter().flat_map(|g| &g.nets)
+    {
+        matched[n.idx()] = true;
+    }
+    for round in 0..=CURVE_ROUNDS {
+        if deadline.expired() {
+            break;
+        }
+        let first = res.board_after.arcs.len();
+        let (mut b, of) = curved(&res.board_after, &found);
+        if of.is_empty() {
+            return;
+        }
+        let arcs = BoardEdit { new_arcs: b.arcs[first..].to_vec(), ..BoardEdit::default() };
+        let fills = cut_fills(&mut b, &refilled, &arcs);
+        let drc = ferroute_drc::check(&b, &DrcConfig::default());
+        let issues = ferroute_drc::rules::check_constraints(&b);
+        let curve = |r: &ItemRef| match r {
+            ItemRef::Arc(i) => of.get((*i as usize).checked_sub(first)?).copied(),
+            _ => None,
+        };
+        let bad: BTreeSet<usize> = (drc.introduced())
+            .flat_map(|v| [Some(v.a), v.b].into_iter().flatten().filter_map(|r| curve(&r)))
+            .collect();
+        if !bad.is_empty() {
+            for k in bad {
+                if round + 1 < CURVE_ROUNDS {
+                    Bend::shrink(&mut found, k);
+                } else {
+                    Bend::keep(&mut found, k);
+                }
+            }
+            continue;
+        }
+        if issues.len() > res.constraint_issues.len() {
+            let net = |b: &Bend| res.board_after.tracks[b.tracks[0]].net;
+            let long: Vec<usize> = (0..found.len())
+                .filter(|&k| found[k].radius > 0.0 && matched[net(&found[k]).idx()])
+                .collect();
+            if long.is_empty() {
+                break;
+            }
+            for k in long {
+                Bend::keep(&mut found, k);
+            }
+            continue;
+        }
+        if drc.introduced().count() > res.metrics.introduced_violations
+            || drc.violations.len() > res.metrics.total_violations
+            || drc.connectivity.connections_missing > res.metrics.connections_missing
+        {
+            break;
+        }
+        let ours = |o: Origin| o == Origin::Routed;
+        res.edit.new_tracks = b.tracks.iter().filter(|t| ours(t.origin)).cloned().collect();
+        res.edit.new_arcs = b.arcs.iter().filter(|t| ours(t.origin)).cloned().collect();
+        merge_fills(&mut res.edit.zone_fills, &fills);
+        let length = |b: &Board| -> f64 {
+            b.tracks.iter().map(|t| t.start.dist(t.end)).sum::<f64>()
+                + b.arcs.iter().map(|a| a.geom().length()).sum::<f64>()
+        };
+        let nm = length(&b) - length(&res.board_after);
+        res.metrics.wirelength_mm += nm / 1e6;
+        res.route.wirelength_nm += nm;
+        res.rule_notes.push(format!(
+            "{} of {} bends are curves (radius up to {:.2} mm)",
+            of.len(),
+            found.len(),
+            of.iter().map(|&k| found[k].radius).fold(0.0, f64::max) / 1e6
+        ));
+        (res.board_after, res.drc, res.constraint_issues) = (b, drc, issues);
+        return;
+    }
+    res.rule_notes.push("bends stay at 45°: curves would cost a connection or a rule".to_owned());
 }
 
 /// Which zones of the finished board this run has refilled.
@@ -584,7 +681,11 @@ fn spread_fast_wires(board: &Board, edit: &mut BoardEdit) -> Option<(String, f64
 fn cut_by(board: &Board, add: &BoardEdit) -> BTreeSet<(u32, LayerId)> {
     let tracks = add.new_tracks.iter().map(|t| (t.hull(), LayerSet::single(t.layer), t.net));
     let vias = add.new_vias.iter().map(|v| (v.hull(), v.layers, v.net));
-    let copper: Vec<_> = tracks.chain(vias).collect();
+    let arcs = add.new_arcs.iter().flat_map(|a| {
+        let on = LayerSet::single(a.layer);
+        a.hulls().into_iter().map(move |h| (h, on, a.net))
+    });
+    let copper: Vec<_> = tracks.chain(vias).chain(arcs).collect();
     ferroute_drc::zones::fill_polys(board)
         .chunks(1)
         .filter(|f| {
@@ -600,24 +701,7 @@ fn try_copper(res: &mut PipelineResult, refilled: &[bool], add: &BoardEdit) -> b
     let mut b = res.board_after.clone();
     b.tracks.extend_from_slice(&add.new_tracks);
     b.vias.extend_from_slice(&add.new_vias);
-    for (z, &r) in b.zones.iter_mut().zip(refilled) {
-        z.yields = r;
-    }
-    // Only cuts the finished fills, and only where the new copper needs room: recutting a
-    // whole pour may cost a connection that has nothing to do with it.
-    let cut = cut_by(&b, add);
-    let mut fills = ferroute_drc::refill::refill_zones(&b).fills;
-    fills.retain(|(zi, _)| refilled[*zi as usize] && cut.iter().any(|c| c.0 == *zi));
-    for (zi, zone) in &mut fills {
-        for f in zone.iter_mut().filter(|f| !cut.contains(&(*zi, f.layer))) {
-            let old = b.zones[*zi as usize].fills.iter().find(|o| o.layer == f.layer);
-            f.polys = old.map_or_else(Vec::new, |o| o.polys.clone());
-        }
-    }
-    b.apply(&BoardEdit { zone_fills: fills.clone(), ..BoardEdit::default() });
-    for z in &mut b.zones {
-        z.yields = false;
-    }
+    let fills = cut_fills(&mut b, refilled, add);
     let drc = ferroute_drc::check(&b, &DrcConfig::default());
     let issues = ferroute_drc::rules::check_constraints(&b);
     if drc.introduced().count() > res.metrics.introduced_violations
@@ -632,6 +716,28 @@ fn try_copper(res: &mut PipelineResult, refilled: &[bool], add: &BoardEdit) -> b
     merge_fills(&mut res.edit.zone_fills, &fills);
     (res.board_after, res.drc, res.constraint_issues) = (b, drc, issues);
     true
+}
+
+/// Cuts the finished fills of `b` back round its new copper `add`, and only where that needs
+/// room: recutting a whole pour may cost a connection that has nothing to do with it.
+fn cut_fills(b: &mut Board, refilled: &[bool], add: &BoardEdit) -> Vec<(u32, Vec<ZoneFill>)> {
+    for (z, &r) in b.zones.iter_mut().zip(refilled) {
+        z.yields = r;
+    }
+    let cut = cut_by(b, add);
+    let mut fills = ferroute_drc::refill::refill_zones(b).fills;
+    fills.retain(|(zi, _)| refilled[*zi as usize] && cut.iter().any(|c| c.0 == *zi));
+    for (zi, zone) in &mut fills {
+        for f in zone.iter_mut().filter(|f| !cut.contains(&(*zi, f.layer))) {
+            let old = b.zones[*zi as usize].fills.iter().find(|o| o.layer == f.layer);
+            f.polys = old.map_or_else(Vec::new, |o| o.polys.clone());
+        }
+    }
+    b.apply(&BoardEdit { zone_fills: fills.clone(), ..BoardEdit::default() });
+    for z in &mut b.zones {
+        z.yields = false;
+    }
+    fills
 }
 
 /// Selection key of a finished pass, smaller is better: open connections of critical

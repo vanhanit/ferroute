@@ -126,7 +126,7 @@ Update the benchmark baseline only on purpose:
 
 Completion and DRC come first; within that, every result must look hand-tuned:
 
-* **Straight traces, 0°/45°/90° only.** Prefer long straight runs; avoid stair-steps and
+* **Straight traces, 0°/45°/90° only** (on request, `--curves`, bends become true arcs as the last step: `router::curves`). Prefer long straight runs; avoid stair-steps and
   small kinks (outward break-out legs shorter than one lattice pitch are penalised and
   used only where space forces them).
 * **Pads:** enter and leave along an axis through the pad centre — perpendicular to a side

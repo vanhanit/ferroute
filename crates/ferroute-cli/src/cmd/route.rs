@@ -190,6 +190,11 @@ pub struct RouteArgs {
     /// room at the same length and via count, for less crosstalk).
     #[arg(long)]
     pub no_spread: bool,
+    /// Curve the bends of new traces in place of 45° turns, with radii up to `MAX_MM`. Each
+    /// curve is as wide as there is room for; where there is none the bend stays (also
+    /// `[routing] curves_mm` in --rules).
+    #[arg(long, value_name = "MAX_MM", num_args = 0..=1, default_missing_value = "5")]
+    pub curves: Option<f64>,
     /// How pours are recomputed: `generate` (default) builds the fill from the board alone
     /// so removed copper heals; `refill` cuts the stored fill around new copper.
     #[arg(long, value_enum, default_value = "generate")]
@@ -419,6 +424,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
     let mut via_in_pad_cost = None;
     let mut via_in_exposed_pads = !a.no_via_in_exposed_pads;
     let mut via_in_test_pads = !a.no_via_in_test_pads;
+    let mut curves = a.curves;
     let mut teardrops = a.teardrops;
     let mut rules_ripup = RipupScope::None;
     let mut rules_pour_nets: Option<bool> = None;
@@ -438,6 +444,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
         via_in_pad_cost = rules.via_in_pad_cost();
         via_in_exposed_pads &= rules.via_in_exposed_pads();
         via_in_test_pads &= rules.via_in_test_pads();
+        curves = curves.or(rules.curves_mm());
         if a.via_types.is_empty()
             && let Some(p) = rules.via_policy()
         {
@@ -561,6 +568,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
         return_vias: !a.no_return_vias,
         capacitor_vias: !a.no_capacitor_vias,
         spread: !a.no_spread,
+        curves: curves.map(ferroute_geom::units::mm_to_nm),
         only_open: a.finish,
         fill: match a.fill {
             FillArg::Refill => ferroute_engine::FillMode::Refill,

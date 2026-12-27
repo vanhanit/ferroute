@@ -20,6 +20,7 @@ pub mod blockers;
 pub mod capdrop;
 pub mod chamfer;
 pub mod crit;
+pub mod curves;
 pub mod deadline;
 pub mod detour;
 pub mod diffpair;

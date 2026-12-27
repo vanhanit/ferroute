@@ -282,6 +282,11 @@ lattice and never ends at a higher weighted quality cost than a lattice run, whi
 `--teardrops`, `--no-refill-zones`,
 `--no-return-vias`, `--no-capacitor-vias`, `--no-spread`.
 
+**Curves.** `--curves [MAX_MM]` (or `[routing] curves_mm = 5` in the rules file) turns the 45° and
+90° bends of new traces into arcs, as the last step. Each curve is as wide as there is room for, up
+to `MAX_MM` (5 mm by default); where there is none the bend stays. The two halves of a pair turn
+round one centre, traces still leave pads straight, and pours are cut back round the curves.
+
 ## Benchmarks
 
 Measured on a 4-thread Intel Xeon @ 2.1 GHz (CPU backend, `--threads` default), seed 1,

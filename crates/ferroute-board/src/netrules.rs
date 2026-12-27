@@ -48,6 +48,8 @@ pub struct RoutingSpec {
     /// Allow a via inside a test pad ([`crate::Board::is_test_pad`]): probed or
     /// hand-soldered only, so the via stays unfilled. Default `true`.
     pub via_in_test_pads: Option<bool>,
+    /// Curves in place of 45° bends, with radii up to this (mm).
+    pub curves_mm: Option<f64>,
     /// Via kinds the router may create: any of `"through"`, `"blind"`, `"buried"`,
     /// `"micro"` (default: `["through"]`). The non-through kinds need HDI fabrication.
     pub via_types: Option<Vec<String>>,
@@ -311,6 +313,8 @@ pub enum RuleError {
     MatchSkewUnit { index: usize },
     #[error("[routing] via_in_pad_cost must be a finite positive number")]
     ViaInPadCost,
+    #[error("[routing] curves_mm must be greater than 0")]
+    Curves,
     #[error("loop rule {index}: {field} must be a finite positive number")]
     LoopValue { index: usize, field: &'static str },
     #[error("pair rule {index}: {field} must be a finite positive number")]
@@ -415,6 +419,12 @@ impl RuleSet {
     #[must_use]
     pub fn via_in_pad(&self) -> bool {
         self.routing.as_ref().and_then(|r| r.via_in_pad).unwrap_or(false)
+    }
+
+    /// `[routing] curves_mm`, if any.
+    #[must_use]
+    pub fn curves_mm(&self) -> Option<f64> {
+        self.routing.as_ref().and_then(|r| r.curves_mm)
     }
 
     /// `[routing] via_in_test_pads` (`true` when absent).
@@ -549,6 +559,9 @@ impl RuleSet {
         }
         if self.via_in_pad_cost().is_some_and(|x| !(x.is_finite() && x > 0.0)) {
             return Err(RuleError::ViaInPadCost);
+        }
+        if self.curves_mm().is_some_and(|x| !(x.is_finite() && x > 0.0)) {
+            return Err(RuleError::Curves);
         }
         for (index, l) in self.loops.iter().enumerate() {
             for (v, field) in [(l.weight, "weight"), (l.max_area_mm2, "max_area_mm2")] {

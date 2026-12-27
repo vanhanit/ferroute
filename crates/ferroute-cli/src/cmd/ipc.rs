@@ -187,6 +187,7 @@ pub fn run(c: &IpcCommand) -> Result<ExitCode> {
                 no_return_vias: false,
                 no_capacitor_vias: false,
                 no_spread: false,
+                curves: None,
                 fill: super::route::FillArg::Generate,
                 ripup_all: *ripup_all,
                 ripup_nets: ripup_nets.clone(),
