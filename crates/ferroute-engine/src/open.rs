@@ -130,7 +130,8 @@ pub(super) fn pours_first(
     windows_again(board, cfg, res, MAX_WINDOW_STAGES - 1)
 }
 
-/// The last stage of an ordinary run of a large board: shorter trees for its nets.
+/// The last stage of an ordinary run of a large board: shorter trees for its nets, and then
+/// another try at what is open, since they leave room.
 pub(super) fn shorter(
     board: &Board,
     cfg: &PipelineConfig,
@@ -139,7 +140,12 @@ pub(super) fn shorter(
     if cfg.router.deadline.expired() {
         return Ok(res);
     }
-    rework(board, cfg, OldCopper::Stays, res, Work::Shorten)
+    let before = res.route.quality_cost_um();
+    let res = rework(board, cfg, OldCopper::Stays, res, Work::Shorten)?;
+    if res.route.quality_cost_um() == before {
+        return Ok(res);
+    }
+    windows_again(board, cfg, res, MAX_WINDOW_STAGES)
 }
 
 /// The window stages of an ordinary run whose routing left them for after the pours.
