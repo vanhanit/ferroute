@@ -394,6 +394,14 @@ fn measure(board: &Board, net: NetId) -> (Coord, i64) {
     (net_lengths(board)[net.idx()], net_delays_fs(board)[net.idx()])
 }
 
+/// The nets of `edit` on `base` still too short for their length rules, and by how much in
+/// total (nm plus fs).
+#[must_use]
+pub fn shortfall(base: &Board, edit: &BoardEdit) -> (usize, i64) {
+    let board = after(base, edit);
+    Shortfall::of(&board).size(&board)
+}
+
 /// Lengthens pairs whose halves are *both* short with coupled meanders, by what the less short
 /// half needs.
 fn tune_pairs(base: &Board, edit: &mut BoardEdit, gained: &mut BTreeMap<NetId, (f64, u32)>) {

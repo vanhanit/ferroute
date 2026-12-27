@@ -1965,27 +1965,41 @@ fn finish(staged: Staged) -> Result<PipelineResult, RouteError> {
         obstacle_nets,
         policy_board,
         mut rule_notes,
-        best,
+        mut best,
         rounds,
         trailing_notes,
     } = staged;
     let (cfg, obstacle_nets) = (&cfg, obstacle_nets.as_slice());
     // The re-stitch passes route with the window re-routes off, like the nudge rounds.
     let router = PassRouters::of(cfg, &policy_board).router;
-    let mut edit = BoardEdit {
-        // The router's arcs (pair skew meander corners) are part of its copper.
-        new_arcs: best.out.edit.new_arcs.clone(),
-        moves: best.moves.clone(),
-        new_tracks: best.out.edit.new_tracks.clone(),
-        new_vias: best.out.edit.new_vias.clone(),
-        zone_fills: Vec::new(),
-    };
     // Length rules (length_min, match groups): meanders, each verified by the oracle.
-    rule_notes.extend(ferroute_router::tune::tune_lengths_until(
-        &policy_board,
-        &mut edit,
-        &router.deadline,
-    ));
+    let tuned = |out: &RouteOutcome| {
+        let mut edit = BoardEdit {
+            // The router's arcs (pair skew meander corners) are part of its copper.
+            new_arcs: out.edit.new_arcs.clone(),
+            moves: best.moves.clone(),
+            new_tracks: out.edit.new_tracks.clone(),
+            new_vias: out.edit.new_vias.clone(),
+            zone_fills: Vec::new(),
+        };
+        let notes =
+            ferroute_router::tune::tune_lengths_until(&policy_board, &mut edit, &router.deadline);
+        let short = ferroute_router::tune::shortfall(&policy_board, &edit);
+        (edit, notes, short)
+    };
+    let (mut edit, mut notes, short) = tuned(&best.out);
+    // Where meanders find no room, the longest traces of the group are routed shorter.
+    if short.0 > 0 && !router.deadline.expired() {
+        let pitch = router.pitch.or(Some(best.out.stats.pitch).filter(|&p| p > 0));
+        let again = RouterConfig { pitch, ..router.clone() };
+        if let Some(out) = ferroute_router::matched::shorten(&best.placed, &again, &best.out)? {
+            let second = tuned(&out);
+            if second.2 < short {
+                (edit, notes, best.out) = (second.0, second.1, out);
+            }
+        }
+    }
+    rule_notes.extend(notes);
     for w in &best.out.stats.uncoupled_pairs {
         rule_notes.push(format!("pair {w} — routed as two independent nets"));
     }

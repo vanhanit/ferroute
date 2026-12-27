@@ -228,7 +228,12 @@ pub(crate) fn copper_boxes(edit: &BoardEdit) -> Vec<(NetId, Rect)> {
 }
 
 /// Bounding box of a net's pad centres, inflated by `margin` (its ideal corridor).
-fn corridor(board: &Board, pads: &[Vec<PadId>], net: NetId, margin: Coord) -> Option<Rect> {
+pub(crate) fn corridor(
+    board: &Board,
+    pads: &[Vec<PadId>],
+    net: NetId,
+    margin: Coord,
+) -> Option<Rect> {
     let pts: Vec<Point> = pads[net.idx()].iter().map(|&p| board.pad_position(p)).collect();
     Rect::from_points(&pts).map(|r| r.inflate(margin))
 }
@@ -239,7 +244,7 @@ pub(crate) fn centre(r: Rect) -> Point {
 
 /// `seed` plus the nets whose copper touches `region`, closest to `anchor` first, capped
 /// at `max` nets.
-fn neighbourhood(
+pub(crate) fn neighbourhood(
     seed: NetId,
     region: Rect,
     anchor: Point,
@@ -437,6 +442,9 @@ pub(crate) enum Accept {
     Completion,
     /// As many connections complete, but other ones: not better, a place to go on from.
     Sideways,
+    /// The longest member of the board's match group with this index falls below this
+    /// length; no fewer connections complete.
+    Shorter { group: usize, below: Coord },
 }
 
 /// `hood` without the nets of coupled pairs (re-routing one net alone would break the
@@ -513,6 +521,12 @@ fn accepts(
                 .then_some(g)
         }
         Accept::Sideways => gate(board, edit).filter(no_worse),
+        Accept::Shorter { group, below } => {
+            let mut after = board.clone();
+            after.apply(edit);
+            let shorter = crate::matched::longest(&after, group).is_some_and(|(_, l)| l < below);
+            (shorter && m.failed <= cur_m.failed).then(|| gate(board, edit))?.filter(no_worse)
+        }
     }
 }
 
@@ -646,7 +660,7 @@ fn can_accept(
     cur_gate: &Gate,
 ) -> bool {
     match mode {
-        Accept::Pareto => failed.len() <= cur_m.failed,
+        Accept::Pareto | Accept::Shorter { .. } => failed.len() <= cur_m.failed,
         Accept::Toward { .. } => true,
         Accept::Completion | Accept::Sideways => {
             let mut after = board.clone();
