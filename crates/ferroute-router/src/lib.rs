@@ -267,6 +267,9 @@ pub struct RouterConfig {
     /// state so far is finished (gate, post-passes) and returned. Never by default.
     #[serde(skip)]
     pub deadline: deadline::Deadline,
+    /// Pair stages already routed ([`diffpair::Memo`]); clones of the configuration share them.
+    #[serde(skip)]
+    pub pair_memo: diffpair::Memo,
 }
 
 const fn default_plane_gap_cost() -> f32 {
@@ -396,6 +399,7 @@ impl Default for RouterConfig {
             stitch_nets: Vec::new(),
             batch: None,
             deadline: deadline::Deadline::never(),
+            pair_memo: diffpair::Memo::default(),
         }
     }
 }
@@ -1038,14 +1042,8 @@ pub(crate) fn prestage(
 ) -> Prestage {
     let search = diffpair::PairSearch { centre, lead_ins: cfg.pair_lead_ins };
     // Differential pairs first, as coupled units; their copper is fixed for everything else.
-    let stage = diffpair::route_pairs_with(
-        board,
-        &grid.layers,
-        pitch,
-        cfg.nets.as_deref(),
-        search,
-        &cfg.deadline,
-    );
+    let stage =
+        cfg.pair_memo.route(board, &grid.layers, pitch, cfg.nets.as_deref(), search, &cfg.deadline);
     let pair_tracks = stage.tracks();
     let pair_nets = stage.nets(board);
     let mut pre = board.clone();

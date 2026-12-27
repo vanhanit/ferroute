@@ -37,7 +37,8 @@ use ferroute_drc::{DrcConfig, quality};
 use ferroute_geom::{Coord, Dir8, Hull, Point, Rect};
 use rayon::prelude::*;
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, VecDeque};
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// Lattice steps of margin around the two ends in which the centre-line may wander: tried
 /// in turn, a wider window only when the narrower one finds no route.
@@ -1036,6 +1037,76 @@ pub struct PairSearch {
 impl Default for PairSearch {
     fn default() -> Self {
         Self { centre: CentreSearch::Lattice, lead_ins: true }
+    }
+}
+
+/// What one pair stage was asked.
+#[derive(Clone, Debug, PartialEq)]
+struct Asked {
+    board: Board,
+    layers: Vec<LayerId>,
+    pitch: Coord,
+    only: Option<Vec<NetId>>,
+    search: PairSearch,
+}
+
+/// Results of finished pair stages. The passes of a run often ask for the same one again, and
+/// the stage is a pure function of its input: remembering it changes no result.
+#[derive(Clone, Default)]
+pub struct Memo(Arc<Mutex<VecDeque<(Asked, PairStage)>>>);
+
+/// Pair stages a [`Memo`] keeps.
+const REMEMBERED: usize = 12;
+
+impl std::fmt::Debug for Memo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Memo")
+    }
+}
+
+impl Memo {
+    /// [`route_pairs_with`], or its earlier result.
+    #[must_use]
+    pub fn route(
+        &self,
+        board: &Board,
+        layers: &[LayerId],
+        pitch: Coord,
+        only: Option<&[NetId]>,
+        search: PairSearch,
+        stop: &Deadline,
+    ) -> PairStage {
+        let route = || route_pairs_with(board, layers, pitch, only, search, stop);
+        if pair_list(board).is_empty() {
+            return route();
+        }
+        let same = |a: &Asked| {
+            (a.pitch, a.search) == (pitch, search)
+                && a.layers == layers
+                && a.only.as_deref() == only
+                && a.board == *board
+        };
+        let known = |m: &VecDeque<(Asked, PairStage)>| {
+            m.iter().find(|(a, _)| same(a)).map(|(_, stage)| stage.clone())
+        };
+        let lock = || self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(stage) = known(&lock()) {
+            tracing::debug!("pair stage remembered");
+            return stage;
+        }
+        let stage = route();
+        // A stage that ran out of time is not the whole answer.
+        if !stop.expired() {
+            let only = only.map(<[NetId]>::to_vec);
+            let asked =
+                Asked { board: board.clone(), layers: layers.to_vec(), pitch, only, search };
+            let mut m = lock();
+            m.push_back((asked, stage.clone()));
+            if m.len() > REMEMBERED {
+                m.pop_front();
+            }
+        }
+        stage
     }
 }
 

@@ -379,3 +379,17 @@ fn a_way_round_beats_two_via_pairs() {
     pair.max_uncoupled = Some(fans);
     assert_eq!(route(&pair, true).0, 4);
 }
+
+#[test]
+fn a_pair_stage_is_remembered_only_for_the_same_board() {
+    let b = blocked_fans();
+    let memo = Memo::default();
+    let ask =
+        |b: &Board| memo.route(b, &TOP, 100_000, None, PairSearch::default(), &Deadline::never());
+    let first = ask(&b);
+    assert_eq!(first, route_pairs(&b, &TOP, 100_000, None));
+    assert_eq!(ask(&b), first);
+    assert_eq!(memo.0.lock().unwrap().len(), 1);
+    let _ = ask(&walled_fans());
+    assert_eq!(memo.0.lock().unwrap().len(), 2);
+}
