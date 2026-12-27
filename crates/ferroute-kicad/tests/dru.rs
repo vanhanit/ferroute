@@ -26,7 +26,9 @@ fn sibling_dru_is_loaded_and_resolved() {
     let notes = ferroute_board::constraints::resolve(&mut b);
     assert!(notes.iter().any(|n| n.contains("SDA") && n.contains("0.3 mm")), "{notes:?}");
     assert_eq!(b.rules.class_of(&b, sda).track_width, 300_000);
-    assert_eq!(b.rules.class_of(&b, v33).clearance, 500_000);
+    // Of every two nets a rule keeps apart, one takes its clearance: the power nets do.
+    let clearance = |n| b.rules.class_of(&b, n).clearance;
+    assert_eq!((clearance(v33), clearance(gnd), clearance(sda)), (400_000, 500_000, 200_000));
     assert!(b.rules.has_custom(ConstraintKind::TrackWidth));
 }
 

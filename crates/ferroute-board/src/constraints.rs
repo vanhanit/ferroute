@@ -1093,6 +1093,7 @@ pub fn resolve(board: &mut Board) -> Vec<String> {
         board.diff_pairs[k].skew_max = crate::autopair::tighter(board.diff_pairs[k].skew_max, skew);
     }
     let confined = crate::regions::confine_clearances(board);
+    let raised = board.rules.raised_clearances(board, confined);
     // A place's keep-outs do not move with its part.
     let fixed: Vec<_> = board.anchored_footprints().collect();
     for f in fixed {
@@ -1117,7 +1118,7 @@ pub fn resolve(board: &mut Board) -> Vec<String> {
             .max(board.rules.min_width_for_net(board, net))
             .max(board.rules.min_track_width_for(board, &any(net, ItemType::Track)))
             .max(crate::pairs::pair_min_width(board, net));
-        let need_c = board.rules.routing_clearance_for_net(board, net, &confined);
+        let need_c = board.rules.routing_clearance_for_net(board, net, &raised);
         let via = any(net, ItemType::Via);
         let need_drill =
             at_most(board, net, base.via_drill, ConstraintKind::HoleSize, ItemType::Via)
