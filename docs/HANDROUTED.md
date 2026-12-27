@@ -63,3 +63,10 @@ classes; some boards were drawn wider by hand here and there.
   open, against 5, 13 and 2.
 * Another pitch alone, without leaning layers (one thread, 170 s limit): 74 connections open
   at 0.635 mm, 62–69 at 0.18–0.32 mm.
+* The first negotiation of the Coldfire board stalls at about 130 of 369 nets in conflict from its
+  16th round on, most of them at the 0.5 mm pins of two chips. Nets left in conflict after 50 rounds
+  with: a search window that doubles for nets that stay stuck: 130; signals allowed on the ground
+  plane: 107; a cap on the congestion price: 127; a price that starts again whenever it stalls: 154
+  at best, 173 at the end; four times the memory of old conflicts: 126; power traces and vias as
+  small as those of signals: 91; a lattice of 0.25 mm, half the pin spacing: 100. No finished board
+  got better by allowing signals on the ground plane (30 instead of 26 connections open).
