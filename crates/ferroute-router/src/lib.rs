@@ -794,7 +794,8 @@ fn route_passes(board: &Board, cfg: &RouterConfig) -> Result<RouteOutcome, Route
     let prepare_ms = t0.elapsed().as_secs_f64() * 1e3;
     let mut best = route_prepared(&prep, cfg)?;
     let mut chosen = cfg.clone();
-    if cfg.order_rounds > 0 && !best.failed.is_empty() && cfg.batch.is_none() {
+    let whole = cfg.nets.is_none() && cfg.batch.is_none();
+    if whole && cfg.order_rounds > 0 && !best.failed.is_empty() {
         (prep, best, chosen) = other_ways(board, cfg, prep, best)?;
     }
     let cfg = &chosen;
