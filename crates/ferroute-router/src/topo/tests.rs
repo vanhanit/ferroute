@@ -687,7 +687,9 @@ fn topological_windows_close_what_lattice_windows_leave_open() {
         lns: lns::LnsConfig { rounds: 0, ..lns::LnsConfig::default() },
         ..RouterConfig::default()
     };
-    let start = crate::route(&board, &base).expect("route");
+    // One negotiation, without the other ways that would close them already.
+    let once = RouterConfig { order_rounds: 0, ..base.clone() };
+    let start = crate::route(&board, &once).expect("route");
     let mut cfg = RouterConfig { lns: lns::LnsConfig::default(), ..base };
     let lattice = window::improve_windows(&board, &cfg, start.clone()).expect("windows");
     assert!(open(&board, &lattice.edit) > 0, "the lattice windows must leave some open");
@@ -717,7 +719,9 @@ fn sideways_windows_complete_what_gaining_windows_alone_cannot() {
     let off = lns::LnsConfig { rounds: 0, window_sideways: 0, ..lns::LnsConfig::default() };
     let base =
         RouterConfig { accel: Accel::Cpu, max_iterations: 8, lns: off, ..RouterConfig::default() };
-    let start = crate::route(&board, &base).expect("route");
+    // One negotiation, without the other ways that would close them already.
+    let once = RouterConfig { order_rounds: 0, ..base.clone() };
+    let start = crate::route(&board, &once).expect("route");
     let run = |moves: u32, threads: usize| {
         let lns = lns::LnsConfig { window_sideways: moves, ..off };
         let cfg = RouterConfig { lns, ..base.clone() };

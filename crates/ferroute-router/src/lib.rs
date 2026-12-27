@@ -29,6 +29,7 @@ pub mod escape;
 pub mod grid;
 pub mod islandvia;
 pub mod junction;
+pub mod lean;
 pub mod legality;
 pub mod lns;
 pub mod meander;
@@ -64,6 +65,7 @@ use grid::Grid;
 use legality::{AccelField, ClassLegality, Obstacles, allows};
 use negotiate::{NegotiationConfig, NegotiationStats, NetJob, negotiate};
 use plan::{Plan, default_pitch};
+use rayon::prelude::*;
 use search::Costs;
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
@@ -173,6 +175,9 @@ pub struct RouterConfig {
     /// Nets routed first, in this order, before the usual HPWL+seed order.
     #[serde(default)]
     pub first: Vec<NetId>,
+    /// Favoured track directions per layer ([`lean`]); `None` = none.
+    #[serde(default)]
+    pub lean: Option<lean::Lean>,
     /// Maximum number of detour-driven re-ordering rounds after the first pass.
     #[serde(default = "default_order_rounds")]
     pub order_rounds: u32,
@@ -367,6 +372,7 @@ impl Default for RouterConfig {
             keep_branches: false,
             area: None,
             first: Vec::new(),
+            lean: None,
             order_rounds: default_order_rounds(),
             via_in_pad: false,
             via_in_pad_budget: None,
@@ -732,15 +738,65 @@ pub fn route(board: &Board, cfg: &RouterConfig) -> Result<RouteOutcome, RouteErr
     }
 }
 
+/// The best of `first` and the other ways to negotiate the board ([`lean`]), with the
+/// tables and settings it was routed with.
+fn other_ways(
+    board: &Board,
+    cfg: &RouterConfig,
+    prep: Prepared,
+    first: RouteOutcome,
+) -> Result<(Prepared, RouteOutcome, RouterConfig), RouteError> {
+    let raster = match cfg.pitch {
+        None => lean::raster_pitch(board, prep.pitch * Coord::from(cfg.split_pitch.max(1))),
+        Some(_) => None,
+    }
+    .map(|p| RouterConfig { pitch: Some(p), ..cfg.clone() });
+    let other = raster.as_ref().map(|c| prepare(board, c)).transpose()?;
+    let sets = std::iter::once((&prep, cfg)).chain(other.as_ref().zip(raster.as_ref()));
+    let ways: Vec<(&Prepared, RouterConfig)> = sets
+        .flat_map(|(p, c)| {
+            [lean::Lean::Horizontal, lean::Lean::Vertical]
+                .map(|l| (p, RouterConfig { lean: Some(l), ..c.clone() }))
+        })
+        .collect();
+    let mut best = first;
+    // What a routing is worth shows once the connections that still fit are in.
+    let fill = |c: &RouterConfig, out: RouteOutcome| -> Result<_, RouteError> {
+        let out = lns::add_branches(board, c, out)?;
+        Ok((lean::rank(board, &out), out))
+    };
+    let mut best_rank = fill(cfg, best.clone())?.0;
+    let mut won: Option<usize> = None;
+    let routed: Vec<_> = ways
+        .par_iter()
+        .map(|(p, c)| fill(c, route_prepared(p, c)?))
+        .collect::<Result<_, RouteError>>()?;
+    for (k, (r, cand)) in routed.into_iter().enumerate() {
+        tracing::info!(way = k, open = r.0, cost_um = r.1, best = best_rank.0, "another way");
+        if r < best_rank {
+            (best, best_rank, won) = (cand, r, Some(k));
+        }
+    }
+    let settings = won.map_or_else(|| cfg.clone(), |k| ways[k].1.clone());
+    let on_raster = won.is_some_and(|k| k >= 2);
+    let prep = other.filter(|_| on_raster).unwrap_or(prep);
+    Ok((prep, best, settings))
+}
+
 fn route_passes(board: &Board, cfg: &RouterConfig) -> Result<RouteOutcome, RouteError> {
     if cfg.core == Core::Topo {
         return topo::route(board, cfg);
     }
     // Lattice, links and legality do not depend on the net order: built once for all rounds.
     let t0 = Instant::now();
-    let prep = prepare(board, cfg)?;
+    let mut prep = prepare(board, cfg)?;
     let prepare_ms = t0.elapsed().as_secs_f64() * 1e3;
     let mut best = route_prepared(&prep, cfg)?;
+    let mut chosen = cfg.clone();
+    if cfg.order_rounds > 0 && !best.failed.is_empty() && cfg.batch.is_none() {
+        (prep, best, chosen) = other_ways(board, cfg, prep, best)?;
+    }
+    let cfg = &chosen;
     let first_ms = t0.elapsed().as_secs_f64() * 1e3 - prepare_ms;
     let mut best_q = detour::quality(board, &best);
     let mut run = 0u32;
@@ -1512,6 +1568,11 @@ pub(crate) fn route_prepared_if(
         margin: cfg.margin,
         vm: vm.clone(),
         pour: pour::build(grid, board, cfg.pour_track_cost, &cfg.pour_avoid, cfg.plane_gap_cost),
+        lean: cfg.lean.map_or_else(Vec::new, |lean| {
+            let planes = ferroute_board::policy::plane_layers(board);
+            let plane = |l: &ferroute_board::LayerId| planes.iter().any(|p| p.layer == *l);
+            lean::dir_costs(lean, &grid.layers.iter().map(plane).collect::<Vec<_>>())
+        }),
         batch: cfg.batch,
     };
     let t1 = Instant::now();
@@ -1950,3 +2011,5 @@ mod policy_tests;
 
 #[cfg(test)]
 mod batch_tests;
+#[cfg(test)]
+mod lean_tests;

@@ -173,6 +173,7 @@ fn ctx<'a>(x: &'a Instance, o: &'a Offsets) -> Ctx<'a> {
         vm: &o.vm,
         pour: None,
         near: None,
+        lean: &[],
         via_gap: 3,
         layer_mul: &x.layer_mul,
         hist_scale: 1.0,

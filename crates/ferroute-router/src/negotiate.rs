@@ -202,6 +202,9 @@ pub struct NegotiationConfig {
     pub vm: ViaModel,
     /// Pour-continuity costs ([`crate::pour`]); `None` = no refillable pour.
     pub pour: Option<crate::pour::PourCosts>,
+    /// Direction prices per grid layer ([`crate::lean`]; empty = no favoured direction). The
+    /// batched search ignores them.
+    pub lean: Vec<crate::lean::DirCosts>,
     /// Batched frozen-snapshot mode ([`crate::batch`]); `None` = per-net A*.
     pub batch: Option<crate::batch::BatchConfig>,
     /// A net in conflict at the end keeps the connections that are not (see
@@ -591,6 +594,7 @@ fn route_one(
     vm: &ViaModel,
     pour: Option<&crate::pour::PourCosts>,
     near: Option<&[f32]>,
+    lean: &[crate::lean::DirCosts],
     own_prev: Option<&NetRoute>,
 ) -> (NetRoute, u64, crate::batch::BatchStats) {
     // Batched mode (`own_prev` = the net's route in the frozen snapshot): search against
@@ -626,6 +630,7 @@ fn route_one(
         vm,
         pour: pour.map(|c| crate::pour::PourView::new(c, job.net)),
         near,
+        lean,
         via_gap: u8::try_from((2 * plan.rh + 1).min(7)).unwrap_or(7),
         layer_mul: &job.layer_mul,
         hist_scale: job.cong_scale.max(0.0),
@@ -1007,6 +1012,7 @@ pub fn negotiate(
                         &cfg.vm,
                         cfg.pour.as_ref(),
                         near.as_deref(),
+                        &cfg.lean,
                         cfg.batch.map(|_| &routes[j]),
                     )
                 })

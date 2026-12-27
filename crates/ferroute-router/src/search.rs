@@ -58,6 +58,8 @@ pub struct Ctx<'a> {
     /// Per planar node: what a step there pays for the distance to the net's partner in a
     /// `[[loop]]` rule.
     pub near: Option<&'a [f32]>,
+    /// Direction prices per grid layer ([`crate::lean`]; empty = all 1).
+    pub lean: &'a [crate::lean::DirCosts],
     /// Planar steps between two vias of one path when spans are enabled.
     pub via_gap: u8,
     /// Per lattice layer: cost multiplier of a planar step on it (infinity = the net's
@@ -625,6 +627,7 @@ fn astar_in(
                 + ctx.near.map_or(0.0, |v| v[(mj * g.nx + mi) as usize]);
             let step = len
                 * lmul
+                * ctx.lean.get(l as usize).map_or(1.0, |c| c[d.index()])
                 * (1.0 + ctx.hist_scale * ctx.hist[m as usize] + pen)
                 * (1.0 + ctx.pres_fac * cong)
                 + bend;
@@ -826,6 +829,7 @@ mod tests {
             vm: &vm,
             pour: None,
             near: None,
+            lean: &[],
             via_gap: 3,
             layer_mul: &[],
             hist_scale: 1.0,

@@ -1932,6 +1932,10 @@ fn stage(
         best.out = ferroute_router::route(&best.placed, &router)?;
         best.windowed = false;
     }
+    // On the lattice the result was routed on, which may be the pin raster.
+    if router_full.pitch.is_none() && best.out.stats.pitch > 0 {
+        router_full.pitch = Some(best.out.stats.pitch);
+    }
     if windows && !best.windowed && !best.out.failed.is_empty() {
         best.out = ferroute_router::window::improve_windows(&best.placed, &router_full, best.out)?;
     }
