@@ -16,6 +16,12 @@ ones the hand-routed board does not have. Run times are for 2 threads on a share
 | complex_hierarchy | 2 | 1264.7 / 0 | 1018.5 / 1 | −19 % | 0 | 0 | 17 s |
 | pic_programmer | 2 | 1745.7 / 6 | 1559.7 / 3 | −11 % | 0 | 0 | 144 s |
 | interf_u | 2 | 5101.5 / 84 | 4948.7 / 103 | −3 % | 2 of 200 | 0 | 485 s (limit) |
+| StickHub | 2 | 743 / 87 | 557.6 / 72 | not comparable | 23 of 226 | 0 | 462 s |
+| kit-dev-coldfire-xilinx_5213 | 4 | 9412 / 253 | 8202.5 / 579 | not comparable | 24 of 534 | 0 | 3000 s (limit) |
+
+Track lengths of unfinished boards say little: what is open has no copper yet. On the Coldfire
+board the designer also laid 2.6 m of traces across the ground layer; ferroute keeps signals off
+it (5 mm there), which costs vias.
 
 Shorter is not the same as better: a hand layout also groups buses, keeps room for changes and
 leaves pours whole, which these numbers do not show. ferroute uses the widths of the net
@@ -35,7 +41,16 @@ classes; some boards were drawn wider by hand here and there.
 * **Teardrops.** A rip-up left the old teardrops behind, as obstacles and as copper that KiCad
   reported as unconnected. They now go with their trace.
 
+* **Many small areas in the rules.** StickHub spent 65 % of its time asking whether a point lies in
+  one of its keep-outs. With an index over them and the USB pairs routed side by side, its first
+  routing takes 41 instead of 442 s.
+
 ## Tried without gain
+
+* Coupling more of StickHub's USB pairs: from the pads of its 45°-turned hub (2 instead of 1
+  pair coupled) and also with a trunk that changes layers through one pair of vias (3 pairs). The
+  coupled pairs wall off power and ground on the two layers: 28 connections were open after 693 s
+  and after 1570 s, against 23 in 462 s without either.
 
 * A slower rise of the congestion price (×1.1 or ×1.3 per round instead of ×1.6) with the
   leaning layers: over three seeds of `interf_u` the best attempt leaves 2, 16 and 4 connections
