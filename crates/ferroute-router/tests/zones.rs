@@ -177,3 +177,50 @@ fn same_net_connections_never_cross_at_an_acute_angle() {
     let rep = check(&after, &DrcConfig::default());
     assert_eq!(rep.introduced().count(), 0);
 }
+
+/// The easy way for `S` leads through a channel where a GND pad has the places for its via.
+fn drop_or_signal() -> Board {
+    let mut b = BoardBuilder::new(mm(30), mm(20), 2);
+    let (s, q, q2, gnd) = (b.net("S"), b.net("Q"), b.net("Q2"), b.net("GND"));
+    b.smd2("R1", pt10(40, 100), 0.0, q, s);
+    b.smd2("R2", pt10(260, 100), 0.0, s, q2);
+    b.smd2("G1", pt10(142, 114), 0.0, gnd, gnd);
+    // The channel: x 10..20 mm, y 9.5..10.5 mm; the GND pads stand in a niche beside it.
+    let wall = |x0, y0, x1, y1| rect(x0, y0, x1, y1).bbox().unwrap();
+    b.keepout(wall(100, 0, 200, 95), true, true);
+    b.keepout(wall(100, 105, 125, 200), true, true);
+    b.keepout(wall(159, 105, 200, 200), true, true);
+    b.keepout(wall(125, 124, 159, 200), true, true);
+    let mut board = b.build();
+    let poly = rect(5, 5, 295, 195);
+    board.zones.push(Zone {
+        net: gnd,
+        layers: LayerSet::single(LayerId(1)),
+        outline: poly.clone(),
+        cutouts: Vec::new(),
+        fills: vec![ZoneFill { layer: LayerId(1), polys: vec![poly] }],
+        clearance: 300_000,
+        min_thickness: 250_000,
+        priority: 0,
+        pad_connection: PadConnection::ThermalRelief,
+        thermal_gap: Zone::DEFAULT_THERMAL_GAP,
+        thermal_bridge_width: Zone::DEFAULT_THERMAL_BRIDGE_WIDTH,
+        islands: Default::default(),
+        yields: false,
+        fixed: false,
+    });
+    board
+}
+
+/// A pad has few places for its via to the plane; a signal may find another way later.
+#[test]
+fn a_signal_gives_way_to_the_via_that_joins_a_pad_to_its_plane() {
+    let mut b = drop_or_signal();
+    let out = route(&b, &cfg()).expect("route");
+    assert!(out.failed.is_empty(), "{:?}", out.failed);
+    // A critical one does not give way.
+    let s = b.net_by_name("S").unwrap();
+    b.nets[s.idx()].constraints.priority = Some(1);
+    let out = route(&b, &cfg()).expect("route");
+    assert!(!out.failed.contains(&s), "{:?}", out.failed);
+}

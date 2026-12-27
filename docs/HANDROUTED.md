@@ -45,6 +45,12 @@ classes; some boards were drawn wider by hand here and there.
   one of its keep-outs. With an index over them and the USB pairs routed side by side, its first
   routing takes 41 instead of 442 s.
 
+* **Plane pins of fine-pitch chips.** 21 of the 24 connections open on the Coldfire board were power
+  and ground pins whose few places for a via were taken by signals. What is still in conflict when
+  the negotiation ends used to be settled against the plane drops; now the signals give way, since
+  they often find another way later. Open connections (seeds 1 and 2, same time limits): Coldfire
+  32 and 40 → 26 and 34, StickHub 23 and 37 → 29 and 15.
+
 ## Tried without gain
 
 * Coupling more of StickHub's USB pairs: from the pads of its 45°-turned hub (2 instead of 1

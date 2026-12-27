@@ -1552,7 +1552,8 @@ pub(crate) fn route_prepared_if(
         let b = jobs[j].tbox;
         let hpwl = (b.2 - b.0) + (b.3 - b.1);
         // Dog-bones go last: signals claim their channels first, the dog-bones then take
-        // whatever interstices stay free and are the first to yield (one connection each).
+        // whatever interstices stay free. What stays in conflict in the end is another matter:
+        // there the signals give way (`negotiate`, legalisation).
         let dogbone = !jobs[j].plane.is_empty();
         let rank = cfg.first.iter().position(|&n| n == jobs[j].net).unwrap_or(usize::MAX);
         // Critical nets (pairs, clocks, high-speed) first: later nets route around them.

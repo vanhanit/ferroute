@@ -1071,7 +1071,14 @@ pub fn negotiate(
     // Legalisation: from the lowest priority up, conflicting nets give up their routes, or
     // only the connections in conflict (and those that hang on them), until no resource is
     // shared.
-    for &j in order.iter().rev() {
+    let mut giving: Vec<usize> = order.iter().rev().copied().collect();
+    // Ordinary signals before drops to a plane: a pad has few places for its via, while a
+    // signal may find another way in a window later. Critical nets give way last.
+    giving.sort_by_key(|&j| match jobs[j].tier {
+        0 | 1 => 2,
+        _ => u8::from(!jobs[j].plane.is_empty()),
+    });
+    for &j in &giving {
         if routes[j].paths.is_empty() || !conflicts(&st, grid, plan, &routes[j]) {
             continue;
         }
