@@ -279,6 +279,9 @@ lattice and never ends at a higher weighted quality cost than a lattice run, whi
 `[routing] core = "lattice"` in `--rules`, the flag wins),
 `--allow-via-in-pad`, `--no-via-in-exposed-pads` (also `[routing] via_in_exposed_pads = false`),
 `--no-via-in-test-pads` (test pads take unfilled vias by default; also `[routing] via_in_test_pads = false`),
+`--no-neck-down` (a trace too wide to pass between the neighbours of a fine-pitch pin may start narrower
+there, for 2 mm at most, at no less than half its width, 0.1 mm and the board's minimum; never where a
+current or an impedance sets the width; also `[routing] neck_down = false`),
 `--teardrops`, `--no-refill-zones`,
 `--no-return-vias`, `--no-capacitor-vias`, `--no-spread`.
 

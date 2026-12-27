@@ -179,6 +179,7 @@ pub fn run(c: &IpcCommand) -> Result<ExitCode> {
                 allow_via_in_pad: *allow_via_in_pad,
                 no_via_in_exposed_pads: false,
                 no_via_in_test_pads: false,
+                no_neck_down: false,
                 via_types: Vec::new(),
                 core: None,
                 micro_in_pad: false,

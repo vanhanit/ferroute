@@ -745,7 +745,7 @@ fn route_one(
             st.filter(|s| !used_stubs.contains(s)).map_or(0.0, |s| {
                 let stub = &stubs[s as usize];
                 // A via in a pad costs a via, and more if it must be filled and capped.
-                stub_penalty(&stub_costs, stub.bend, stub.kink, stub.entry)
+                stub_penalty(&stub_costs, stub.bend, stub.kink || stub.neck.is_some(), stub.entry)
                     + match (stub.is_via(), stub.capped) {
                         (false, _) => 0.0,
                         (true, false) => job.costs.via,

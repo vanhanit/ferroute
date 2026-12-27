@@ -155,6 +155,11 @@ pub struct RouteArgs {
     /// costs nothing extra (also `[routing] via_in_test_pads = false` in --rules).
     #[arg(long)]
     pub no_via_in_test_pads: bool,
+    /// Traces keep their width right up to the pad. By default a trace that is too wide to pass
+    /// between the neighbours of a fine-pitch pin starts narrower there, for 2 mm at most and
+    /// never below the board's minimum (also `[routing] neck_down = false` in --rules).
+    #[arg(long)]
+    pub no_neck_down: bool,
     /// Via kinds the router may create, comma separated: through, blind, buried, micro
     /// (default through; also `[routing] via_types` in --rules). Blind, buried and micro
     /// vias need HDI fabrication: an extra cost.
@@ -424,6 +429,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
     let mut via_in_pad_cost = None;
     let mut via_in_exposed_pads = !a.no_via_in_exposed_pads;
     let mut via_in_test_pads = !a.no_via_in_test_pads;
+    let mut neck_down = !a.no_neck_down;
     let mut curves = a.curves;
     let mut teardrops = a.teardrops;
     let mut rules_ripup = RipupScope::None;
@@ -444,6 +450,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
         via_in_pad_cost = rules.via_in_pad_cost();
         via_in_exposed_pads &= rules.via_in_exposed_pads();
         via_in_test_pads &= rules.via_in_test_pads();
+        neck_down &= rules.neck_down();
         curves = curves.or(rules.curves_mm());
         if a.via_types.is_empty()
             && let Some(p) = rules.via_policy()
@@ -548,6 +555,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
                 .map_or(RouterConfig::default().via_in_pad_cost, |x| x as f32),
             via_in_exposed_pads,
             via_in_test_pads,
+            neck_down,
             via_policy,
             core,
             batch: a.batch.map(|size| ferroute_router::batch::BatchConfig {

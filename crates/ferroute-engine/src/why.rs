@@ -5,8 +5,9 @@
 //! other nets that may move. If that finds a way, the nets whose traces it runs into are
 //! what is in the way; if it finds none, no re-routing of other nets can help.
 
-use ferroute_board::{Board, NetId, Origin, RemovedItems};
-use ferroute_drc::{DrcConfig, connectivity::Unconnected};
+use ferroute_board::constraints::neck_width;
+use ferroute_board::{Board, NetId, Origin, PadId, RemovedItems, Track};
+use ferroute_drc::{DrcConfig, ItemRef, ViolationKind, connectivity::Unconnected};
 use ferroute_geom::{Coord, Point};
 use ferroute_router::RouterConfig;
 use ferroute_router::blockers::{self, Way};
@@ -27,6 +28,9 @@ pub enum Reason {
     /// No way even without the other nets' traces: pads, locked copper, keep-outs, the
     /// board edge or the net's own rules leave no room.
     NoRoom,
+    /// The net's trace is too wide for one of the two pads ([`Open::pin`]): it breaks the
+    /// clearance to the pads beside it, whatever else moves.
+    TooWide,
     /// There is a way that meets no other trace, but the copper was not kept: it would cut a
     /// pour in two or break a limit of the net.
     Refused,
@@ -40,6 +44,17 @@ pub struct Open {
     pub to: Point,
     #[serde(flatten)]
     pub why: Reason,
+    /// With [`Reason::TooWide`]: the pad with the least room.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<TightPin>,
+}
+
+/// A pad whose neighbours leave no room for a trace as wide as its net's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TightPin {
+    pub at: Point,
+    /// The widest trace that keeps the clearance at the pad's centre (nm; 0: none does).
+    pub fits: Coord,
 }
 
 impl Open {
@@ -64,6 +79,26 @@ impl Open {
                 format!(
                     "no room even without the other nets' traces: pads, locked copper, \
                      keep-outs, the board edge or its own rules{rules}"
+                )
+            }
+            Reason::TooWide => {
+                let class = board
+                    .nets
+                    .get(self.net.idx())
+                    .and_then(|n| board.rules.classes.get(usize::from(n.class)));
+                let width = class.map_or(0, |c| c.track_width);
+                let (at, fits) = self.pin.map_or((self.from, 0), |p| (p.at, p.fits));
+                let most = if fits > 0 {
+                    format!("at most {} mm fits", mm(fits))
+                } else {
+                    "no trace fits".to_owned()
+                };
+                format!(
+                    "a {} mm trace is too close to the pads beside the one at ({:.2}, {:.2}): \
+                     {most}; allow a narrower class or a smaller clearance for it",
+                    mm(width),
+                    mm(at.x),
+                    mm(at.y)
                 )
             }
             Reason::Refused => {
@@ -107,13 +142,92 @@ pub fn explain(
     board.arcs.iter_mut().for_each(|a| a.origin = Origin::Existing);
     board.vias.iter_mut().for_each(|v| v.origin = Origin::Existing);
     let board = &board;
+    let tight = tight_pins(board, open, router.neck_down);
     let one = |u: &Unconnected| {
+        let ends = tight.iter().filter(|(n, p)| *n == u.net && (p.at == u.a || p.at == u.b));
+        if let Some(&(_, pin)) = ends.min_by_key(|(_, p)| p.fits) {
+            let why = Reason::TooWide;
+            return Open { net: u.net, from: u.a, to: u.b, why, pin: Some(pin) };
+        }
         let late = || timed_out || router.deadline.expired();
         let why = if late() { Reason::OutOfTime } else { reason(board, u, router) };
         let why = if late() { Reason::OutOfTime } else { why };
-        Open { net: u.net, from: u.a, to: u.b, why }
+        Open { net: u.net, from: u.a, to: u.b, why, pin: None }
     };
     open.par_iter().take(MAX).map(one).collect()
+}
+
+/// The pads at the ends of `open` where a trace of the net's width (with `neck_down`: the least
+/// it may have at a pad) breaks the clearance to
+/// another pad on every layer: the oracle judges a dot of that width at each centre, on the
+/// board with nothing but its pads.
+fn tight_pins(board: &Board, open: &[Unconnected], neck_down: bool) -> Vec<(NetId, TightPin)> {
+    let mut bare = board.clone();
+    bare.tracks.clear();
+    bare.arcs.clear();
+    bare.vias.clear();
+    bare.zones.clear();
+    bare.teardrops.clear();
+    // The pad each dot is for.
+    let mut pads: Vec<PadId> = Vec::new();
+    for id in board.pad_ids() {
+        let (net, at) = (board.pad(id).net, board.pad_position(id));
+        if !open.iter().any(|u| u.net == net && (u.a == at || u.b == at)) {
+            continue;
+        }
+        let Some(n) = board.nets.get(net.idx()) else { continue };
+        let Some(class) = board.rules.classes.get(usize::from(n.class)) else { continue };
+        let neck = neck_width(board, net).filter(|_| neck_down);
+        let width = neck.unwrap_or(class.track_width);
+        for layer in board.pad(id).layers.iter() {
+            bare.tracks.push(Track {
+                start: at,
+                end: at,
+                width,
+                layer,
+                net,
+                locked: false,
+                origin: Origin::Routed,
+            });
+            pads.push(id);
+        }
+    }
+    if pads.is_empty() {
+        return Vec::new();
+    }
+    let cfg = DrcConfig { courtyards: false, connectivity: false, ..DrcConfig::default() };
+    let mut fits: Vec<Coord> = bare.tracks.iter().map(|t| t.width).collect();
+    for v in ferroute_drc::check(&bare, &cfg).violations {
+        if !matches!(v.kind, ViolationKind::Clearance | ViolationKind::Short) {
+            continue;
+        }
+        let dot = match (v.a, v.b) {
+            (ItemRef::Track(i), Some(ItemRef::Pad(_)))
+            | (ItemRef::Pad(_), Some(ItemRef::Track(i))) => i as usize,
+            _ => continue,
+        };
+        // Both sides of the trace give way by the same amount (for the report, in whole µm).
+        #[allow(clippy::cast_possible_truncation)]
+        let lacks = v.required - v.actual.floor() as Coord;
+        let room = (bare.tracks[dot].width - 2 * lacks).max(0) / 1000 * 1000;
+        fits[dot] = fits[dot].min(room);
+    }
+    // The layer with the most room counts.
+    let mut out: Vec<(NetId, TightPin)> = Vec::new();
+    for (k, &id) in pads.iter().enumerate() {
+        if pads[..k].contains(&id) {
+            continue;
+        }
+        let dots = || (k..pads.len()).filter(|&j| pads[j] == id);
+        let Some(best) = dots().max_by_key(|&j| fits[j]) else { continue };
+        if dots().all(|j| fits[j] < bare.tracks[j].width) {
+            out.push((
+                board.pad(id).net,
+                TightPin { at: board.pad_position(id), fits: fits[best] },
+            ));
+        }
+    }
+    out
 }
 
 fn reason(board: &Board, u: &Unconnected, router: &RouterConfig) -> Reason {

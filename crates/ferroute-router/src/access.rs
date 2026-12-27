@@ -9,8 +9,9 @@
 //!   that other nets' lattice copper could violate clearance with it (see [`Stub`]).
 
 use crate::grid::{Grid, NodeIdx};
-use crate::legality::{ClassLegality, Obstacles, allows};
+use crate::legality::{ClassGeom, ClassLegality, Obstacles, allows};
 use crate::plan::{ClassPlan, Plan};
+use ferroute_board::constraints::{is_beside_pad, neck_width};
 use ferroute_board::{Board, LayerId, NetId, PadId};
 use ferroute_drc::quality::is_sliver;
 use ferroute_geom::{Coord, Dir8, Hull, Point, Rect, Segment, point_segment_dist_lt};
@@ -77,6 +78,8 @@ pub struct Stub {
     ///
     /// [`Costs::pad_via`]: crate::search::Costs::pad_via
     pub capped: bool,
+    /// Width of a break-out narrower than its net's traces ([`neck_terminals`]).
+    pub neck: Option<Coord>,
 }
 
 impl Stub {
@@ -300,6 +303,7 @@ pub fn pad_terminals(
             tap: false,
             entry: Entry::Middle,
             capped: false,
+            neck: None,
             node: n,
             net,
             radius: r,
@@ -321,6 +325,108 @@ pub fn pad_terminals(
         }
     }
     out
+}
+
+/// Whether not even the spot at the centre of `pad` is legal for a trace as wide as its net's.
+fn is_too_tight(
+    board: &Board,
+    grid: &Grid,
+    obs: &Obstacles,
+    cp: &ClassPlan,
+    net: NetId,
+    pad: PadId,
+) -> bool {
+    let dot = Hull::disk(board.pad_position(pad), cp.geom.track_radius);
+    let on = board.pad(pad).layers;
+    grid.layers
+        .iter()
+        .filter(|&&l| on.contains(l))
+        .all(|&l| !allows(obs.classify_track(&dot, l, &cp.geom), net))
+}
+
+/// The width at which traces from `pad` and from the pins beside it on its part run side by
+/// side with their clearance, all of them alike.
+fn width_beside_pins(board: &Board, pad: PadId, net: NetId) -> Coord {
+    let (at, on) = (board.pad_position(pad), board.pad(pad).layers);
+    let pins = &board.footprint(board.pad(pad).footprint).pads;
+    let other = |p: &&PadId| {
+        let q = board.pad(**p);
+        q.net != net && q.net != NetId::NONE && q.layers.intersects(on)
+    };
+    pins.iter()
+        .filter(other)
+        .map(|&p| {
+            let apart = (board.pad_position(p) - at).norm2().isqrt();
+            Coord::try_from(apart).unwrap_or(Coord::MAX)
+                - board.clearance_between(net, board.pad(p).net)
+        })
+        .min()
+        .unwrap_or(Coord::MAX)
+}
+
+/// Break-outs of `pad` that are narrower than the net's traces, besides the `wide` ones it
+/// has: where the full width does not fit between the pads beside it, where traces from
+/// neighbouring pins do not fit side by side, or (`last_resort`) where no other break-out has
+/// room. They are as wide as fits and at least
+/// [`ferroute_board::constraints::neck_width`], stay beside the pad, and end on a lattice
+/// node where the full width is legal: the rest of the trace has it.
+#[allow(clippy::too_many_arguments)]
+pub fn neck_terminals(
+    board: &Board,
+    grid: &Grid,
+    obs: &Obstacles,
+    leg: &ClassLegality,
+    cp: &ClassPlan,
+    plan: &Plan,
+    net: NetId,
+    pad: PadId,
+    (wide, last_resort): (bool, bool),
+    stubs: &mut Vec<Stub>,
+) -> Vec<Terminal> {
+    /// Widths are multiples of this (nm).
+    const STEP: Coord = 10_000;
+    let Some(least) = neck_width(board, net) else { return Vec::new() };
+    let of_width = |w: Coord| {
+        let geom = ClassGeom { track_width: w, track_radius: (w + 1) / 2, ..cp.geom };
+        ClassPlan { geom, ..*cp }
+    };
+    let tight = is_too_tight(board, grid, obs, cp, net, pad);
+    let beside = width_beside_pins(board, pad, net) / STEP * STEP;
+    let crowded = beside < cp.geom.track_width;
+    if !tight && !crowded && (wide || !last_resort) {
+        return Vec::new();
+    }
+    // Widest first.
+    let width = |k: i64| ((least / STEP + k) * STEP).max(least);
+    let fits = |k: i64| !is_too_tight(board, grid, obs, &of_width(width(k)), net, pad);
+    let most = (cp.geom.track_width - 1) / STEP - least / STEP;
+    let alone = width((first_false(most, fits) - 1).max(0));
+    let mut widths = vec![if crowded { alone.min(beside).max(least) } else { alone }, least];
+    widths.dedup();
+    for w in widths {
+        let first = stubs.len();
+        let narrow = of_width(w);
+        let last = (last_resort, false);
+        let mut out = pad_terminals(board, grid, obs, leg, &narrow, plan, net, pad, last, stubs);
+        out.retain(|t| {
+            t.stub.is_some_and(|s| {
+                let path = &stubs[s as usize].path;
+                path.windows(2).all(|p| is_beside_pad(board, pad, p[0], p[1]))
+            })
+        });
+        for s in &mut stubs[first..] {
+            s.neck = Some(w);
+            // The lattice traces it keeps away are of the full width.
+            let l = grid.coords(s.node).2;
+            let segs: Vec<Segment> = s.path.windows(2).map(|p| Segment::new(p[0], p[1])).collect();
+            let r = (narrow.geom.track_radius + cp.geom.track_radius + 1) / 2;
+            (s.keepout_nodes, s.keepout_edges) = stub_keepout(grid, l, s.node, &segs, r);
+        }
+        if !out.is_empty() {
+            return out;
+        }
+    }
+    Vec::new()
 }
 
 /// Places tried between the middle of a side and its end.
@@ -468,6 +574,7 @@ fn beside_the_middle(
             tap: false,
             entry,
             capped: false,
+            neck: None,
         });
     }
 }
@@ -670,6 +777,7 @@ pub fn trace_terminals(
             tap: true,
             entry: Entry::Middle,
             capped: false,
+            neck: None,
         });
         out.push(Terminal { node, stub: Some(id), heading: Some(dir.opposite()) });
     }
@@ -797,6 +905,7 @@ pub fn via_terminals(
             tap: false,
             entry: Entry::Middle,
             capped: false,
+            neck: None,
             node: n,
             net,
             radius: r,
@@ -1126,6 +1235,7 @@ mod tests {
             tap: false,
             entry: Entry::Middle,
             capped: false,
+            neck: None,
         }
     }
 

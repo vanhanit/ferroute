@@ -213,6 +213,11 @@ pub struct RouterConfig {
     /// fabrication cost) and is priced like any via.
     #[serde(default = "default_true")]
     pub via_in_test_pads: bool,
+    /// Where a trace of the net's width does not fit between the pads beside its own, the
+    /// break-out may be narrower: at most 2 mm from the pad, and never below
+    /// [`ferroute_board::constraints::neck_width`]. The rest has the full width.
+    #[serde(default = "default_true")]
+    pub neck_down: bool,
     /// Internal: the exposed pad the current window re-route may put a via into.
     #[serde(skip)]
     pub exposed_via_pad: Option<PadId>,
@@ -386,6 +391,7 @@ impl Default for RouterConfig {
             via_in_exposed_pads: true,
             exposed_via_pad: None,
             via_in_test_pads: true,
+            neck_down: true,
             via_policy: ferroute_board::ViaPolicy::default(),
             micro_via_factor: vspan::MICRO_FACTOR,
             span_via_factor: vspan::SPAN_FACTOR,
@@ -1269,6 +1275,21 @@ pub(crate) fn route_prepared_if(
                     (cfg.side_entries, cfg.off_centre_ends),
                     stubs,
                 ));
+                if cfg.neck_down {
+                    let wide = stubs.len() > first;
+                    ts.extend(access::neck_terminals(
+                        board,
+                        grid,
+                        obs,
+                        &legal[class],
+                        cp,
+                        plan,
+                        net,
+                        pad,
+                        (wide, cfg.side_entries),
+                        stubs,
+                    ));
+                }
                 // A direction already used by a direct link is not a break-out any more.
                 ts.retain(|t| {
                     t.stub.is_none_or(|sid| {

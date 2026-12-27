@@ -114,7 +114,7 @@ Update the benchmark baseline only on purpose:
 - [ ] **INV-PLACE-3** each coordinate a translation moves lands on the absolute placement grid (`PlaceConfig::grid`, `--move-grid`); a coordinate it does not move keeps its original value (`ferroute_place::lands_on_grid`).
 - [ ] **INV-ROUTE-2** every routed connection ends exactly at the pad centre, crosses the pad edge on an axis through the centre (side midpoint for rectangular pads, any 0/45/90° line for circular pads), and every segment is 0°/45°/90°. Last resort, only in a local window whose connection has no way otherwise (`RouterConfig::side_entries`, maintainers' decision): the trace crosses the edge beside the middle of a side and runs on to the centre inside the pad. Where even that fails (copper at the centre itself may break a clearance), it ends inside the pad off the centre, as near to it as is legal (`RouterConfig::off_centre_ends`, maintainers' decision).
 - [ ] **INV-ROUTE-3** no acid traps: same-net copper never meets at < 90° outside pad/via copper (`ferroute_drc::quality::acute_angles` is empty), and no overlapping same-net copper.
-- [ ] **INV-RULE-1** traces are never narrower than their net's rule width (net class, current-derived or impedance-derived, whichever is widest), except that a custom rule's maximum caps the class width, and a manual spoke that lies inside the relief's own spoke may be as thin as the board allows; classes below the board's minimum sizes are raised to them; per-net clearance, via size and via limits are always honoured.
+- [ ] **INV-RULE-1** traces are never narrower than their net's rule width (net class, current-derived or impedance-derived, whichever is widest), except that within 2 mm of a pad a trace may start narrower where its width leaves no room there (`RouterConfig::neck_down`, `constraints::neck_width`: at least half the width, 0.1 mm and the board's and custom minimum; never where a current or an impedance sets the width; maintainers' decision), a custom rule's maximum caps the class width, and a manual spoke that lies inside the relief's own spoke may be as thin as the board allows; classes below the board's minimum sizes are raised to them; per-net clearance, via size and via limits are always honoured.
 - [ ] **INV-CONN-1** connectivity never decreases.
 - [ ] **INV-COST-1** PathFinder costs non-negative; present factor and history monotone.
 - [ ] **INV-ACCEL-1** accelerators never change results (legality tables equal with/without).
@@ -140,7 +140,7 @@ Completion and DRC come first; within that, every result must look hand-tuned:
   amplitude and constant leg spacing — never square or mitred bumps.
 * **No acid traps** (acute same-net junctions) and no overlapping copper — branches leave
   existing copper at ≥ 90°.
-* **Never narrow a trace** or change any per-net rule ad hoc. Widths/clearances/vias come
+* **Never narrow a trace** (but for its short start at a tight pad, INV-RULE-1) or change any per-net rule ad hoc. Widths/clearances/vias come
   from the net's rules only.
 * **Electrical best practice:** honour per-net constraints — maximum current (derive the
   minimum width; IPC-2221 today, IPC-2152 curve fits planned — task #20), frequency / high-speed (fewer vias, 45° not 90° bends, short

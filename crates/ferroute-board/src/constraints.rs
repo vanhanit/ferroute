@@ -9,9 +9,9 @@
 use crate::custom::{ConstraintKind, ItemCtx, ItemType};
 use crate::electrical::CoupledModel;
 use crate::{Board, LayerId, LayerSet, NetClass, NetId};
-use ferroute_geom::Coord;
 use ferroute_geom::detmath::{exp, ln, pow};
 use ferroute_geom::units::format_mm;
+use ferroute_geom::{Coord, Point};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -941,6 +941,39 @@ pub fn required_width(board: &Board, net: NetId) -> Coord {
     class_w.max(current_w).max(micro_w).max(strip_w).max(board.rules.min_width_for_net(board, net))
 }
 
+/// How far from its pad (nm) a trace may be narrower than its net's width
+/// ([`neck_width`]).
+pub const NECK_REACH: Coord = 2_000_000;
+
+/// Least width of a neck where the board sets no minimum (nm).
+const NECK_LEAST: Coord = 100_000;
+
+/// The narrowest a trace of `net` may be right beside one of its pads, where its own width
+/// leaves no room between the neighbours: half its width, and no less than the board and its
+/// custom rules allow. `None` where the width follows from a current or an impedance.
+#[must_use]
+pub fn neck_width(board: &Board, net: NetId) -> Option<Coord> {
+    let c = &board.nets.get(net.idx())?.constraints;
+    let paired = board.diff_pairs.iter().any(|p| p.zdiff_mohm.is_some() && p.contains(net));
+    if c.max_current_ma.is_some() || c.impedance_mohm.is_some() || paired {
+        return None;
+    }
+    let width = board.rules.class_of(board, net).track_width;
+    let least = ((width + 1) / 2)
+        .max(NECK_LEAST)
+        .max(board.rules.min_track_width)
+        .max(board.rules.min_width_for_net(board, net));
+    (least < width).then_some(least)
+}
+
+/// Whether the trace from `a` to `b` stays within [`NECK_REACH`] of `pad`.
+#[must_use]
+pub fn is_beside_pad(board: &Board, pad: crate::PadId, a: Point, b: Point) -> bool {
+    let hull = board.pad_hull(pad);
+    let near = |p| hull.clearance_violated(&ferroute_geom::Hull::disk(p, 0), NECK_REACH);
+    near(a) && near(b)
+}
+
 /// `true` when the net has an impedance target that no trace width can reach with this
 /// stack-up on some layer the net may use (inner layers only when the board declares an
 /// inner dielectric). Such a rule cannot be met by width and must be reported.
@@ -1193,6 +1226,28 @@ mod tests {
         assert!(!impedance_unattainable(&board, n));
     }
     use crate::builder::{BoardBuilder, mm};
+
+    #[test]
+    fn a_neck_keeps_every_minimum() {
+        let mut b = BoardBuilder::new(mm(30), mm(20), 2);
+        let n = b.net("A");
+        let mut board = b.build();
+        let mut least = |width, min| {
+            board.rules.classes[0].track_width = width;
+            board.rules.min_track_width = min;
+            neck_width(&board, n)
+        };
+        assert_eq!(least(400_000, 0), Some(200_000), "half the width");
+        assert_eq!(least(150_000, 0), Some(100_000), "but 0.1 mm");
+        assert_eq!(least(400_000, 250_000), Some(250_000), "and the board's minimum");
+        assert_eq!(least(100_000, 0), None);
+        board.rules.classes[0].track_width = 400_000;
+        for (current, impedance) in [(Some(100), None), (None, Some(50_000))] {
+            board.nets[n.idx()].constraints.max_current_ma = current;
+            board.nets[n.idx()].constraints.impedance_mohm = impedance;
+            assert_eq!(neck_width(&board, n), None);
+        }
+    }
 
     #[test]
     fn ipc2221_widths_match_reference_values() {

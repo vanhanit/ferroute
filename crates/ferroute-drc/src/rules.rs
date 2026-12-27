@@ -225,6 +225,19 @@ fn check_pair(board: &Board, pair: &ferroute_board::DiffPair) -> Vec<ConstraintI
     out
 }
 
+/// Whether `t` is the narrow piece of a trace at one of its net's pads
+/// ([`ferroute_board::constraints::neck_width`]).
+#[must_use]
+pub fn is_neck(board: &Board, t: &ferroute_board::Track) -> bool {
+    ferroute_board::constraints::neck_width(board, t.net).is_some_and(|least| t.width >= least)
+        && board.pad_ids().any(|p| {
+            let pad = board.pad(p);
+            pad.net == t.net
+                && pad.layers.contains(t.layer)
+                && ferroute_board::constraints::is_beside_pad(board, p, t.start, t.end)
+        })
+}
+
 /// Checks every net's electrical constraints. Deterministic order: per net (width,
 /// length, vias), then per matching group (skew).
 #[must_use]
@@ -247,6 +260,7 @@ pub fn check_constraints(board: &Board) -> Vec<ConstraintIssue> {
             .tracks
             .iter()
             .filter(|t| t.net == id && t.origin == routed)
+            .filter(|t| t.width >= need || !is_neck(board, t))
             .map(|t| t.width)
             .chain(board.arcs.iter().filter(|a| a.net == id && a.origin == routed).map(|a| a.width))
             .min();
@@ -299,6 +313,27 @@ pub fn check_constraints(board: &Board) -> Vec<ConstraintIssue> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn only_a_short_narrow_start_at_a_pad_is_a_neck() {
+        let mut b = BoardBuilder::new(mm(40), mm(30), 2);
+        let a = b.net("A");
+        b.smd2("R1", pt10(100, 100), 0.0, a, a);
+        let mut board = b.build();
+        let at = board.pad_position(ferroute_board::PadId(0));
+        let narrow = |board: &mut Board, from, to, width| {
+            let origin = Origin::Routed;
+            let (layer, net) = (ferroute_board::LayerId(0), a);
+            let start = at + ferroute_geom::Point::new(0, from);
+            let end = at + ferroute_geom::Point::new(0, to);
+            board.tracks = vec![Track { start, end, width, layer, net, locked: false, origin }];
+            check_constraints(board).len()
+        };
+        assert_eq!(narrow(&mut board, 0, mm(1), 150_000), 0);
+        assert_eq!(narrow(&mut board, 0, mm(1), 90_000), 1, "too narrow");
+        assert_eq!(narrow(&mut board, 0, mm(4), 150_000), 1, "too long");
+        assert_eq!(narrow(&mut board, mm(4), mm(5), 150_000), 1, "too far");
+    }
+
+    #[test]
     fn pair_gaps_allow_rounding_of_imported_diagonals() {
         // KiCad rounds diagonal copper to whole nanometres: a 0.2 mm gap reads 0.199999 mm.
         assert!(!super::gap_bad(200_000, 200_000, 199_999, 200_001));
@@ -308,9 +343,9 @@ mod tests {
     }
 
     use super::*;
-    use ferroute_board::Via;
     use ferroute_board::builder::{BoardBuilder, mm, pt10};
     use ferroute_board::constraints::MatchGroup;
+    use ferroute_board::{Track, Via};
 
     fn two_nets() -> (ferroute_board::Board, ferroute_board::NetId, ferroute_board::NetId) {
         let mut b = BoardBuilder::new(mm(40), mm(30), 2);

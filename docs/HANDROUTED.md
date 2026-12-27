@@ -62,8 +62,14 @@ classes; some boards were drawn wider by hand here and there.
   top of the file, before the layers and nets. KiCad 10 files name their nets and read well all
   the same; in older files, which number them, KiCad lost the net of some traces.
 
-Not seen yet: openings drawn on the solder-mask layer. On One-Air-Max new copper runs under five of
-them, which KiCad reports as mask bridges (the hand-routed board has ten).
+* **Fine-pitch pins** (`RouterConfig::neck_down`). The Tiny Tapeout demo asks for 0.245 mm traces with
+  0.2 mm clearance at pins 0.4 mm apart, which cannot leave side by side; by hand they start at 0.16
+  to 0.18 mm. ferroute's traces may now start narrower too, for 2 mm at most: 66 → 58 connections open
+  (two threads, 900 s). Narrow starts only where the full width breaks a clearance at the pin itself,
+  not where neighbours crowd each other: 72 (on a busier machine).
+
+One-Air-Max shows five more solder-mask bridges than by hand. Its mask is opened along high-current
+traces that the full rip-up removes; the ground pour then fills the space under the openings.
 
 ## Tried without gain
 

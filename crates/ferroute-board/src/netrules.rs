@@ -48,6 +48,9 @@ pub struct RoutingSpec {
     /// Allow a via inside a test pad ([`crate::Board::is_test_pad`]): probed or
     /// hand-soldered only, so the via stays unfilled. Default `true`.
     pub via_in_test_pads: Option<bool>,
+    /// `false`: traces keep their width up to the pad even where it leaves no room there.
+    #[serde(default)]
+    pub neck_down: Option<bool>,
     /// Curves in place of 45° bends, with radii up to this (mm).
     pub curves_mm: Option<f64>,
     /// Via kinds the router may create: any of `"through"`, `"blind"`, `"buried"`,
@@ -425,6 +428,12 @@ impl RuleSet {
     #[must_use]
     pub fn curves_mm(&self) -> Option<f64> {
         self.routing.as_ref().and_then(|r| r.curves_mm)
+    }
+
+    /// `[routing] neck_down` (`true` when absent).
+    #[must_use]
+    pub fn neck_down(&self) -> bool {
+        self.routing.as_ref().and_then(|r| r.neck_down).unwrap_or(true)
     }
 
     /// `[routing] via_in_test_pads` (`true` when absent).
@@ -853,6 +862,16 @@ mod tests {
             ..RuleSet::default()
         };
         assert!(!off.via_in_test_pads());
+    }
+
+    #[test]
+    fn neck_down_defaults_on_and_can_be_turned_off() {
+        assert!(RuleSet::default().neck_down());
+        let off = RuleSet {
+            routing: Some(RoutingSpec { neck_down: Some(false), ..RoutingSpec::default() }),
+            ..RuleSet::default()
+        };
+        assert!(!off.neck_down());
     }
 
     #[test]

@@ -293,7 +293,8 @@ edge.
   `delay_ps_per_mm` gives √εeff/c for delay matching. IPC-2152 is deliberately not
   implemented (proprietary charts). Results are rounded *up* to 10 µm, computed only with
   `detmath` (IEEE-portable `exp/ln/pow`). `resolve` moves a
-  wider-than-class net into a derived class before routing. Traces are never narrowed.
+  wider-than-class net into a derived class before routing. Traces are never narrowed, except for
+  a short start at a pad whose neighbours leave no room for the full width (`neck_width`).
 * **Cost policy (router::search::net_costs):** high-speed nets (≥ 50 MHz or
   impedance-controlled) pay vias ×3, 90° bends ×4 (two 45° bends are cheaper) and
   via-turns ×2. Via-limited nets pay `1 + 4/(1 + max_vias)` more per via.

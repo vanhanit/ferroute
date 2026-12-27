@@ -63,7 +63,8 @@ pub fn emit(
         let st = &stubs[s as usize];
         for w in st.path.windows(2) {
             if w[0] != w[1] {
-                tracks.push(track(w[0], w[1], st.layer));
+                let width = st.neck.unwrap_or(cg.track_width);
+                tracks.push(Track { width, ..track(w[0], w[1], st.layer) });
             }
         }
     }
@@ -142,6 +143,7 @@ mod tests {
             class: 0,
         };
         let stub = |layer: u8| Stub {
+            neck: None,
             path: vec![at, at],
             layer: LayerId(layer),
             reserved: Vec::new(),
