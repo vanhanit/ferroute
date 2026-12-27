@@ -70,9 +70,15 @@ fn tracks_get_kicads_verdict() {
 
 #[test]
 fn vias_get_kicads_verdict() {
-    for (x, y, legal) in [(120.0, 112.0, false), (126.301, 115.0, true)] {
+    for (net, x, y, legal) in [
+        ("S3", 120.0, 112.0, false),
+        ("S3", 126.301, 115.0, true),
+        // Beside its own pad of the net tie: the hole keeps 0.25 mm from the tie's copper.
+        ("GND", 121.15, 125.0, false),
+        ("GND", 121.05, 125.0, true),
+    ] {
         let mut b = load(&fixture());
-        let net = b.net_by_name("S3").unwrap();
+        let net = b.net_by_name(net).unwrap();
         b.vias.push(Via {
             pos: at(x, y),
             diameter: 600_000,

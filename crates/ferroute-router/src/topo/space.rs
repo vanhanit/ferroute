@@ -342,6 +342,9 @@ impl<'a> Space<'a> {
         let own_cl = board.clearance_between(net, net);
         let sliver = |h: &Hull| ferroute_drc::quality::is_sliver(&hull, h, own_cl);
         let window = Rect::new(via.pos, via.pos).inflate(via.diameter / 2 + self.reach + 1);
+        if board.hole_near_tie(via.layers, &hole).is_some() {
+            return false;
+        }
         let h2h = |other: NetId| {
             if self.custom {
                 rules.hole_to_hole_for(

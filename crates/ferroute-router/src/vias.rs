@@ -131,7 +131,9 @@ pub(crate) fn via_legal(
     {
         return false;
     }
-    if ferroute_drc::zones::conflicts(base, &st.fills, &hull, via.layers, via.net, 0) {
+    if ferroute_drc::zones::conflicts(base, &st.fills, &hull, via.layers, via.net, 0)
+        || base.hole_near_tie(via.layers, &hole).is_some()
+    {
         return false;
     }
     let same = |n: NetId| n == via.net && n != NetId::NONE;

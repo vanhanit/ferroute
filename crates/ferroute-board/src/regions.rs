@@ -694,6 +694,20 @@ impl Board {
         net
     }
 
+    /// The net-tie copper on `layers` that the drill `hole` comes too near to. A via may
+    /// touch the tie from the pad of its net, but its hole keeps the hole clearance from
+    /// the tie itself, which is of no net.
+    #[must_use]
+    pub fn hole_near_tie(&self, layers: LayerSet, hole: &Hull) -> Option<u32> {
+        let ties = self.part_copper.iter().filter(|t| !t.pads.is_empty());
+        ties.map(|t| t.zone).find(|&z| {
+            let mut fills = self.zones[z as usize].fill_polys();
+            fills.any(|(l, p)| {
+                layers.contains(l) && p.hull_violates(hole, self.rules.hole_clearance)
+            })
+        })
+    }
+
     /// `true` when `net` has a pad on the net-tie copper `zone`.
     #[must_use]
     pub fn ties_net(&self, zone: u32, net: NetId) -> bool {

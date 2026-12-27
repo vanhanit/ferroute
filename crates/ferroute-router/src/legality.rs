@@ -686,9 +686,13 @@ impl Obstacles {
         }
         for i in self.near_fills(copper.bbox()) {
             let f = &self.fills[i as usize];
-            if span.is_none_or(|s| s.contains(f.layer))
-                && f.index.hull_violates(&copper, cg.clearance.max(f.clearance))
-            {
+            let on_layer = span.is_none_or(|s| s.contains(f.layer));
+            // See `Board::hole_near_tie`.
+            let tie = on_layer && !f.tied.is_empty();
+            if tie && f.index.hull_violates(&drill, self.rules.hole_clearance) {
+                return BLOCKED;
+            }
+            if on_layer && f.index.hull_violates(&copper, cg.clearance.max(f.clearance)) {
                 state = merge(state, f.owner(&copper));
                 if state == BLOCKED {
                     return BLOCKED;

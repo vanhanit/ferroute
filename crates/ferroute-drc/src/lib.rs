@@ -715,6 +715,33 @@ fn check_holes(board: &Board, items: &[CopperItem]) -> Vec<Violation> {
     let hs = holes(board, items);
     let r = &board.rules;
     let mut out = Vec::new();
+    // A via that touches a net tie from its own net's pad. KiCad lets the hole of some that
+    // overlap the tie pass; new ones never get that near.
+    for (i, v) in board.vias.iter().enumerate() {
+        let hole = Hull::disk(v.pos, v.drill / 2);
+        let introduced = v.origin == Origin::Routed;
+        let Some(z) = board.hole_near_tie(v.layers, &hole) else { continue };
+        let tie = || board.zones[z as usize].fill_polys().filter(|(l, _)| v.layers.contains(*l));
+        let on_tie = |h: &Hull| tie().any(|(_, p)| p.hull_violates(h, 0));
+        if !introduced && on_tie(&v.hull()) && !on_tie(&hole) {
+            continue;
+        }
+        let gap = |p: &ferroute_geom::Polygon| {
+            let edges = p.edges().map(|e| hole.distance(&Hull::capsule(e.a, e.b, 0)));
+            if p.contains(v.pos) { 0.0 } else { edges.fold(f64::INFINITY, f64::min) }
+        };
+        out.push(Violation {
+            kind: ViolationKind::HoleClearance,
+            a: ItemRef::Via(u32::try_from(i).unwrap_or(u32::MAX)),
+            b: Some(ItemRef::Zone(z)),
+            layer: tie().next().map(|(l, _)| l),
+            at: v.pos,
+            actual: tie().map(|(_, p)| gap(p)).fold(f64::INFINITY, f64::min),
+            required: r.hole_clearance,
+            introduced,
+            severity: Severity::Error,
+        });
+    }
     // Hole-to-hole (net independent).
     let reach_h2h = r.effective_hole_to_hole();
     let hb: Vec<Rect> = hs.iter().map(|h| h.hull.bbox().inflate(reach_h2h / 2 + 1)).collect();
