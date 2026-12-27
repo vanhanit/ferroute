@@ -69,6 +69,9 @@ pub struct DesignRules {
     pub hole_to_hole: Coord,
     /// Minimum copper-to-hole clearance for holes of other nets.
     pub hole_clearance: Coord,
+    /// Least clearance where no custom rule asks for another (KiCad `min_clearance`).
+    #[serde(default)]
+    pub min_clearance: Coord,
     pub min_track_width: Coord,
     pub min_via_diameter: Coord,
     pub min_via_drill: Coord,
@@ -108,6 +111,7 @@ impl Default for DesignRules {
             edge_clearance: 500_000,
             hole_to_hole: 250_000,
             hole_clearance: 250_000,
+            min_clearance: 0,
             min_track_width: 0,
             min_via_diameter: 500_000,
             min_via_drill: 300_000,
@@ -149,10 +153,10 @@ impl DesignRules {
         idx
     }
 
-    /// Largest clearance over all classes.
+    /// Largest clearance over all classes, at least the board's minimum.
     #[must_use]
     pub fn max_clearance(&self) -> Coord {
-        self.classes.iter().map(|c| c.clearance).max().unwrap_or(0)
+        self.classes.iter().map(|c| c.clearance).max().unwrap_or(0).max(self.min_clearance)
     }
 
     /// Largest track width over all classes.

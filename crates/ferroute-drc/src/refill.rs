@@ -121,7 +121,10 @@ pub(crate) struct Ctx<'a> {
 
 impl Ctx<'_> {
     pub(crate) fn reach(&self) -> Coord {
-        self.zone.clearance.max(self.board.rules.max_clearance_for_net(self.board, self.zone.net))
+        self.zone
+            .clearance
+            .max(self.board.rules.max_clearance_for_net(self.board, self.zone.net))
+            .max(self.board.max_own_clearance())
             + 4 * SAFETY_NM
             + 1
     }

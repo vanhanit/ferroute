@@ -79,6 +79,7 @@ fn rich_board() -> Board {
         zone_connect: None,
         thermal_gap: None,
         thermal_bridge_width: None,
+        clearance: None,
     });
     b.footprints[j1.idx()].pads.push(pid);
     b.keepouts.push(ferroute_board::Keepout {

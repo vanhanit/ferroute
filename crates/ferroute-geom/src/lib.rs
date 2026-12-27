@@ -765,6 +765,52 @@ impl Polygon {
             || self.edges().any(|e| h.segment_clearance_violated(e, clearance))
     }
 
+    /// This simple polygon (either winding) with every side moved inwards by `d`, corners kept
+    /// sharp and rounded to the nanometre. Meant for a small `d`: `None` where a side is too
+    /// short for it.
+    #[must_use]
+    pub fn inset(&self, d: Coord) -> Option<Self> {
+        let mut ring = self.pts.clone();
+        ring.dedup();
+        if ring.first() == ring.last() {
+            ring.pop();
+        }
+        let n = ring.len();
+        if n < 3 || self.area2() == 0 {
+            return None;
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let d = if self.area2() > 0 { d as f64 } else { -(d as f64) };
+        // Unit normals to the left of each side.
+        #[allow(clippy::cast_precision_loss)]
+        let normals: Vec<(f64, f64)> = (0..n)
+            .map(|i| {
+                let v = ring[(i + 1) % n] - ring[i];
+                let (x, y) = (v.x as f64, v.y as f64);
+                let len = (x * x + y * y).sqrt();
+                (-y / len, x / len)
+            })
+            .collect();
+        let mut pts = Vec::with_capacity(n);
+        for (i, &p) in ring.iter().enumerate() {
+            let ((ax, ay), (bx, by)) = (normals[(i + n - 1) % n], normals[i]);
+            let open = 1.0 + ax * bx + ay * by;
+            if open < 0.05 {
+                return None; // a needle
+            }
+            #[allow(clippy::cast_possible_truncation)]
+            let off = |v: f64| (d / open * v).round() as Coord;
+            pts.push(Point::new(p.x + off(ax + bx), p.y + off(ay + by)));
+        }
+        // A side that turned round was shorter than its corners take away.
+        let keeps = (0..n).all(|i| {
+            let j = (i + 1) % n;
+            let (was, is) = (ring[j] - ring[i], pts[j] - pts[i]);
+            i128::from(was.x) * i128::from(is.x) + i128::from(was.y) * i128::from(is.y) > 0
+        });
+        keeps.then(|| Self::new(pts))
+    }
+
     /// Exact: do two simple polygons overlap (interiors or boundaries touch)?
     #[must_use]
     pub fn intersects(&self, o: &Self) -> bool {

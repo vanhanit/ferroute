@@ -191,6 +191,7 @@ impl Reader {
             zone_connect,
             thermal_gap,
             thermal_bridge_width,
+            clearance: None,
         })
     }
 
@@ -442,7 +443,10 @@ impl Reader {
 
         let mut pad_ids: Vec<PadId> = Vec::new();
         for p in node.children("pad") {
-            let pad = self.read_pad(id, rot_deg, &reference, p)?;
+            let mut pad = self.read_pad(id, rot_deg, &reference, p)?;
+            // A pad's 0 means "none", also of its footprint's.
+            let own = opt_mm(p, "clearance")?.or(opt_mm(node, "clearance")?);
+            pad.clearance = own.filter(|&c| c > 0);
             pad_ids.push(PadId(u32::try_from(self.board.pads.len()).unwrap_or(u32::MAX)));
             self.board.pads.push(pad);
             let margin = |n: &SExpr| {
@@ -478,11 +482,12 @@ impl Reader {
             }
         }
         let has_courtyard = court.len() >= 3;
-        let courtyard_exact = has_courtyard && {
-            let hull = Polygon::new(convex_hull(&court));
-            traces_hull(&hull, &court_edges)
-        };
-        let courtyard_local = if has_courtyard {
+        let ring = drawn_ring(&court_edges).filter(|_| has_courtyard);
+        let courtyard_exact = has_courtyard
+            && (ring.is_some() || traces_hull(&Polygon::new(convex_hull(&court)), &court_edges));
+        let courtyard_local = if let Some(ring) = ring {
+            ring
+        } else if has_courtyard {
             Polygon::new(convex_hull(&court))
         } else {
             let mut bb: Option<Rect> = None;
@@ -682,6 +687,34 @@ fn traces_hull(hull: &Polygon, sides: &[Option<Vec<(Point, Point)>>]) -> bool {
                     }))
         })
     })
+}
+
+/// The outline that the edges drawn on one side make, where the other side is empty and they
+/// close to one simple ring.
+fn drawn_ring(sides: &[Option<Vec<(Point, Point)>>; 2]) -> Option<Polygon> {
+    let mut left = match sides {
+        [Some(a), Some(b)] if b.is_empty() => a.clone(),
+        [Some(a), Some(b)] if a.is_empty() => b.clone(),
+        _ => return None,
+    };
+    left.retain(|(a, b)| a != b);
+    let (first, mut at) = left.pop()?;
+    let mut pts = vec![first];
+    while at != first {
+        pts.push(at);
+        let next = left.iter().position(|&(a, b)| a == at || b == at)?;
+        let (a, b) = left.swap_remove(next);
+        at = if a == at { b } else { a };
+    }
+    let ring = Polygon::new(pts);
+    let edges: Vec<_> = ring.edges().collect();
+    let n = edges.len();
+    let crosses = |i: usize, j: usize| {
+        let next = j == i + 1 || (i == 0 && j + 1 == n);
+        !next && ferroute_geom::segments_intersect(edges[i], edges[j])
+    };
+    let simple = (0..n).all(|i| (i + 1..n).all(|j| !crosses(i, j)));
+    (left.is_empty() && (3..=200).contains(&n) && ring.area2() != 0 && simple).then_some(ring)
 }
 
 /// Points of a courtyard graphic (a superset of the drawn shape).

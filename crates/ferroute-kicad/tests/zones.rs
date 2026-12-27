@@ -131,3 +131,45 @@ fn a_no_pour_rule_area_is_kept_as_a_keepout() {
     assert_eq!(k.len(), 1);
     assert!(k[0].no_pours && !k[0].no_tracks && !k[0].no_vias);
 }
+
+/// KiCad: the pad's own clearance, else the footprint's; a pad's 0 means none at all.
+#[test]
+fn pads_know_the_clearance_they_ask_for_by_themselves() {
+    let pad = |own: &str| {
+        format!(r#"(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net 1 "N1") {own})"#)
+    };
+    let part = |own: &str, pads: &str| {
+        format!(r#"(footprint "X:Y" (layer "F.Cu") (at 5 5) {own} {pads})"#)
+    };
+    let own = |own, p: &str| read(&part(own, &pad(p))).board.pads[0].clearance;
+    assert_eq!(own("", ""), None);
+    assert_eq!(own("", "(clearance 0.6)"), Some(mm(0.6)));
+    assert_eq!(own("(clearance 0.4)", ""), Some(mm(0.4)));
+    assert_eq!(own("(clearance 0.4)", "(clearance 0.6)"), Some(mm(0.6)));
+    assert_eq!(own("(clearance 0.4)", "(clearance 0)"), None);
+}
+
+/// A stepped courtyard drawn as loose lines, as KiCad's IC footprints have it: the notch at
+/// its corner is outside.
+#[test]
+fn a_stepped_courtyard_keeps_its_shape() {
+    let ring = [(-2, -1), (2, -1), (2, 1), (1, 1), (1, 2), (-2, 2)];
+    let line = |i: usize| {
+        let ((a, b), (c, d)) = (ring[i], ring[(i + 1) % ring.len()]);
+        format!(r#"(fp_line (start {a} {b}) (end {c} {d}) (layer "F.CrtYd"))"#)
+    };
+    let part = |order: &[usize]| {
+        let lines: String = order.iter().map(|&i| line(i)).collect();
+        read(&format!(r#"(footprint "X:Y" (layer "F.Cu") (at 5 5) {lines})"#)).board
+    };
+    let b = part(&[3, 0, 5, 2, 4, 1]);
+    let f = &b.footprints[0];
+    let inside = |x: f64, y: f64| {
+        f.courtyard().contains(ferroute_geom::Point::new(mm(5.0 + x), mm(5.0 + y)))
+    };
+    assert!(f.courtyard_exact && f.courtyard_local.pts.len() == 6);
+    assert_eq!((inside(0.5, 1.5), inside(1.5, 1.5), inside(1.5, 0.5)), (true, false, true));
+    // An outline that does not close is not known: its hull stands in for it.
+    let b = part(&[0, 1, 2, 3, 4]);
+    assert!(!b.footprints[0].courtyard_exact);
+}

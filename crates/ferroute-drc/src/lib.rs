@@ -194,6 +194,21 @@ pub struct CopperItem {
     pub introduced: bool,
 }
 
+impl CopperItem {
+    /// The clearance the item asks for by itself (pads only).
+    #[must_use]
+    pub fn own_clearance(&self, board: &Board) -> Option<Coord> {
+        let ItemRef::Pad(p) = self.item else { return None };
+        board.own_clearance(p)
+    }
+
+    /// What copper of `net` keeps to the item, custom rules aside.
+    #[must_use]
+    pub fn clearance_to(&self, board: &Board, net: NetId) -> Coord {
+        self.own_clearance(board).unwrap_or_else(|| board.clearance_between(net, self.net))
+    }
+}
+
 /// Collects every copper item of the board (pads with copper, tracks, vias).
 #[must_use]
 pub fn copper_items(board: &Board) -> Vec<CopperItem> {
@@ -407,7 +422,10 @@ pub fn item_ctx(board: &Board, item: ItemRef, net: NetId) -> ItemCtx<'static> {
     };
     let ctx = ItemCtx::new(net, kind);
     match item {
-        ItemRef::Pad(p) => ctx.in_footprint(board.pad(p).footprint),
+        ItemRef::Pad(p) => ItemCtx {
+            own_clearance: board.own_clearance(p),
+            ..ctx.in_footprint(board.pad(p).footprint)
+        },
         ItemRef::Footprint(f) => ctx.in_footprint(f),
         _ => ctx,
     }
@@ -524,8 +542,11 @@ fn severity_of(board: &Board, v: &Violation) -> Option<Severity> {
 }
 
 /// The largest clearance any two copper items of `board` may have to keep.
-fn max_copper_clearance(board: &Board) -> Coord {
-    board.rules.max_clearance().max(board.rules.max_custom_min(ConstraintKind::Clearance))
+#[must_use]
+pub fn max_copper_clearance(board: &Board) -> Coord {
+    let rules = &board.rules;
+    let custom = rules.max_custom_min(ConstraintKind::Clearance);
+    rules.max_clearance().max(custom).max(board.max_own_clearance())
 }
 
 /// `true` if [`check`] would report an introduced copper error (clearance or short) between
@@ -578,7 +599,10 @@ fn copper_violation(
     if cfg.skip_intra_footprint_pads && a.footprint.is_some() && a.footprint == b.footprint {
         return None;
     }
-    let req = if board.rules.custom.is_empty() {
+    let own = a.own_clearance(board).max(b.own_clearance(board));
+    let req = if let Some(own) = own {
+        own
+    } else if board.rules.custom.is_empty() {
         board.clearance_between(a.net, b.net)
     } else {
         board.rules.clearance_for_layers(
@@ -891,7 +915,10 @@ fn courtyards_overlap(a: &ferroute_geom::Polygon, b: &ferroute_geom::Polygon) ->
         return false;
     }
     if !convex(a) || !convex(b) {
-        return a.intersects(b);
+        // KiCad moves every courtyard in by this much before it compares them.
+        let core =
+            |p: &ferroute_geom::Polygon| p.inset(ferroute_board::regions::COURTYARD_DEPTH_NM);
+        return a.intersects(b) && core(a).zip(core(b)).is_none_or(|(a, b)| a.intersects(&b));
     }
     a.intersects(b) && !separated_by(a, b) && !separated_by(b, a)
 }

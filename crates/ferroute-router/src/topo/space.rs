@@ -87,7 +87,7 @@ impl<'a> Space<'a> {
     pub fn new(board: &'a Board) -> Self {
         let st = Statics::new(board, &BoardEdit::default());
         let rules = &board.rules;
-        let custom = !rules.custom.is_empty();
+        let custom = !rules.custom.is_empty() || board.max_own_clearance() > 0;
         let mut reach = st.reach.max(rules.effective_hole_to_hole());
         if custom {
             use ferroute_board::custom::ConstraintKind as K;

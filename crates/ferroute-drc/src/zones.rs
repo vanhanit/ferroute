@@ -98,7 +98,8 @@ pub fn required_clearance(board: &Board, f: &FillPoly<'_>, other: &ItemCtx<'_>) 
     zone_clearance(board, f.net, f.clearance, (f.layer, Some(f.bbox)), other)
 }
 
-/// No pair of items owes more than this, a zone's own clearance aside.
+/// No pour and copper that asks for nothing by itself owe more than this, a zone's own
+/// clearance aside.
 fn largest_clearance(board: &Board) -> Coord {
     let kind = ferroute_board::custom::ConstraintKind::Clearance;
     board.rules.max_clearance().max(board.rules.max_custom_min(kind))
@@ -111,7 +112,7 @@ pub fn check_fills(board: &Board, items: &[CopperItem]) -> Vec<Violation> {
     if fills.is_empty() || items.is_empty() {
         return Vec::new();
     }
-    let any = largest_clearance(board);
+    let any = crate::max_copper_clearance(board);
     let reach = fills.iter().map(|f| f.clearance).max().unwrap_or(0).max(any) + 1;
     let boxes: Vec<Rect> = items.iter().map(|it| it.bbox).collect();
     let grid = BucketGrid::new(&boxes, 2_000_000);

@@ -213,8 +213,9 @@ pub struct Footprint {
     pub side: Side,
     pub locked: bool,
     pub mobility: Mobility,
-    /// Courtyard in footprint-local coordinates (union approximated by convex hull or
-    /// pad bounding box + margin when the footprint has no courtyard).
+    /// Courtyard in footprint-local coordinates: the outline drawn where that is one ring of
+    /// straight lines, otherwise its convex hull, or the pad bounding box + margin when the
+    /// footprint has no courtyard.
     pub courtyard_local: Polygon,
     /// `true` when `courtyard_local` was drawn in the footprint; `false` when it is the
     /// synthetic pad-bbox fallback (used for placement spacing, never reported as overlap:
@@ -371,6 +372,10 @@ pub struct Pad {
     /// Pad-level thermal spoke width override (`(thermal_bridge_width ..)`, nm).
     #[serde(default)]
     pub thermal_bridge_width: Option<Coord>,
+    /// The clearance the pad, or its footprint, asks for by itself (`(clearance ..)`, nm). It
+    /// beats net classes and custom rules, larger or smaller.
+    #[serde(default)]
+    pub clearance: Option<Coord>,
 }
 
 impl Pad {
@@ -1095,10 +1100,23 @@ impl Board {
     }
 
     /// Clearance required between items of nets `a` and `b` (KiCad semantics: the
-    /// larger of the two net-class clearances).
+    /// larger of the two net-class clearances, at least the board's minimum).
     #[must_use]
     pub fn clearance_between(&self, a: NetId, b: NetId) -> Coord {
-        self.rules.class_of(self, a).clearance.max(self.rules.class_of(self, b).clearance)
+        let class = |n| self.rules.class_of(self, n).clearance;
+        class(a).max(class(b)).max(self.rules.min_clearance)
+    }
+
+    /// The clearance pad `id` asks for by itself, if any: at least the board's minimum.
+    #[must_use]
+    pub fn own_clearance(&self, id: PadId) -> Option<Coord> {
+        self.pad(id).clearance.map(|c| c.max(self.rules.min_clearance))
+    }
+
+    /// The largest clearance any pad asks for by itself (0 when none does).
+    #[must_use]
+    pub fn max_own_clearance(&self) -> Coord {
+        self.pad_ids().filter_map(|p| self.own_clearance(p)).max().unwrap_or(0)
     }
 
     /// Validates structural invariants (INV-BOARD-*): ids in range, coordinates within

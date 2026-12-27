@@ -4,7 +4,7 @@
 //! become keep-outs that may bar only some nets.
 //!
 //! Semantics from KiCad 10's behaviour (`pcbexpr_functions.cpp`, `drc_engine.cpp`): the
-//! courtyards of both sides count for an item on any layer and touching one is enough, an
+//! courtyards of both sides count for an item on any layer that reaches more than 5 µm into one, an
 //! area counts on its own layers only, `inside..` is an old name of `intersects..`.
 
 use crate::custom::{Cond, ItemCtx, ItemType, RuleSide, Severity, SpatialFn, Tri};
@@ -17,6 +17,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Growth of a courtyard that bars copper: touching it counts already.
 const TOUCH_NM: Coord = 10;
+/// KiCad counts an item as inside a courtyard only once it reaches further in than this.
+pub const COURTYARD_DEPTH_NM: Coord = 5_000;
 /// Conjunctions a `disallow` condition may expand to.
 const MAX_TERMS: usize = 64;
 
@@ -188,6 +190,14 @@ impl SpatialFn {
                     Tri::from(r.area.contains_hull_with_clearance(h, 0))
                 }
                 (Some(h), _) if !r.area.hull_violates(h, 1) => Tri::False,
+                (Some(h), Self::Courtyard) if r.exact => {
+                    match r.area.inset(COURTYARD_DEPTH_NM) {
+                        Some(core) if core.hull_violates(h, 0) => Tri::True,
+                        // The inset is exact to the nanometre.
+                        Some(core) if !core.hull_violates(h, 3) => Tri::False,
+                        _ => Tri::Maybe,
+                    }
+                }
                 (Some(h), _) if r.exact && r.area.hull_violates(h, 0) => Tri::True,
                 _ => Tri::Maybe,
             };

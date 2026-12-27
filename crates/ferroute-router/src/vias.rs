@@ -150,7 +150,7 @@ pub(crate) fn via_legal(
             continue;
         }
         if it.layers.intersects(via.layers)
-            && hull.clearance_violated(&it.hull, base.clearance_between(via.net, it.net))
+            && hull.clearance_violated(&it.hull, it.clearance_to(base, via.net))
         {
             return false;
         }

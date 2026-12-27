@@ -1129,7 +1129,7 @@ pub fn resolve(board: &mut Board) -> Vec<String> {
         }
         if derived.clearance > base.clearance {
             notes.push(format!(
-                "net {}: clearance {} mm → {} mm (custom rules)",
+                "net {}: clearance {} mm → {} mm (board or custom rules)",
                 board.nets[i].name,
                 format_mm(base.clearance),
                 format_mm(derived.clearance)

@@ -52,6 +52,7 @@ pub(crate) fn tiny_board() -> Board {
             zone_connect: None,
             thermal_gap: None,
             thermal_bridge_width: None,
+            clearance: None,
         });
     }
     b

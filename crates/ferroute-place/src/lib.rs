@@ -648,6 +648,7 @@ pub fn legal_with(
         return false;
     }
     // Exact copper clearance of the moved pads.
+    let widest = board.rules.max_clearance().max(board.max_own_clearance());
     let ec = board.rules.edge_clearance;
     for &pid in &fp.pads {
         let pad = board.pad(pid);
@@ -671,7 +672,13 @@ pub fn legal_with(
         {
             return false;
         }
-        let hb = h.bbox().inflate(board.rules.max_clearance() + 1);
+        // What the pads ask for by themselves beats the net classes.
+        let own = board.own_clearance(pid);
+        let gap = |other: Option<ferroute_board::PadId>, net: NetId| {
+            let asked = own.max(other.and_then(|q| board.own_clearance(q)));
+            asked.unwrap_or_else(|| board.clearance_between(pad.net, net))
+        };
+        let hb = h.bbox().inflate(widest + 1);
         for (k, other) in board.footprints.iter().enumerate() {
             if k == fid.idx() {
                 continue;
@@ -690,9 +697,7 @@ pub fn legal_with(
                     continue;
                 }
                 let qh = q.hull(placements[k]);
-                if qh.bbox().intersects(hb)
-                    && h.clearance_violated(&qh, board.clearance_between(pad.net, q.net))
-                {
+                if qh.bbox().intersects(hb) && h.clearance_violated(&qh, gap(Some(qid), q.net)) {
                     return false;
                 }
             }
@@ -700,7 +705,7 @@ pub fn legal_with(
         for t in &board.tracks {
             if pad.layers.contains(t.layer)
                 && (t.net != pad.net || t.net == NetId::NONE)
-                && h.clearance_violated(&t.hull(), board.clearance_between(pad.net, t.net))
+                && h.clearance_violated(&t.hull(), gap(None, t.net))
             {
                 return false;
             }
@@ -708,7 +713,7 @@ pub fn legal_with(
         for v in &board.vias {
             if pad.layers.intersects(v.layers)
                 && (v.net != pad.net || v.net == NetId::NONE)
-                && h.clearance_violated(&v.hull(), board.clearance_between(pad.net, v.net))
+                && h.clearance_violated(&v.hull(), gap(None, v.net))
             {
                 return false;
             }

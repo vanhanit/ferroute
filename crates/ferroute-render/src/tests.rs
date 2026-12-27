@@ -60,6 +60,7 @@ fn test_board() -> Board {
         zone_connect: None,
         thermal_gap: None,
         thermal_bridge_width: None,
+        clearance: None,
     };
     b.pads.push(Pad { number: "1".into(), ..smd(-800_000, NetId(1)) });
     b.pads.push(Pad { number: "2".into(), ..smd(800_000, NetId::NONE) });
@@ -75,6 +76,7 @@ fn test_board() -> Board {
         zone_connect: None,
         thermal_gap: None,
         thermal_bridge_width: None,
+        clearance: None,
     });
     b.tracks.push(Track {
         start: Point::new(5_000_000, 5_000_000),

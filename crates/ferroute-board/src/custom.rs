@@ -252,12 +252,21 @@ pub struct ItemCtx<'a> {
     pub hull: Option<&'a Hull>,
     /// Without `hull`: a box the item does not leave.
     pub within: Option<Rect>,
+    /// The clearance the item asks for by itself ([`Board::own_clearance`]).
+    pub own_clearance: Option<Coord>,
 }
 
 impl<'a> ItemCtx<'a> {
     /// Nothing known about the item.
-    pub const UNKNOWN: Self =
-        Self { net: None, kind: None, layer: None, footprint: None, hull: None, within: None };
+    pub const UNKNOWN: Self = Self {
+        net: None,
+        kind: None,
+        layer: None,
+        footprint: None,
+        hull: None,
+        within: None,
+        own_clearance: None,
+    };
 
     #[must_use]
     pub const fn new(net: NetId, kind: ItemType) -> Self {
@@ -673,15 +682,19 @@ impl crate::DesignRules {
         self.hole_to_hole.max(self.max_custom_min(ConstraintKind::HoleToHole))
     }
 
-    /// Required copper clearance between two items on the layer in their contexts.
+    /// Required copper clearance between two items on the layer in their contexts. As in
+    /// KiCad, what a pad asks for by itself beats every rule.
     #[must_use]
     pub fn clearance_for(&self, board: &Board, a: &ItemCtx<'_>, b: &ItemCtx<'_>) -> Coord {
+        if let Some(own) = a.own_clearance.max(b.own_clearance) {
+            return own;
+        }
         let base = match (a.net, b.net) {
             // Rules raise the derived classes for every pair of a net; here each pair is
             // asked by itself.
             (Some(x), Some(y)) => {
                 let own = |n| self.file_class_of(board, n).clearance;
-                own(x).max(own(y))
+                own(x).max(own(y)).max(self.min_clearance)
             }
             (Some(x), None) | (None, Some(x)) => {
                 board.rules.class_of(board, x).clearance.max(self.max_clearance())
@@ -691,12 +704,13 @@ impl crate::DesignRules {
         self.resolve(board, ConstraintKind::Clearance, a, Some(b), base)
     }
 
-    /// `true` when an explicit custom clearance rule certainly applies to the pair. KiCad
-    /// then takes that rule's value outright; otherwise local clearances (a zone's own
+    /// `true` when an explicit custom clearance rule certainly applies to the pair, or a pad
+    /// asks for a clearance by itself. KiCad then takes that value outright; otherwise local clearances (a zone's own
     /// clearance) are max'ed with the implicit net-class value.
     #[must_use]
     pub fn clearance_rule_decides(&self, board: &Board, a: &ItemCtx<'_>, b: &ItemCtx<'_>) -> bool {
-        self.custom.iter().any(|r| {
+        let own = a.own_clearance.or(b.own_clearance).is_some();
+        own || self.custom.iter().any(|r| {
             r.limits(ConstraintKind::Clearance).and_then(|l| l.min).is_some()
                 && r.matches(board, a, Some(b)) == Tri::True
         })
@@ -845,7 +859,7 @@ impl crate::DesignRules {
         confined: &std::collections::BTreeMap<usize, Vec<NetId>>,
     ) -> Coord {
         let me = ItemCtx { net: Some(net), ..ItemCtx::UNKNOWN };
-        let own = |n| self.file_class_of(board, n).clearance;
+        let own = |n| self.file_class_of(board, n).clearance.max(self.min_clearance);
         let rules = self.custom.iter().enumerate().filter_map(|(i, r)| {
             let v = r.limits(ConstraintKind::Clearance)?.min?;
             let counts = match confined.get(&i) {
@@ -862,7 +876,7 @@ impl crate::DesignRules {
             };
             counts.then_some(v)
         });
-        rules.max().unwrap_or(0).max(self.class_of(board, net).clearance)
+        rules.max().unwrap_or(0).max(self.class_of(board, net).clearance).max(self.min_clearance)
     }
 
     /// Conservative minimum track width of `net` imposed by custom rules (0 when none).

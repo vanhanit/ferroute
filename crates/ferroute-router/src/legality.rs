@@ -51,8 +51,9 @@ pub const fn merge(state: u32, net: NetId) -> u32 {
 /// Kind of fixed obstacle.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ObsKind {
-    /// Copper of `net`; `clearance` is the obstacle's own net-class clearance.
-    Copper { clearance: Coord, pad: bool },
+    /// Copper of `net`; `clearance` is the obstacle's own net-class clearance. `own` is what a
+    /// pad asks for by itself, whatever the rules say.
+    Copper { clearance: Coord, own: Option<Coord>, pad: bool },
     /// A drilled hole (pad drill or via drill). `h2h` is the hole-to-hole distance a via
     /// drill (net unknown, so conservative under custom rules) needs from it.
     Hole { h2h: Coord },
@@ -284,6 +285,8 @@ pub struct Obstacles {
     pub rules: DesignRules,
     /// Largest clearance-type requirement of any obstacle (for query inflation).
     pub reach: Coord,
+    /// Largest clearance a pad asks for by itself.
+    widest_own: Coord,
 }
 
 impl Obstacles {
@@ -314,7 +317,11 @@ impl Obstacles {
                     hull: board.pad_hull(id),
                     layers: pad.layers,
                     net: pad.net,
-                    kind: ObsKind::Copper { clearance: class_c(pad.net), pad: true },
+                    kind: ObsKind::Copper {
+                        clearance: class_c(pad.net),
+                        own: board.own_clearance(id),
+                        pad: true,
+                    },
                     part: Some(pad.footprint),
                 });
             }
@@ -333,7 +340,7 @@ impl Obstacles {
                 hull: t.hull(),
                 layers: LayerSet::single(t.layer),
                 net: t.net,
-                kind: ObsKind::Copper { clearance: class_c(t.net), pad: false },
+                kind: ObsKind::Copper { clearance: class_c(t.net), own: None, pad: false },
                 part: None,
             });
         }
@@ -344,7 +351,7 @@ impl Obstacles {
                     hull,
                     layers: LayerSet::single(a.layer),
                     net: a.net,
-                    kind: ObsKind::Copper { clearance: class_c(a.net), pad: false },
+                    kind: ObsKind::Copper { clearance: class_c(a.net), own: None, pad: false },
                     part: None,
                 });
             }
@@ -354,7 +361,7 @@ impl Obstacles {
                 hull: v.hull(),
                 layers: v.layers,
                 net: v.net,
-                kind: ObsKind::Copper { clearance: class_c(v.net), pad: false },
+                kind: ObsKind::Copper { clearance: class_c(v.net), own: None, pad: false },
                 part: None,
             });
             items.push(Obstacle {
@@ -422,6 +429,7 @@ impl Obstacles {
             .max(r.hole_clearance)
             .max(r.effective_hole_to_hole())
             .max(r.edge_clearance)
+            .max(board.max_own_clearance())
             .max(fills.iter().map(|f| f.clearance).max().unwrap_or(0))
             .max(if r.clearance_varies_by_item() {
                 r.max_custom_min(ConstraintKind::Clearance)
@@ -446,6 +454,7 @@ impl Obstacles {
             outline_holes: board.outline.holes.clone(),
             rules: board.rules.clone(),
             reach,
+            widest_own: board.max_own_clearance(),
         }
     }
 
@@ -484,7 +493,10 @@ impl Obstacles {
         cg: &ClassGeom,
     ) -> bool {
         let o = &self.items[i];
-        let ObsKind::Copper { clearance, .. } = o.kind else { return false };
+        let ObsKind::Copper { clearance, own, .. } = o.kind else { return false };
+        if let Some(own) = own {
+            return h.clearance_violated(&o.hull, own);
+        }
         let class = cg.clearance.max(clearance);
         let Some(p) = &self.places else { return h.clearance_violated(&o.hull, class) };
         if !h.clearance_violated(&o.hull, class.max(p.widest)) {
@@ -834,6 +846,7 @@ pub fn compute_with(
             .max(cg.clearance)
             .max(r.hole_clearance)
             .max(r.edge_clearance)
+            .max(obs.widest_own)
             .max(obs.places.as_ref().map_or(0, |p| p.widest))
     };
     #[allow(clippy::cast_precision_loss)]

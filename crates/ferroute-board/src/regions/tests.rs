@@ -194,3 +194,32 @@ fn an_item_known_only_by_its_box_is_outside_when_the_box_is() {
     };
     assert_eq!((inside(300), inside(100)), (Tri::False, Tri::Maybe));
 }
+
+/// Measured with KiCad 10's own DRC: 5.000 µm deep is outside, 5.001 µm is inside.
+#[test]
+fn an_item_is_in_a_courtyard_once_it_is_five_micrometres_deep() {
+    let mut b = BoardBuilder::new(mm(40), mm(20), 2);
+    let n = b.net("N");
+    b.smd2("T1", pt10(100, 100), 0.0, n, n);
+    let mut b = b.build();
+    for angle in [0.0, 90.0, 45.0] {
+        b.footprints[0].placement.rot = ferroute_geom::Angle::from_degrees(angle);
+        // The middle of the first side and the way out of the courtyard there.
+        let c = Polygon::new(convex_hull(&b.footprints[0].courtyard().pts));
+        let (p, q) = (c.pts[0], c.pts[1]);
+        let mid = Point::new(i64::midpoint(p.x, q.x), i64::midpoint(p.y, q.y));
+        let (x, y) = ((q.y - p.y) as f64, (p.x - q.x) as f64);
+        let len = x.hypot(y);
+        let deep = |d: f64| {
+            let r = 225_000.0 - d;
+            let at = Point::new(
+                mid.x + (x / len * r).round() as i64,
+                mid.y + (y / len * r).round() as i64,
+            );
+            let via = Hull::disk(at, 225_000);
+            SpatialFn::Courtyard.eval(&b, "T1", &ItemCtx { hull: Some(&via), ..ItemCtx::UNKNOWN })
+        };
+        assert_eq!([deep(-10.0), deep(4_900.0)], [Tri::False; 2], "{angle}°");
+        assert_eq!([deep(5_100.0), deep(300_000.0)], [Tri::True; 2], "{angle}°");
+    }
+}

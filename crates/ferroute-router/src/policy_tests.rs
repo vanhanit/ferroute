@@ -294,3 +294,28 @@ fn a_gap_the_board_asks_for_costs_nothing() {
     });
     assert_eq!(bare_and_total(&board, 4.0), direct);
 }
+
+#[test]
+fn traces_keep_the_clearance_a_pad_asks_for_by_itself() {
+    let mut b = BoardBuilder::new(mm(30), mm(20), 2);
+    let (a, x, y) = (b.net("A"), b.net("X"), b.net("Y"));
+    b.smd2("R1", pt10(40, 100), 0.0, x, a);
+    b.smd2("R2", pt10(260, 100), 0.0, a, y);
+    b.smd2("F1", pt10(150, 112), 0.0, NetId::NONE, NetId::NONE);
+    let plain = b.build();
+    let near = |board: &Board| {
+        let (out, r) = routed(board, &cfg());
+        assert!(r.failed.is_empty(), "{:?}", r.stats);
+        let pads = board.footprints[2].pads.clone();
+        let shapes: Vec<_> = pads.iter().map(|&p| board.pad_hull(p)).collect();
+        let gaps = out.tracks.iter().flat_map(|t| shapes.iter().map(move |h| t.hull().distance(h)));
+        (gaps.fold(f64::INFINITY, f64::min), check(&out, &DrcConfig::default()).is_clean())
+    };
+    assert!(near(&plain).0 < 900_000.0, "the straight way passes near by: {}", near(&plain).0);
+    let mut wide = plain.clone();
+    for &p in &plain.footprints[2].pads {
+        wide.pads[p.idx()].clearance = Some(mm(1));
+    }
+    let (gap, clean) = near(&wide);
+    assert!(gap >= 1_000_000.0 && clean, "{gap}");
+}

@@ -104,6 +104,7 @@ impl BoardBuilder {
                 zone_connect: None,
                 thermal_gap: None,
                 thermal_bridge_width: None,
+                clearance: None,
             };
             let local_bb = pad.shape.local_hull().bbox().translate(spec.local_pos);
             bbox = Some(bbox.map_or(local_bb, |b| b.union(local_bb)));

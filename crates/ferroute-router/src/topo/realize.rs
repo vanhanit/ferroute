@@ -134,7 +134,8 @@ fn piece_inflation(
     other: NetId,
     g: NetGeom,
 ) -> Coord {
-    let rules = &space.board().rules;
+    let board = space.board();
+    let rules = &board.rules;
     let half = g.width / 2;
     let same = other == net && net != NetId::NONE;
     half + match kind {
@@ -147,9 +148,12 @@ fn piece_inflation(
                 rules.hole_clearance
             }
         }
-        PieceKind::Fill => space.board().clearance_between(net, other).max(rules.max_clearance()),
+        PieceKind::Fill => board.clearance_between(net, other).max(rules.max_clearance()),
         // Own copper is hugged at the net's own clearance (closer would be a sliver).
-        PieceKind::Pad(_) | PieceKind::Copper => space.board().clearance_between(net, other),
+        PieceKind::Pad(p) if !same && board.own_clearance(p).is_some() => {
+            board.own_clearance(p).unwrap_or(0)
+        }
+        PieceKind::Pad(_) | PieceKind::Copper => board.clearance_between(net, other),
     }
 }
 

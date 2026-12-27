@@ -329,7 +329,8 @@ impl<'a> Statics<'a> {
         }
         let hole_boxes: Vec<Rect> = holes.iter().map(|h| h.hull.bbox()).collect();
         let hole_grid = BucketGrid::new(&hole_boxes, CELL);
-        let reach = base.rules.max_clearance().max(base.rules.hole_clearance);
+        let reach =
+            base.rules.max_clearance().max(base.rules.hole_clearance).max(base.max_own_clearance());
         let fills = ferroute_drc::zones::obstacle_fills(base);
         Self {
             base,
@@ -567,7 +568,7 @@ impl<'a> Statics<'a> {
                     return true;
                 }
             } else if !only_same_net
-                && hull.clearance_violated(&it.hull, base.clearance_between(net, it.net))
+                && hull.clearance_violated(&it.hull, it.clearance_to(base, net))
             {
                 return true;
             }

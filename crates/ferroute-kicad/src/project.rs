@@ -85,6 +85,9 @@ pub fn read_project_rules(json: &str, board: &mut Board) -> Result<(), KicadErro
         if let Some(on) = rules.get("use_height_for_length_calcs").and_then(Value::as_bool) {
             r.length_counts_vias = on;
         }
+        if let Some(x) = mm_field(rules, "min_clearance") {
+            r.min_clearance = x;
+        }
         if let Some(x) = mm_field(rules, "min_track_width") {
             r.min_track_width = x;
         }
@@ -238,6 +241,7 @@ pub fn write_project_json(board: &Board) -> String {
             "min_copper_edge_clearance": nm_to_mm(r.edge_clearance),
             "min_hole_to_hole": nm_to_mm(r.hole_to_hole),
             "min_hole_clearance": nm_to_mm(r.hole_clearance),
+            "min_clearance": nm_to_mm(r.min_clearance),
             "min_track_width": nm_to_mm(r.min_track_width),
             "min_via_diameter": nm_to_mm(r.min_via_diameter),
             "min_through_hole_diameter": nm_to_mm(r.min_via_drill),

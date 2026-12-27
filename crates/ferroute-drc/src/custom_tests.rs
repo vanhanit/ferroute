@@ -326,3 +326,30 @@ fn pad_over_a_hole_is_not_flagged_when_the_hole_clearance_rule_is_zero() {
     board.rules.custom.push(rule(Cond::True, ConstraintKind::HoleClearance, 0));
     assert_eq!(holes(&board), 0);
 }
+
+/// As KiCad 10 does: the larger of what two pads ask for, whatever classes and rules say, but
+/// at least the board's minimum. The gap is 1.35 mm.
+#[test]
+fn what_a_pad_asks_for_by_itself_beats_every_rule() {
+    let required = |own: Option<i64>, rule_min: Option<i64>, board_min: i64| {
+        let (mut board, a, bn) = two_resistors();
+        board.tracks.push(track(pt10(92, 50), pt10(92, 150), a));
+        let bn_pads: Vec<_> = board.pad_ids().filter(|&p| board.pad(p).net == bn).collect();
+        for p in bn_pads {
+            board.pads[p.idx()].clearance = own;
+        }
+        board.rules.min_clearance = board_min;
+        if let Some(min) = rule_min {
+            board.rules.custom.push(rule(Cond::True, ConstraintKind::Clearance, min));
+        }
+        let r = check(&board, &DrcConfig::default());
+        r.violations.iter().filter(|v| v.kind == ViolationKind::Clearance).map(|v| v.required).max()
+    };
+    assert_eq!(required(None, None, 0), None);
+    assert_eq!(required(Some(mm(2)), None, 0), Some(mm(2)));
+    assert_eq!(required(Some(mm(2)), Some(100_000), 0), Some(mm(2)));
+    assert_eq!(required(Some(100_000), Some(mm(2)), 0), None);
+    assert_eq!(required(Some(100_000), None, mm(2)), Some(mm(2)));
+    assert_eq!(required(None, None, mm(2)), Some(mm(2)), "the board's minimum");
+    assert_eq!(required(None, Some(100_000), mm(2)), None, "a custom rule beats the minimum");
+}
