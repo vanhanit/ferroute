@@ -1449,6 +1449,31 @@ fn a_pad_that_can_be_left_in_the_middle_is() {
     assert!(!leaves_beside_the_middle(&board, &out), "{:#?}", out.edit.new_tracks);
 }
 
+#[test]
+fn windows_go_a_long_way_round_big_copper() {
+    // The locked wall between the two pads ends 24 mm away from them.
+    let mut b = BoardBuilder::new(mm(60), mm(40), 1);
+    let (a, wall) = (b.net("A"), b.net("WALL"));
+    b.smd2("R1", Point::new(mm(26), mm(10)), 0.0, NetId::NONE, a);
+    b.smd2("R2", Point::new(mm(34), mm(10)), 0.0, a, NetId::NONE);
+    let mut board = b.build();
+    board.tracks.push(ferroute_board::Track {
+        start: Point::new(mm(30), 0),
+        end: Point::new(mm(30), mm(34)),
+        width: board.rules.classes[0].track_width,
+        layer: ferroute_board::LayerId(0),
+        net: wall,
+        locked: true,
+        origin: ferroute_board::Origin::Existing,
+    });
+    let open = RouteOutcome { failed: vec![a], ..RouteOutcome::default() };
+    let lns = LnsConfig { window_local: true, ..LnsConfig::default() };
+    let cfg = RouterConfig { lns, ..RouterConfig::default() };
+    let out = crate::window::improve_windows(&board, &cfg, open).expect("routes");
+    assert_eq!(out.failed, []);
+    assert_clean_and_complete(&board, &out, false);
+}
+
 /// A fine-pitch pad `shift` off which a trace keeps its clearance to the locked trace beside
 /// it, with that trace on the other side.
 fn board_with_copper_near_the_centre(shift: ferroute_geom::Coord) -> (Board, Point) {

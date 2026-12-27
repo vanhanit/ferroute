@@ -534,8 +534,8 @@ impl Search<'_> {
             let edit = &cur.out.edit;
             let hit = way.nets(board, &edit.new_tracks, &edit.new_arcs, &edit.new_vias);
             // With nothing in the way the net alone gets a window only on the finer lattice,
-            // which it has not been routed on.
-            let new = cfg.split_pitch > 1 || !hit.is_empty();
+            // which it has not been routed on, or for a way beyond its own surroundings.
+            let new = cfg.split_pitch > 1 || cfg.all_round || !hit.is_empty();
             let Some(bbox) = way.bbox().filter(|_| new) else { break };
             let hood: Vec<NetId> = std::iter::once(conn.net).chain(hit.iter().copied()).collect();
             if self.moved.insert((hole(conn), hood.clone())) {

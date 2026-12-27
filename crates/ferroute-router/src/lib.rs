@@ -136,6 +136,10 @@ pub struct RouterConfig {
     /// window whose connection has no way to the centre at all.
     #[serde(skip)]
     pub off_centre_ends: bool,
+    /// A probe for a window ([`blockers::probe`]) looks for a way on the whole board instead of
+    /// near the two ends: big copper areas may force a connection a long way round.
+    #[serde(skip)]
+    pub all_round: bool,
     /// Restrict routing to these copper layers (default: all routable layers).
     pub layers: Option<LayerSet>,
     pub max_iterations: u32,
@@ -345,6 +349,7 @@ impl Default for RouterConfig {
             split_pitch: 1,
             side_entries: false,
             off_centre_ends: false,
+            all_round: false,
             layers: None,
             max_iterations: 50,
             via_cost: 8.0,

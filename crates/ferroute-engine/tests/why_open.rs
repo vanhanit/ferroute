@@ -2,10 +2,13 @@
 //! Every open connection comes with its reason.
 
 use ferroute_board::builder::{BoardBuilder, PadSpec, mm, pt10};
-use ferroute_board::{Board, LayerId, Origin, PadShape, Side, Track};
+use ferroute_board::{
+    Board, IslandRemoval, LayerId, LayerSet, Origin, PadConnection, PadShape, Side, Track, Zone,
+    ZoneFill,
+};
 use ferroute_engine::why::{Reason, old_copper_blocks};
 use ferroute_engine::{PipelineConfig, RunDeadline, run};
-use ferroute_geom::Point;
+use ferroute_geom::{Point, Polygon, Rect};
 use ferroute_router::deadline::Deadline;
 
 /// One layer: `W` crosses the board from edge to edge between the two pads of `A`.
@@ -58,6 +61,34 @@ fn locked_copper_leaves_no_room() {
     let res = run(&b, &PipelineConfig::default()).expect("run");
     assert_eq!(res.open.iter().map(|o| &o.why).collect::<Vec<_>>(), [&Reason::NoRoom]);
     assert!(!old_copper_blocks(&res.open, &res.board_after));
+}
+
+/// A copper area drawn across the board is no pour: it does not give way, and neither do the
+/// traces beside it get the blame.
+#[test]
+fn drawn_copper_leaves_no_room() {
+    let mut b = board(false);
+    let area = Polygon::from_rect(Rect::new(pt10(100, 0), pt10(150, 200)));
+    b.zones.push(Zone {
+        net: b.tracks[0].net,
+        layers: LayerSet::single(LayerId(0)),
+        outline: area.clone(),
+        cutouts: Vec::new(),
+        fills: vec![ZoneFill { layer: LayerId(0), polys: vec![area] }],
+        clearance: 0,
+        min_thickness: 200_000,
+        priority: 0,
+        pad_connection: PadConnection::Solid,
+        thermal_gap: Zone::DEFAULT_THERMAL_GAP,
+        thermal_bridge_width: Zone::DEFAULT_THERMAL_BRIDGE_WIDTH,
+        islands: IslandRemoval::Never,
+        yields: false,
+        fixed: true,
+    });
+    let res = run(&b, &PipelineConfig::default()).expect("run");
+    let a = b.pads[0].net;
+    let of_a: Vec<_> = res.open.iter().filter(|o| o.net == a).map(|o| &o.why).collect();
+    assert_eq!(of_a, [&Reason::NoRoom]);
 }
 
 #[test]

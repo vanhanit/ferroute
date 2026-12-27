@@ -12,7 +12,7 @@ use ferroute_drc::connectivity::Unconnected;
 use ferroute_geom::{Coord, Hull, Rect};
 use std::collections::BTreeSet;
 
-/// Room round the two ends that a probe may use (nm).
+/// Room round the two ends that a probe may use (nm), unless it may go all round.
 const ROOM: Coord = 10_000_000;
 
 /// Copper a connection would like to have.
@@ -73,6 +73,9 @@ pub enum Pitch {
     Whole,
     /// Twice as fine ([`RouterConfig::split_pitch`]).
     Half,
+    /// The board's, and the connection may go round by anywhere on the board
+    /// ([`RouterConfig::all_round`]).
+    WholeAllRound,
     /// Twice as fine, and pads may be left beside the middle of a side
     /// ([`RouterConfig::side_entries`]).
     HalfBesideTheMiddle,
@@ -84,9 +87,10 @@ pub enum Pitch {
 
 impl Pitch {
     /// From the coarsest to the last resort.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Whole,
         Self::Half,
+        Self::WholeAllRound,
         Self::HalfBesideTheMiddle,
         Self::QuarterBesideTheMiddle,
         Self::QuarterOffTheCentre,
@@ -95,7 +99,7 @@ impl Pitch {
     /// Whether pads are left beside the middle of a side on it, or traces end off the centre.
     #[must_use]
     pub fn is_last_resort(self) -> bool {
-        !matches!(self, Self::Whole | Self::Half)
+        !matches!(self, Self::Whole | Self::Half | Self::WholeAllRound)
     }
 
     /// `cfg` on this lattice.
@@ -103,11 +107,12 @@ impl Pitch {
     pub fn of(self, cfg: &RouterConfig) -> RouterConfig {
         RouterConfig {
             split_pitch: match self {
-                Self::Whole => 1,
+                Self::Whole | Self::WholeAllRound => 1,
                 Self::Half | Self::HalfBesideTheMiddle => 2,
                 Self::QuarterBesideTheMiddle | Self::QuarterOffTheCentre => 4,
             },
             side_entries: self.is_last_resort(),
+            all_round: self == Self::WholeAllRound,
             off_centre_ends: self == Self::QuarterOffTheCentre,
             ..cfg.clone()
         }
@@ -126,7 +131,7 @@ pub fn probe(
     let cfg = RouterConfig {
         core: Core::Lattice,
         nets: Some(vec![open.net]),
-        area: Some(Rect::new(open.a, open.b).inflate(ROOM)),
+        area: (!router.all_round).then(|| Rect::new(open.a, open.b).inflate(ROOM)),
         order_rounds: 0,
         lns: LnsConfig { rounds: 0, ..router.lns },
         batch: None,

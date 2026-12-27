@@ -119,7 +119,8 @@ pub fn explain(
 fn reason(board: &Board, u: &Unconnected, router: &RouterConfig) -> Reason {
     let others = RemovedItems::of_nets(board, |n| n != u.net);
     let mut bare = others.taken_from(board);
-    for z in bare.zones.iter_mut().filter(|z| z.net != u.net) {
+    // Drawn copper stays where it is; only pours are filled again round the new trace.
+    for z in bare.zones.iter_mut().filter(|z| z.net != u.net && z.is_refillable()) {
         z.fills.clear();
     }
     let open = |b: &Board| {
