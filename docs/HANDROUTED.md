@@ -1,0 +1,44 @@
+# ferroute against hand-routed boards
+
+The demo boards that come with KiCad 10 were routed by hand. Here every trace and via of them is
+removed and ferroute routes the whole board again (`route <board> --ripup-all`, seed 1), with the
+parts, pours and rules left as they are. The boards are fetched from KiCad's repository
+(`demos/`) for the measurement and are not part of this one.
+
+Open connections and errors are those of KiCad's own DRC with refilled pours; "errors" are the
+ones the hand-routed board does not have. Run times are for 2 threads on a shared machine.
+
+| Board | Layers | By hand: mm / vias | ferroute: mm / vias | Track | Open | New errors | Time |
+|---|---|---|---|---|---|---|---|
+| ecc83-pp | 2 | 211.0 / 0 | 163.3 / 0 | −23 % | 0 | 0 | 2 s |
+| ecc83-pp_v2 | 2 | 219.1 / 0 | 181.2 / 0 | −17 % | 0 | 0 | 12 s |
+| sonde_xilinx | 2 | 637.8 / 3 | 541.8 / 6 | −15 % | 0 | 0 | 70 s |
+| complex_hierarchy | 2 | 1264.7 / 0 | 1018.5 / 1 | −19 % | 0 | 0 | 17 s |
+| pic_programmer | 2 | 1745.7 / 6 | 1559.7 / 3 | −11 % | 0 | 0 | 144 s |
+| interf_u | 2 | 5101.5 / 84 | 4948.7 / 103 | −3 % | 2 of 200 | 0 | 485 s (limit) |
+
+Shorter is not the same as better: a hand layout also groups buses, keeps room for changes and
+leaves pours whole, which these numbers do not show. ferroute uses the widths of the net
+classes; some boards were drawn wider by hand here and there.
+
+## What the comparison found
+
+* **The pin raster** (`router::lean::raster_pitch`). `interf_u` is full of DIP sockets. Between
+  two pins there is room for one trace, with 16 µm to spare on either side, so the lattice needs
+  a line exactly midway. The pitch derived from the rules (0.654 mm) hits that by chance; 52 of
+  200 connections stayed open. A pitch of 0.635 mm hits every gap.
+* **Leaning layers** (`router::lean::Lean`). By hand, one layer runs mostly across and the other
+  mostly up and down. Without that, long traces in both directions share a layer and wall it
+  off. Both ideas are tried only where the first routing leaves connections open.
+* **Outer layers marked `power`.** `complex_hierarchy` marks F.Cu as `power`, which KiCad itself
+  ignores. ferroute never routed there and left 13 connections open.
+* **Teardrops.** A rip-up left the old teardrops behind, as obstacles and as copper that KiCad
+  reported as unconnected. They now go with their trace.
+
+## Tried without gain
+
+* A slower rise of the congestion price (×1.1 or ×1.3 per round instead of ×1.6) with the
+  leaning layers: over three seeds of `interf_u` the best attempt leaves 2, 16 and 4 connections
+  open, against 5, 13 and 2.
+* Another pitch alone, without leaning layers (one thread, 170 s limit): 74 connections open
+  at 0.635 mm, 62–69 at 0.18–0.32 mm.
