@@ -2441,21 +2441,20 @@ fn finish(staged: Staged) -> Result<PipelineResult, RouteError> {
         let (twice, more_nm, more_vias) = trim_pour_ends(&policy_board, &once);
         (twice, nm + more_nm, vias + more_vias)
     };
+    let with_fills = |mut edit: BoardEdit| {
+        let mut b = policy_board.clone();
+        b.apply(&edit);
+        if cfg.refill_zones {
+            b.zones.iter_mut().for_each(|z| z.yields = false);
+            let again = refill_of(&b);
+            merge_fills(&mut edit.zone_fills, &again.fills);
+            b.apply(&BoardEdit { zone_fills: again.fills, ..BoardEdit::default() });
+        }
+        (b, edit)
+    };
+    let missing =
+        |b: &Board| missing_per_net(&ferroute_drc::check(b, &DrcConfig::default()).connectivity);
     if cut_nm > 0.0 || cut_vias > 0 {
-        let with_fills = |mut edit: BoardEdit| {
-            let mut b = policy_board.clone();
-            b.apply(&edit);
-            if cfg.refill_zones {
-                b.zones.iter_mut().for_each(|z| z.yields = false);
-                let again = refill_of(&b);
-                merge_fills(&mut edit.zone_fills, &again.fills);
-                b.apply(&BoardEdit { zone_fills: again.fills, ..BoardEdit::default() });
-            }
-            (b, edit)
-        };
-        let missing = |b: &Board| {
-            missing_per_net(&ferroute_drc::check(b, &DrcConfig::default()).connectivity)
-        };
         let was = missing(&board_after);
         let (mut b, mut e) = with_fills(trimmed.clone());
         // Copper that ends in its own fill may be what keeps another pour out of there: of the
@@ -2491,6 +2490,15 @@ fn finish(staged: Staged) -> Result<PipelineResult, RouteError> {
                 "{:.1} mm of dead-end copper and {cut_vias} via(s) removed (they connected nothing)",
                 cut_nm / 1e6
             ));
+        }
+    }
+    // What runs on past the last junction of a track joins nothing either.
+    let (tailless, tails_nm) = ferroute_router::topology::cut_tails(&policy_board, &edit);
+    if tails_nm > 0.0 {
+        let next = with_fills(tailless);
+        if grown_nets(&missing(&board_after), &missing(&next.0)).is_empty() {
+            (board_after, edit) = next;
+            wl_delta_nm -= tails_nm;
         }
     }
     debug_assert!(edit.check_invariants(&policy_board).is_ok());

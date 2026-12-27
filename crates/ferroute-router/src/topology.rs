@@ -720,6 +720,85 @@ pub fn trim_pour_ends(base: &Board, edit: &BoardEdit) -> (BoardEdit, f64, usize)
     (out, removed_nm, vias)
 }
 
+/// Cuts new tracks with a free end back to the last point where a track, an arc or a via of
+/// their net sits on them: what runs on past a junction joins nothing. A tail that touches
+/// other copper of its net or lies in one of its fills stays. The fills must be those the
+/// board ends with. Returns the edit and the removed length (nm).
+#[must_use]
+pub fn cut_tails(base: &Board, edit: &BoardEdit) -> (BoardEdit, f64) {
+    let mut out = edit.clone();
+    let mut removed_nm = 0.0;
+    let mut after = base.clone();
+    after.apply(&out);
+    let n0 = after.tracks.len() - out.new_tracks.len();
+    for k in 0..out.new_tracks.len() {
+        let t = after.tracks[n0 + k].clone();
+        for free in [t.start, t.end] {
+            if anchored_at(&after, t.net, t.layer, free)
+                || !copper_at(&after, t.net, t.layer, free, (true, n0 + k)).is_empty()
+            {
+                continue;
+            }
+            let Some(cut) = last_junction(&after, n0 + k, free) else { break };
+            let same = |net: NetId, on: LayerSet| net == t.net && on.contains(t.layer);
+            let rest = Track {
+                start: if free == t.start { t.end } else { t.start },
+                end: cut,
+                ..t.clone()
+            };
+            let (tail, kept) = (Hull::capsule(free, cut, t.width / 2), rest.hull());
+            // Whatever the tail alone touches would come off.
+            let lost = |h: &Hull| h.clearance_violated(&tail, 1) && !h.clearance_violated(&kept, 1);
+            let needed = after.tracks.iter().enumerate().any(|(i, o)| {
+                i != n0 + k && same(o.net, LayerSet::single(o.layer)) && lost(&o.hull())
+            }) || after
+                .arcs
+                .iter()
+                .any(|a| same(a.net, LayerSet::single(a.layer)) && a.hulls().iter().any(lost))
+                || after.vias.iter().any(|v| same(v.net, v.layers) && lost(&v.hull()))
+                || after.pad_ids().any(|p| {
+                    same(after.pad(p).net, after.pad(p).layers) && lost(&after.pad_hull(p))
+                })
+                || after.zones.iter().filter(|z| z.net == t.net).any(|z| {
+                    let fills = z.fills.iter().filter(|f| f.layer == t.layer);
+                    fills.flat_map(|f| &f.polys).any(|poly| poly.hull_violates(&tail, 1))
+                });
+            if !needed {
+                removed_nm += free.dist(cut);
+                let new = &mut out.new_tracks[k];
+                *(if free == t.start { &mut new.start } else { &mut new.end }) = cut;
+                after.tracks[n0 + k] = new.clone();
+            }
+            break;
+        }
+    }
+    (out, removed_nm)
+}
+
+/// The point nearest to the end `free` of track `i` where an end of another track or arc, or
+/// the centre of a via, of its net lies exactly on it.
+fn last_junction(b: &Board, i: usize, free: Point) -> Option<Point> {
+    let t = &b.tracks[i];
+    let on = |p: &Point| {
+        (t.end - t.start).cross(*p - t.start) == 0
+            && t.start.x.min(t.end.x) <= p.x
+            && p.x <= t.start.x.max(t.end.x)
+            && t.start.y.min(t.end.y) <= p.y
+            && p.y <= t.start.y.max(t.end.y)
+    };
+    let tracks = b.tracks.iter().enumerate();
+    let tracks = tracks.filter(|(j, o)| *j != i && o.net == t.net && o.layer == t.layer);
+    let arcs = b.arcs.iter().filter(|a| a.net == t.net && a.layer == t.layer);
+    let vias = b.vias.iter().filter(|v| v.net == t.net && v.layers.contains(t.layer));
+    tracks
+        .flat_map(|(_, o)| [o.start, o.end])
+        .chain(arcs.flat_map(|a| [a.start, a.end]))
+        .chain(vias.map(|v| v.pos))
+        .filter(on)
+        .min_by_key(|p| (p.x - free.x).abs() + (p.y - free.y).abs())
+        .filter(|p| *p != t.start && *p != t.end)
+}
+
 /// A track, arc or pad of the via's net touches it.
 fn copper_touches(b: &Board, v: &Via) -> bool {
     let disc = v.hull();
@@ -997,6 +1076,33 @@ mod tests {
         assert_eq!(vias, 0);
         // Idempotent.
         assert_eq!(trim_dangling(&board, &out).0, out);
+    }
+
+    /// A track that runs on past the last junction on it ends there; one whose tail reaches
+    /// copper by its width alone keeps it.
+    #[test]
+    fn a_track_ends_at_its_last_junction() {
+        let mut b = BoardBuilder::new(mm(30), mm(20), 2);
+        let n = b.net("N");
+        b.smd2("R1", p(10.0, 10.0), 0.0, n, NetId::NONE);
+        b.smd2("R2", p(20.0, 5.0), 0.0, n, NetId::NONE);
+        let board = b.build();
+        let pads: Vec<_> = board.pad_ids().filter(|&q| board.pad(q).net == n).collect();
+        let (a, c) = (board.pad_position(pads[0]), board.pad_position(pads[1]));
+        let (t, end) = (Point::new(c.x, a.y), Point::new(c.x + mm(2), a.y));
+        let mut tracks = trk(n, 0, &[a, end]);
+        tracks.extend(trk(n, 0, &[t, c]));
+        let edit = BoardEdit { new_tracks: tracks, ..BoardEdit::default() };
+        let (out, cut) = cut_tails(&board, &edit);
+        assert_eq!((out.new_tracks[0].start, out.new_tracks[0].end), (a, t));
+        assert_eq!(out.new_tracks[1], edit.new_tracks[1]);
+        assert!((cut - 2e6).abs() < 1.0);
+        assert_eq!(cut_tails(&board, &out), (out.clone(), 0.0));
+
+        let mut lean = edit;
+        let beside = Point::new(end.x, end.y + W / 2);
+        lean.new_tracks.extend(trk(n, 0, &[beside, Point::new(beside.x, beside.y + mm(3))]));
+        assert_eq!(cut_tails(&board, &lean).0, lean);
     }
 
     /// A via with copper on one layer only joins nothing: it goes, a stub that leads only
