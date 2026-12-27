@@ -195,6 +195,13 @@ pub struct RouteArgs {
     /// room at the same length and via count, for less crosstalk).
     #[arg(long)]
     pub no_spread: bool,
+    /// Do not shorten nets at the end of a run (default: on boards with more than 200
+    /// connections, nets that went round others get shorter ways and fewer vias).
+    #[arg(long)]
+    pub no_shorten: bool,
+    /// With --finish: also shorten nets, which moves traces that were on the board before.
+    #[arg(long, requires = "finish")]
+    pub shorten: bool,
     /// Curve the bends of new traces in place of 45° turns, with radii up to `MAX_MM`. Each
     /// curve is as wide as there is room for; where there is none the bend stays (also
     /// `[routing] curves_mm` in --rules).
@@ -576,6 +583,8 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
         return_vias: !a.no_return_vias,
         capacitor_vias: !a.no_capacitor_vias,
         spread: !a.no_spread,
+        shorten: !a.no_shorten,
+        shorten_old: a.shorten,
         curves: curves.map(ferroute_geom::units::mm_to_nm),
         only_open: a.finish,
         fill: match a.fill {

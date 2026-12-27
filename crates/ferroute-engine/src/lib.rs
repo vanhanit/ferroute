@@ -66,6 +66,11 @@ pub struct PipelineConfig {
     /// and via count (`ferroute_router::spread`).
     #[serde(default = "default_true")]
     pub spread: bool,
+    /// Give the nets of large boards shorter trees at the end, moving what is in their way
+    /// ([`ferroute_router::shorten`]). Small boards have the neighbourhood search for that.
+    pub shorten: bool,
+    /// The same with [`Self::only_open`], where it moves copper that was on the board before.
+    pub shorten_old: bool,
     /// Curves in place of the bends of new traces, with radii up to this (nm); `None` keeps
     /// 45° bends (`ferroute_router::curves`).
     #[serde(default)]
@@ -132,6 +137,8 @@ impl Default for PipelineConfig {
             return_vias: true,
             capacitor_vias: true,
             spread: true,
+            shorten: true,
+            shorten_old: false,
             curves: None,
             only_open: false,
             run_deadline: RunDeadline::default(),
@@ -454,11 +461,16 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
     } else {
         let topo = cfg.router.core == ferroute_router::Core::Topo && cfg.router.topo.best_of;
         let own = if topo { &guard_pipelines(cfg).1 } else { cfg };
-        if pours_close_connections(cfg, board) {
+        let res = if pours_close_connections(cfg, board) {
             open::pours_first(board, own)?
         } else {
             let res = run_passes(board, own)?;
             if res.windows_wait() { open::windows_after(board, own, res)? } else { res }
+        };
+        if cfg.shorten && connections(board) > LARGE_BOARD_CONNECTIONS {
+            open::shorter(board, own, res)?
+        } else {
+            res
         }
     };
     if cfg.return_vias && !cfg.only_open && !deadline.expired() {

@@ -146,12 +146,35 @@ impl Metrics {
         ]
     }
 
+    /// The weighted cost of [`crate::RouteStats::quality_cost_um`].
+    #[must_use]
+    pub fn cost_um(&self) -> u64 {
+        let defects = self.slivers + self.right_angles + self.via_jogs + self.near_pad_bends;
+        self.wire_um
+            + self.vias as u64 * crate::VIA_COST_UM
+            + defects as u64 * crate::DEFECT_COST_UM
+            + self.gap_um * crate::PLANE_GAP_WEIGHT
+    }
+
     /// Pareto improvement: nothing worse, at least one strictly better.
     #[must_use]
     pub fn improves_on(&self, base: &Self) -> bool {
         let (a, b) = (self.arr(), base.arr());
         a.iter().zip(&b).all(|(x, y)| x <= y) && a.iter().zip(&b).any(|(x, y)| x < y)
     }
+}
+
+/// The weighted cost ([`Metrics::cost_um`]) of all copper on `board`.
+#[must_use]
+pub fn cost_of(board: &Board) -> u64 {
+    let mut bare = board.clone();
+    let all = BoardEdit {
+        new_tracks: std::mem::take(&mut bare.tracks),
+        new_arcs: std::mem::take(&mut bare.arcs),
+        new_vias: std::mem::take(&mut bare.vias),
+        ..BoardEdit::default()
+    };
+    measure(&bare, &all, &[]).cost_um()
 }
 
 /// Measures `edit` on `board` (failed nets contribute no detour excess).
@@ -385,12 +408,13 @@ const fn one_window() -> u32 {
 }
 
 /// `cur` with the change from `base` to `next` made too, where that touches none of the copper
-/// that differs between `base` and `cur`, and completes more connections.
+/// that differs between `base` and `cur`, and completes more connections (or passes `mode`).
 pub(crate) fn merged(
     board: &Board,
     base: &BoardEdit,
     cur: &Accepted,
     next: &BoardEdit,
+    mode: Accept,
 ) -> Option<Accepted> {
     /// `cur` without what `next` lacks of `base`, plus what `next` adds to it. Both keep the
     /// order of `base`.
@@ -408,12 +432,15 @@ pub(crate) fn merged(
     edit.new_tracks = patch(&base.new_tracks, &edit.new_tracks, &next.new_tracks)?;
     edit.new_arcs = patch(&base.new_arcs, &edit.new_arcs, &next.new_arcs)?;
     edit.new_vias = patch(&base.new_vias, &edit.new_vias, &next.new_vias)?;
-    let g = gate(board, &edit).filter(|g| g.missing < cur.gate.missing)?;
+    let g = gate(board, &edit)?;
+    if mode == Accept::Sideways && g.missing >= cur.gate.missing {
+        return None;
+    }
     let mut failed: Vec<NetId> = g.unconnected.iter().map(|u| u.net).collect();
     failed.sort_unstable();
     failed.dedup();
     let m = measure(board, &edit, &failed);
-    let g = accepts(board, Accept::Sideways, &edit, &m, &cur.metrics, &cur.gate)?;
+    let g = accepts(board, mode, &edit, &m, &cur.metrics, &cur.gate)?;
     let mut out = cur.out.clone();
     (out.edit, out.failed) = (edit, failed);
     out.stats.nets_failed = out.failed.len();
@@ -442,6 +469,8 @@ pub(crate) enum Accept {
     Completion,
     /// As many connections complete, but other ones: not better, a place to go on from.
     Sideways,
+    /// A lower weighted cost ([`Metrics::cost_um`]), no fewer connections complete.
+    Cheaper,
     /// The longest member of the board's match group with this index falls below this
     /// length; no fewer connections complete.
     Shorter { group: usize, below: Coord },
@@ -521,6 +550,9 @@ fn accepts(
                 .then_some(g)
         }
         Accept::Sideways => gate(board, edit).filter(no_worse),
+        Accept::Cheaper => {
+            (m.cost_um() < cur_m.cost_um()).then(|| gate(board, edit))?.filter(no_worse)
+        }
         Accept::Shorter { group, below } => {
             let mut after = board.clone();
             after.apply(edit);
@@ -662,7 +694,7 @@ fn can_accept(
     match mode {
         Accept::Pareto | Accept::Shorter { .. } => failed.len() <= cur_m.failed,
         Accept::Toward { .. } => true,
-        Accept::Completion | Accept::Sideways => {
+        Accept::Completion | Accept::Sideways | Accept::Cheaper => {
             let mut after = board.clone();
             after.apply(edit);
             let items = ferroute_drc::copper_items(&after);
@@ -675,7 +707,7 @@ fn can_accept(
             critical <= cur_gate.critical_missing
                 && (c.connections_missing < cur_gate.missing
                     || (c.connections_missing == cur_gate.missing
-                        && (mode == Accept::Sideways || failed.len() <= cur_m.failed)))
+                        && (mode != Accept::Completion || failed.len() <= cur_m.failed)))
         }
     }
 }
@@ -894,11 +926,13 @@ pub(crate) enum Crossing {
     Window(Rect),
     /// Those in the way of a connection, which would take the box.
     Way(Way, Rect),
+    /// Those in the way of a net's better tree, and all of the net's own.
+    Tree(Way, NetId, Rect),
 }
 
 impl Crossing {
     fn bbox(&self) -> Rect {
-        let (Self::Window(r) | Self::Way(_, r)) = *self;
+        let (Self::Window(r) | Self::Way(_, r) | Self::Tree(_, _, r)) = *self;
         r
     }
 
@@ -909,6 +943,7 @@ impl Crossing {
                     && hull.clearance_violated(&Hull::polygon(&r.corners(), 0), 0)
             }
             Self::Way(w, _) => w.meets(board, net, hull, layers),
+            Self::Tree(w, own, _) => net == *own || w.meets(board, net, hull, layers),
         }
     }
 }
@@ -949,7 +984,9 @@ fn without_crossing(
 
 /// Re-routes the branches of `hood` that `crossing` hits together with the open connection
 /// there, all other copper being fixed: [`replan_with`] for [`LnsConfig::window_local`]. New
-/// traces may join what is left of their nets.
+/// traces may join what is left of their nets. Under [`Accept::Cheaper`] the cheapest of the
+/// orders counts, otherwise the first that completes more.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn replan_local(
     board: &Board,
     cfg: &RouterConfig,
@@ -957,6 +994,7 @@ pub(crate) fn replan_local(
     hood: &[NetId],
     tries: &[Vec<NetId>],
     crossing: &Crossing,
+    mode: Accept,
     mut side: Option<&mut Vec<Accepted>>,
 ) -> Result<Option<Accepted>, RouteError> {
     let Accepted { out: cur, metrics: cur_m, gate: cur_gate } = now;
@@ -987,7 +1025,7 @@ pub(crate) fn replan_local(
             edit
         };
         let viable = |new: &BoardEdit, _: &[NetId]| {
-            can_accept(board, Accept::Sideways, &with(new), &[], cur_m, cur_gate)
+            can_accept(board, mode, &with(new), &[], cur_m, cur_gate)
         };
         let first = RouterConfig { first: order.clone(), ..sub.clone() };
         let Some(cand) = route_prepared_if(&prep, &first, &viable)? else { return Ok(None) };
@@ -997,7 +1035,7 @@ pub(crate) fn replan_local(
         failed.sort_unstable();
         failed.dedup();
         let m = measure(board, &edit, &failed);
-        let Some(g) = accepts(board, Accept::Sideways, &edit, &m, cur_m, cur_gate) else {
+        let Some(g) = accepts(board, mode, &edit, &m, cur_m, cur_gate) else {
             return Ok(None);
         };
         let mut out = cur.clone();
@@ -1006,6 +1044,10 @@ pub(crate) fn replan_local(
         Ok(Some(Accepted { out, metrics: m, gate: g }))
     };
     let results: Vec<_> = tries.par_iter().map(eval).collect();
+    if mode == Accept::Cheaper {
+        let all: Vec<Option<Accepted>> = results.into_iter().collect::<Result<_, _>>()?;
+        return Ok(all.into_iter().flatten().min_by_key(|a| (a.gate.missing, a.metrics.cost_um())));
+    }
     for r in results {
         let Some(acc) = r? else { continue };
         if acc.gate.missing < cur_gate.missing {

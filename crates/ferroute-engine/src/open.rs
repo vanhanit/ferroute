@@ -130,6 +130,18 @@ pub(super) fn pours_first(
     windows_again(board, cfg, res, MAX_WINDOW_STAGES - 1)
 }
 
+/// The last stage of an ordinary run of a large board: shorter trees for its nets.
+pub(super) fn shorter(
+    board: &Board,
+    cfg: &PipelineConfig,
+    res: PipelineResult,
+) -> Result<PipelineResult, RouteError> {
+    if cfg.router.deadline.expired() {
+        return Ok(res);
+    }
+    rework(board, cfg, OldCopper::Stays, res, Work::Shorten)
+}
+
 /// The window stages of an ordinary run whose routing left them for after the pours.
 pub(super) fn windows_after(
     board: &Board,
@@ -173,7 +185,11 @@ pub(super) fn finish_open(
     cfg.nudge = None;
     cfg.spread = false;
     cfg.router.lns.window_local = true;
-    windows_last(board, &cfg, OldCopper::Moves)
+    let res = windows_last(board, &cfg, OldCopper::Moves)?;
+    if cfg.shorten_old {
+        return rework(board, &cfg, OldCopper::Moves, res, Work::Shorten);
+    }
+    Ok(res)
 }
 
 fn windows_last(
@@ -193,6 +209,15 @@ fn windows_last(
     reroute_open(board, cfg, old, around)
 }
 
+/// What to do with a finished board.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Work {
+    /// Close open connections.
+    Open,
+    /// Shorten what is there.
+    Shorten,
+}
+
 /// The windows for what `around` leaves open, and the finishing stage after them.
 fn reroute_open(
     board: &Board,
@@ -200,9 +225,30 @@ fn reroute_open(
     old: OldCopper,
     around: PipelineResult,
 ) -> Result<PipelineResult, RouteError> {
+    if around.metrics.connections_missing == 0 {
+        return Ok(around);
+    }
+    rework(board, cfg, old, around, Work::Open)
+}
+
+/// `work` on `around`, and the finishing stage after it. Returns `around` unless that is
+/// better.
+fn rework(
+    board: &Board,
+    cfg: &PipelineConfig,
+    old: OldCopper,
+    around: PipelineResult,
+    work: Work,
+) -> Result<PipelineResult, RouteError> {
     let open: BTreeSet<NetId> = around.drc.connectivity.unconnected.iter().map(|u| u.net).collect();
     let missing = around.metrics.connections_missing;
-    let Some(staged) = around.staged.clone().filter(|_| missing > 0) else { return Ok(around) };
+    let Some(staged) = around.staged.clone() else { return Ok(around) };
+    // Which nets a pass routed differs here: their copper is weighed on the finished board.
+    let key = |r: &PipelineResult| {
+        let (critical, open, new, split, cost) = pass_key(r);
+        let whole = || ferroute_router::lns::cost_of(&r.board_after);
+        (critical, open, new, split, if work == Work::Shorten { whole() } else { cost })
+    };
     let policy = &staged.best.placed;
     let fixed = fixed_nets(policy);
     let new = Copper::of_edit(&around.edit);
@@ -232,8 +278,17 @@ fn reroute_open(
     let mut router = RouterConfig { seed: cfg.seed, ..cfg.router.clone() };
     router.lns.window_patience = router.lns.window_patience.max(n);
     router.lns.window_rounds = router.lns.window_rounds.max(n.saturating_mul(4));
-    let out = ferroute_router::window::improve_windows(&base, &router, out)?;
-    let out = ferroute_router::lns::add_branches(&base, &router, out)?;
+    let out = match work {
+        Work::Open => {
+            let out = ferroute_router::window::improve_windows(&base, &router, out)?;
+            ferroute_router::lns::add_branches(&base, &router, out)?
+        }
+        Work::Shorten => {
+            // The statistics are those of the first pass.
+            ferroute_router::lns::recount(&base, &mut out);
+            ferroute_router::shorten::shorten(&base, &router, out)?
+        }
+    };
     let after = Copper::of_edit(&out.edit);
     let changed: BTreeSet<NetId> = before
         .nets()
@@ -253,7 +308,7 @@ fn reroute_open(
         s.best.out.edit = own.into_edit();
         ferroute_router::lns::recount(&s.best.placed, &mut s.best.out);
         let res = finish(s)?;
-        return Ok(if pass_key(&res) < pass_key(&around) { res } else { around });
+        return Ok(if key(&res) < key(&around) { res } else { around });
     }
     // The finishing stage sees the board without the old copper of those nets alone.
     let removed = RemovedItems::of_nets(policy, |n| changed.contains(&n));
@@ -268,16 +323,17 @@ fn reroute_open(
     s.best.out.edit.new_vias.extend(kept.vias);
     ferroute_router::lns::recount(&s.policy_board, &mut s.best.out);
     let mut res = finish(s)?;
-    let better = pass_key(&res) < pass_key(&around);
-    if !better {
+    if key(&res) >= key(&around) {
         return Ok(around);
     }
-    let names: Vec<&str> = changed.iter().map(|n| board.nets[n.idx()].name.as_str()).collect();
-    res.rule_notes.push(format!(
-        "{} more connection(s) closed by routing these nets again: {}",
-        missing - res.metrics.connections_missing,
-        names.join(", ")
-    ));
+    let closed = missing.saturating_sub(res.metrics.connections_missing);
+    if closed > 0 {
+        let names: Vec<&str> = changed.iter().map(|n| board.nets[n.idx()].name.as_str()).collect();
+        res.rule_notes.push(format!(
+            "{closed} more connection(s) closed by routing these nets again: {}",
+            names.join(", ")
+        ));
+    }
     keep_unchanged(board, &mut res, removed);
     Ok(res)
 }

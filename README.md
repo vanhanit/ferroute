@@ -283,7 +283,9 @@ lattice and never ends at a higher weighted quality cost than a lattice run, whi
 there, for 2 mm at most, at no less than half its width, 0.1 mm and the board's minimum; never where a
 current or an impedance sets the width; also `[routing] neck_down = false`),
 `--teardrops`, `--no-refill-zones`,
-`--no-return-vias`, `--no-capacitor-vias`, `--no-spread`.
+`--no-return-vias`, `--no-capacitor-vias`, `--no-spread`, `--no-shorten` (on boards with more than 200
+connections, nets that went a long way round others get shorter ways and fewer vias at the end; with
+`--finish` only on request, by `--shorten`, since it moves traces you had).
 
 **Curves.** `--curves [MAX_MM]` (or `[routing] curves_mm = 5` in the rules file) turns the 45° and
 90° bends of new traces into arcs, as the last step. Each curve is as wide as there is room for, up

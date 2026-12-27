@@ -48,6 +48,7 @@ pub mod pour;
 pub mod progress;
 pub mod returnvia;
 pub mod search;
+pub mod shorten;
 pub mod smooth;
 pub mod spread;
 pub mod straighten;

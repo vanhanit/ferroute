@@ -105,7 +105,7 @@ fn hood_of(
 
 /// Priority orders for a window: failed net first (critical neighbours, then HPWL), the
 /// same with the neighbours reversed, and the failed net behind the critical neighbours.
-fn orders(board: &Board, failed: NetId, hood: &[NetId]) -> Vec<Vec<NetId>> {
+pub(crate) fn orders(board: &Board, failed: NetId, hood: &[NetId]) -> Vec<Vec<NetId>> {
     let pads = board.pads_by_net();
     let mut rest: Vec<NetId> = hood.iter().copied().filter(|&n| n != failed).collect();
     rest.sort_by_key(|&n| (tier_of(board, n), hpwl(board, &pads, n), n));
@@ -378,7 +378,9 @@ impl Search<'_> {
                 match t.gain {
                     Some(gain) if !changed => (cur, changed) = (gain, true),
                     Some(gain) => {
-                        if let Some(both) = merged(self.board, &base, &cur, &gain.out.edit) {
+                        if let Some(both) =
+                            merged(self.board, &base, &cur, &gain.out.edit, Accept::Sideways)
+                        {
                             cur = both;
                         }
                     }
@@ -442,7 +444,16 @@ impl Search<'_> {
             let mut aside = (lc.window_sideways > 0).then_some(&mut self.aside);
             let side = aside.as_deref_mut();
             let mut acc = if lc.window_local {
-                replan_local(board, wcfg, cur, &hood, &tries, &Crossing::Window(window), side)?
+                replan_local(
+                    board,
+                    wcfg,
+                    cur,
+                    &hood,
+                    &tries,
+                    &Crossing::Window(window),
+                    Accept::Sideways,
+                    side,
+                )?
             } else {
                 replan_with(board, wcfg, cur, &hood, &tries, Accept::Completion, side)?
             };
@@ -544,7 +555,16 @@ impl Search<'_> {
                 let tries = orders(board, conn.net, &hood);
                 let side = (lc.window_sideways > 0).then_some(&mut self.aside);
                 let crossing = Crossing::Way(way, bbox);
-                let acc = replan_local(board, cfg, cur, &hood, &tries, &crossing, side)?;
+                let acc = replan_local(
+                    board,
+                    cfg,
+                    cur,
+                    &hood,
+                    &tries,
+                    &crossing,
+                    Accept::Sideways,
+                    side,
+                )?;
                 tracing::info!(
                     net = conn.net.0,
                     nets = hood.len(),
