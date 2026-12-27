@@ -849,6 +849,26 @@ pub struct ClassLegality {
 }
 
 impl ClassLegality {
+    /// The table of a class that no net to route has: nothing is legal.
+    #[must_use]
+    pub fn blocked(grid: &Grid, vm: &ViaModel) -> Self {
+        let mut via_span: Vec<Vec<u32>> = Vec::new();
+        if vm.spans_enabled() {
+            via_span = vec![Vec::new(); (vm.nl * vm.nl) as usize];
+            for (lo, hi) in (0..vm.nl).flat_map(|lo| (lo + 1..vm.nl).map(move |hi| (lo, hi))) {
+                if vm.span_kind(lo, hi).is_some() {
+                    via_span[vm.span_index(lo, hi)] = vec![BLOCKED; grid.plane()];
+                }
+            }
+        }
+        Self {
+            node: vec![BLOCKED; grid.len()],
+            edge: vec![BLOCKED; grid.len() * 4],
+            via: vec![BLOCKED; grid.plane()],
+            via_span,
+        }
+    }
+
     /// State of the edge leaving `n` in forward slot `slot`.
     #[must_use]
     pub fn edge_state(&self, n: NodeIdx, slot: usize) -> u32 {

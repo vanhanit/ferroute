@@ -70,6 +70,7 @@ use plan::{Plan, default_pitch};
 use rayon::prelude::*;
 use search::Costs;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::time::Instant;
 
 /// Which accelerator computes the obstacle distance field used to skip far-away sites.
@@ -1136,10 +1137,24 @@ pub fn prepare(board: &Board, cfg: &RouterConfig) -> Result<Prepared, RouteError
     let board = &work;
     let obs = Obstacles::from_board(board);
     let (accel, accel_name) = build_accel(&grid, &obs, &plan, cfg.accel);
+    // Only the classes of the nets to route are asked for (a window routes a few nets of a
+    // board that may have dozens of classes).
+    let class_of = |n: &ferroute_board::Net| usize::from(n.class).min(plan.classes.len() - 1);
+    let wanted: Option<BTreeSet<usize>> = cfg
+        .nets
+        .as_ref()
+        .map(|nets| nets.iter().filter_map(|n| board.nets.get(n.idx())).map(class_of).collect());
     let legal: Vec<ClassLegality> = plan
         .classes
         .iter()
-        .map(|cp| legality::compute_with(&grid, &obs, &cp.geom, accel.as_ref(), &vm))
+        .enumerate()
+        .map(|(i, cp)| {
+            if wanted.as_ref().is_none_or(|w| w.contains(&i)) {
+                legality::compute_with(&grid, &obs, &cp.geom, accel.as_ref(), &vm)
+            } else {
+                ClassLegality::blocked(&grid, &vm)
+            }
+        })
         .collect();
     // Routes never run across pads: pads are entered only through their stubs.
     let interior = access::pad_interior_nodes(board, &grid);

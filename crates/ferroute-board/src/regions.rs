@@ -138,15 +138,23 @@ fn regions<'a>(
         return None;
     }
     let all = board.all_layers();
+    // Rules name most parts in full, and that is quicker to rule out than the place.
+    let literal = !pattern.contains(['*', '?']);
+    let library = pattern.contains(':');
+    let named = |f: &Footprint| {
+        if literal {
+            f.reference == pattern || (library && f.lib_id == pattern)
+        } else {
+            glob(pattern, &f.reference) || (library && glob(pattern, &f.lib_id))
+        }
+    };
     Some(match what {
         SpatialFn::Courtyard => board
             .footprints
             .iter()
             .enumerate()
-            .filter(|(_, f)| f.has_courtyard && near.is_none_or(|r| may_reach(f, r)))
-            .filter(|(_, f)| {
-                glob(pattern, &f.reference) || (pattern.contains(':') && glob(pattern, &f.lib_id))
-            })
+            .filter(|(_, f)| f.has_courtyard && (!literal || named(f)))
+            .filter(|(_, f)| near.is_none_or(|r| may_reach(f, r)) && (literal || named(f)))
             .map(|(i, f)| Region {
                 area: Cow::Owned(f.courtyard()),
                 layers: all,
