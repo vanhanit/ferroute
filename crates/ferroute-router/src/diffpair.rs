@@ -35,6 +35,7 @@ use ferroute_board::{
 use ferroute_drc::pairs::pair_metrics;
 use ferroute_drc::{DrcConfig, quality};
 use ferroute_geom::{Coord, Dir8, Hull, Point, Rect};
+use rayon::prelude::*;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
@@ -1080,10 +1081,14 @@ pub fn route_pairs_with(
     }
     let mut alone = unknown.clone();
     if search.lead_ins {
-        for &k in listed.iter().take_while(|_| !stop.expired()) {
+        let solo = |k: usize| {
+            if stop.expired() {
+                return Alone::default();
+            }
             let solo = round(&[k], &unknown);
-            alone[k] = Alone { tracks: solo.tracks(), changes_layers: !solo.vias().is_empty() };
-        }
+            Alone { tracks: solo.tracks(), changes_layers: !solo.vias().is_empty() }
+        };
+        alone = (0..pairs.len()).into_par_iter().map(solo).collect();
     }
     let blind = alone.iter().map(|a| Alone { tracks: Vec::new(), ..*a }).collect::<Vec<_>>();
     let mut rounds = Vec::new();
@@ -1093,11 +1098,8 @@ pub fn route_pairs_with(
     if search.lead_ins {
         rounds.extend([(&listed, &alone), (&first, &alone)]);
     }
-    for (order, known) in rounds {
-        if stop.expired() {
-            break;
-        }
-        let again = round(order, known);
+    let again = rounds.into_par_iter().filter(|_| !stop.expired());
+    for again in again.map(|(order, known)| round(order, known)).collect::<Vec<_>>() {
         if again.score() > best.score() {
             best = again;
         }

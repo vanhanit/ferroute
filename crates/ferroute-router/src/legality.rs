@@ -77,7 +77,7 @@ pub struct Obstacle {
 /// A keep-out area for containment tests.
 #[derive(Clone, Debug)]
 pub struct KeepArea {
-    pub area: Polygon,
+    pub area: PolyIndex<'static>,
     pub layers: LayerSet,
     pub no_tracks: bool,
     pub no_vias: bool,
@@ -90,15 +90,31 @@ pub struct RuleArea {
     /// Per net class: whether it holds a barred net (`constraints::resolve` gives nets a
     /// rule treats differently their own class).
     pub classes: Vec<bool>,
+    /// Indexes of `keep.area` and `keep.holes`, : every node and step of the
+    /// lattice asks.
+    area: PolyIndex<'static>,
+    holes: Vec<PolyIndex<'static>>,
 }
 
 impl RuleArea {
+    /// Same as [`RuleKeepout::touches`].
+    fn touches(&self, h: &Hull) -> bool {
+        self.area.hull_violates(h, 0)
+            && !self.holes.iter().any(|o| o.contains_hull_with_clearance(h, 0))
+    }
+
+    /// Same as [`RuleKeepout::contains`].
+    fn contains(&self, p: Point) -> bool {
+        self.area.contains(p) && !self.holes.iter().any(|o| o.contains(p))
+    }
+
     fn bars(&self, cg: &ClassGeom) -> bool {
         self.classes.get(usize::from(cg.class)).copied().unwrap_or(true)
     }
 
     fn of_board(board: &Board) -> Vec<Self> {
-        let keeps = board.rule_keepouts.iter().filter(|k| k.items.tracks || k.items.vias);
+        let bars = |k: &&RuleKeepout| k.items.tracks || k.items.vias;
+        let keeps = board.rule_keepouts.iter().filter(bars).filter(|k| k.area.bbox().is_some());
         keeps
             .map(|k| {
                 let mut classes = vec![k.nets.is_none(); board.rules.classes.len()];
@@ -106,7 +122,12 @@ impl RuleArea {
                     let c = usize::from(board.nets[n.idx()].class).min(classes.len() - 1);
                     classes[c] = true;
                 }
-                Self { keep: k.clone(), classes }
+                Self {
+                    classes,
+                    area: PolyIndex::owned(k.area.clone()),
+                    holes: k.holes.iter().cloned().map(PolyIndex::owned).collect(),
+                    keep: k.clone(),
+                }
             })
             .collect()
     }
@@ -274,14 +295,16 @@ pub struct Obstacles {
     pub keep_areas: Vec<KeepArea>,
     /// `disallow` rules of the `.kicad_dru`.
     pub rule_areas: Vec<RuleArea>,
+    rule_boxes: Vec<Rect>,
+    rule_index: BucketGrid,
     /// What rules about parts and places need, when a clearance rule is about one.
     places: Option<Places>,
     /// Stored zone fills (copper pours).
     pub fills: Vec<FillObs>,
     fill_boxes: Vec<Rect>,
     fill_index: BucketGrid,
-    pub outline_outer: Polygon,
-    pub outline_holes: Vec<Polygon>,
+    outline_outer: PolyIndex<'static>,
+    outline_holes: Vec<PolyIndex<'static>>,
     pub rules: DesignRules,
     /// Largest clearance-type requirement of any obstacle (for query inflation).
     pub reach: Coord,
@@ -399,7 +422,7 @@ impl Obstacles {
                 });
             }
             keep_areas.push(KeepArea {
-                area: k.area.clone(),
+                area: PolyIndex::owned(k.area.clone()),
                 layers: k.layers,
                 no_tracks: k.no_tracks,
                 no_vias: k.no_vias,
@@ -440,18 +463,23 @@ impl Obstacles {
         let boxes: Vec<Rect> = items.iter().map(|o| o.hull.bbox()).collect();
         let index = BucketGrid::new(&boxes, 2_000_000);
         let places = board.rules.clearance_varies_by_item().then(|| Places::of(board, &items));
+        let rule_areas = RuleArea::of_board(board);
+        let rule_boxes: Vec<Rect> = rule_areas.iter().filter_map(|a| a.keep.area.bbox()).collect();
+        let rule_index = BucketGrid::new(&rule_boxes, 2_000_000);
         Self {
             items,
             boxes,
             index,
             keep_areas,
-            rule_areas: RuleArea::of_board(board),
+            rule_areas,
+            rule_boxes,
+            rule_index,
             places,
             fills,
             fill_boxes,
             fill_index,
-            outline_outer: board.outline.outer.clone(),
-            outline_holes: board.outline.holes.clone(),
+            outline_outer: PolyIndex::owned(board.outline.outer.clone()),
+            outline_holes: board.outline.holes.iter().cloned().map(PolyIndex::owned).collect(),
             rules: board.rules.clone(),
             reach,
             widest_own: board.max_own_clearance(),
@@ -471,6 +499,16 @@ impl Obstacles {
             return Vec::new();
         }
         self.fill_index.query(q.inflate(self.reach), &self.fill_boxes)
+    }
+
+    /// The rule areas whose box meets `q`.
+    fn near_rules(&self, q: Rect) -> impl Iterator<Item = &RuleArea> {
+        let near = if self.rule_areas.is_empty() {
+            Vec::new()
+        } else {
+            self.rule_index.query(q, &self.rule_boxes)
+        };
+        near.into_iter().map(|i| &self.rule_areas[i as usize])
     }
 
     /// `true` when `p` lies inside a stored fill on `layer` (any net).
@@ -527,8 +565,8 @@ impl Obstacles {
                 return BLOCKED;
             }
         }
-        if self.rule_areas.iter().any(|a| {
-            a.keep.items.tracks && a.keep.layers.contains(layer) && a.bars(cg) && a.keep.touches(h)
+        if self.near_rules(h.bbox()).any(|a| {
+            a.keep.items.tracks && a.keep.layers.contains(layer) && a.bars(cg) && a.touches(h)
         }) {
             return BLOCKED;
         }
@@ -630,8 +668,8 @@ impl Obstacles {
             return BLOCKED;
         }
         let copper = Hull::disk(p, cg.via_radius);
-        if self.rule_areas.iter().any(|a| {
-            a.keep.items.vias && on_span(a.keep.layers) && a.bars(cg) && a.keep.touches(&copper)
+        if self.near_rules(copper.bbox()).any(|a| {
+            a.keep.items.vias && on_span(a.keep.layers) && a.bars(cg) && a.touches(&copper)
         }) {
             return BLOCKED;
         }
@@ -875,11 +913,11 @@ pub fn compute_with(
                         .keep_areas
                         .iter()
                         .any(|k| k.no_tracks && k.layers.contains(layer) && k.area.contains(p))
-                    && !obs.rule_areas.iter().any(|a| {
+                    && !obs.near_rules(Rect::new(p, p)).any(|a| {
                         a.keep.items.tracks
                             && a.keep.layers.contains(layer)
                             && a.bars(cg)
-                            && a.keep.contains(p)
+                            && a.contains(p)
                     })
                 {
                     FREE
@@ -951,4 +989,45 @@ pub fn compute_with(
         }
     }
     ClassLegality { node, edge, via, via_span }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn indexed_rule_areas_answer_as_the_rule_does() {
+        let ring = |c: Coord, r: Coord| {
+            // A notch, so that the area is not convex.
+            Polygon::new(
+                [(-r, -r), (r, -r), (r, r), (0, r / 3), (-r, r)]
+                    .map(|(x, y)| Point::new(c + x, c + y))
+                    .to_vec(),
+            )
+        };
+        let mut board = ferroute_board::builder::BoardBuilder::new(10_000, 10_000, 2).build();
+        board.rule_keepouts = vec![RuleKeepout {
+            rule: "r".into(),
+            severity: ferroute_board::custom::Severity::Error,
+            area: ring(5_000, 3_000),
+            holes: vec![ring(4_000, 1_000)],
+            layers: board.all_layers(),
+            items: ferroute_board::regions::DisallowItems { tracks: true, ..Default::default() },
+            nets: None,
+            owner: None,
+            routing_only: false,
+        }];
+        let (area, rule) = (&RuleArea::of_board(&board)[0], &board.rule_keepouts[0]);
+        let mut rng = ferroute_geom::rng::Rng::new(7);
+        let mut hits = 0;
+        for _ in 0..20_000 {
+            let mut at = || Coord::try_from(rng.next_u64() % 10_000).unwrap();
+            let (a, b) = (Point::new(at(), at()), Point::new(at(), at()));
+            let h = Hull::capsule(a, b, at() / 20);
+            assert_eq!(area.touches(&h), rule.touches(&h), "{h:?}");
+            assert_eq!(area.contains(a), rule.contains(a), "{a:?}");
+            hits += usize::from(rule.contains(a));
+        }
+        assert!(hits > 1_000);
+    }
 }
