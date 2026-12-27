@@ -51,6 +51,20 @@ classes; some boards were drawn wider by hand here and there.
   they often find another way later. Open connections (seeds 1 and 2, same time limits): Coldfire
   32 and 40 → 26 and 34, StickHub 23 and 37 → 29 and 15.
 
+* **Windows before the pours.** On the boards with four or six layers the window re-routes spent the
+  whole time limit on what the routing had left open; only then the pours were cut, which opened
+  up to ten more connections with no time left for them. Where more than one in 40 connections is
+  open after the routing, the pours are now cut first (engine `windows_wait`). Open connections
+  before and after, same time limits: Coldfire seeds 1 and 2: 28 → 17 and 28 → 21, One-Air-Max
+  29 → 25, Tiny Tapeout demo 64 → 61, CM5 Minima 41 → 41 (the last three as ferroute counts
+  them); boards with little left open come out the same as before.
+* **Traces before the tables.** On a board without any trace left, new ones were written at the
+  top of the file, before the layers and nets. KiCad 10 files name their nets and read well all
+  the same; in older files, which number them, KiCad lost the net of some traces.
+
+Not seen yet: openings drawn on the solder-mask layer. On One-Air-Max new copper runs under five of
+them, which KiCad reports as mask bridges (the hand-routed board has ten).
+
 ## Tried without gain
 
 * Coupling more of StickHub's USB pairs: from the pads of its 45°-turned hub (2 instead of 1
