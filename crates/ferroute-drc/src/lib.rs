@@ -583,6 +583,10 @@ fn check_copper(
         .collect()
 }
 
+/// By how much KiCad lets copper miss its clearance (nm). Only copper that was on the board
+/// before gets it: what ferroute adds keeps the whole distance.
+const KICAD_TOLERANCE: Coord = 500;
+
 /// The clearance violation between two copper items, if any (severity not yet applied).
 fn copper_violation(
     board: &Board,
@@ -612,7 +616,9 @@ fn copper_violation(
             LayerSet(a.layers.0 & b.layers.0),
         )
     };
-    if !a.hull.clearance_violated(&b.hull, req) {
+    let introduced = a.introduced || b.introduced;
+    let slack = if introduced { 0 } else { KICAD_TOLERANCE.min(req) };
+    if !a.hull.clearance_violated(&b.hull, req - slack) {
         return None;
     }
     let overlap = a.hull.clearance_violated(&b.hull, 0);
@@ -624,7 +630,7 @@ fn copper_violation(
         at: mid(a.bbox, b.bbox),
         actual: a.hull.distance(&b.hull),
         required: req,
-        introduced: a.introduced || b.introduced,
+        introduced,
         severity: Severity::Error,
     })
 }

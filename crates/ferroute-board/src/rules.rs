@@ -72,6 +72,11 @@ pub struct DesignRules {
     /// Least clearance where no custom rule asks for another (KiCad `min_clearance`).
     #[serde(default)]
     pub min_clearance: Coord,
+    /// By net: the other half of its differential pair and the least gap between the two,
+    /// where that is less than the class clearance
+    /// ([`crate::autopair::admit_narrow_pair_gaps`]). Empty when no pair has one.
+    #[serde(default)]
+    pub pair_gaps: Vec<Option<(NetId, Coord)>>,
     pub min_track_width: Coord,
     pub min_via_diameter: Coord,
     pub min_via_drill: Coord,
@@ -112,6 +117,7 @@ impl Default for DesignRules {
             hole_to_hole: 250_000,
             hole_clearance: 250_000,
             min_clearance: 0,
+            pair_gaps: Vec::new(),
             min_track_width: 0,
             min_via_diameter: 500_000,
             min_via_drill: 300_000,
@@ -143,6 +149,14 @@ impl DesignRules {
         }
         let idx = usize::from(idx);
         self.classes.get(idx).unwrap_or(&self.classes[0])
+    }
+
+    /// The gap at least needed between `a` and `b` as halves of one differential pair, if
+    /// their class allows them closer together than its clearance.
+    #[must_use]
+    pub fn pair_gap_between(&self, a: NetId, b: NetId) -> Option<Coord> {
+        let (other, gap) = (*self.pair_gaps.get(a.idx())?)?;
+        (other == b).then_some(gap.max(self.min_clearance))
     }
 
     /// Adds `class`, made from class `from` for the needs of some nets; returns its index.

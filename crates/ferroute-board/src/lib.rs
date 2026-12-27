@@ -1104,10 +1104,19 @@ impl Board {
     }
 
     /// Clearance required between items of nets `a` and `b` (KiCad semantics: the
-    /// larger of the two net-class clearances, at least the board's minimum).
+    /// larger of the two net-class clearances, at least the board's minimum; between the
+    /// halves of a differential pair a narrower class gap).
     #[must_use]
     pub fn clearance_between(&self, a: NetId, b: NetId) -> Coord {
         let class = |n| self.rules.class_of(self, n).clearance;
+        // Not where the net's own rules ask for more than its class in the project does.
+        let as_filed = |n| class(n) <= self.rules.file_class_of(self, n).clearance;
+        if let Some(gap) = self.rules.pair_gap_between(a, b)
+            && as_filed(a)
+            && as_filed(b)
+        {
+            return gap;
+        }
         class(a).max(class(b)).max(self.rules.min_clearance)
     }
 

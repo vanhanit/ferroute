@@ -79,3 +79,39 @@ fn project_writer_round_trips_pair_values() {
     };
     assert_eq!(usb(&again), usb(&b));
 }
+
+/// Each case as KiCad 10 judges two parallel tracks of the pair.
+#[test]
+fn a_class_gap_narrower_than_its_clearance_holds_within_the_pair() {
+    let class = |name: &str, (clearance, gap): (f64, f64)| {
+        format!(r#"{{"name": "{name}", "clearance": {clearance}, "diff_pair_gap": {gap}}}"#)
+    };
+    let between = |a, b, min: f64, dru: Option<&str>| {
+        let pro = format!(
+            r#"{{"board": {{"design_settings": {{"rules": {{"min_clearance": {min}}}}}}},
+                "net_settings": {{"classes": [{}, {}, {}],
+                "netclass_assignments": {{"USB_D+": "A", "USB_D-": "B"}}}}}}"#,
+            class("Default", (0.2, 0.25)),
+            class("A", a),
+            class("B", b)
+        );
+        let b = board(Some(&pro), dru);
+        let (p, n) = (b.net_by_name("USB_D+").unwrap(), b.net_by_name("USB_D-").unwrap());
+        assert!(b.clearance_between(p, p) >= 200_000, "only between the two");
+        let ctx = |net| ferroute_board::custom::ItemCtx {
+            net: Some(net),
+            ..ferroute_board::custom::ItemCtx::UNKNOWN
+        };
+        let ruled = b.rules.clearance_for(&b, &ctx(p), &ctx(n));
+        assert!(dru.is_some() || ruled == b.clearance_between(p, n));
+        ruled
+    };
+    assert_eq!(between((0.2, 0.15), (0.2, 0.15), 0.0, None), 150_000);
+    assert_eq!(between((0.2, 0.15), (0.3, 0.35), 0.0, None), 150_000);
+    assert_eq!(between((0.2, 0.25), (0.2, 0.15), 0.0, None), 150_000);
+    assert_eq!(between((0.2, 0.15), (0.3, 0.18), 0.0, None), 180_000);
+    assert_eq!(between((0.2, 0.25), (0.3, 0.35), 0.0, None), 300_000);
+    assert_eq!(between((0.2, 0.15), (0.2, 0.15), 0.18, None), 180_000);
+    let rule = "(version 1)(rule a (constraint clearance (min 0.19mm)))";
+    assert_eq!(between((0.2, 0.15), (0.2, 0.15), 0.0, Some(rule)), 190_000);
+}

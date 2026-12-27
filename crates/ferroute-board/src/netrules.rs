@@ -666,7 +666,7 @@ impl RuleSet {
                 if board.diff_pairs.iter().any(|d| d.contains(p) || d.contains(n)) {
                     continue;
                 }
-                let clearance = board.rules.class_of(board, p).clearance;
+                let clearance = board.clearance_between(p, n);
                 let base_w = required_width(board, p).max(required_width(board, n));
                 let (w, g) = (r.width_mm.map(mm_to_nm), r.gap_mm.map(mm_to_nm));
                 let s = &board.stackup;

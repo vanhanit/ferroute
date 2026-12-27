@@ -201,7 +201,7 @@ fn check_pair(board: &Board, pair: &ferroute_board::DiffPair) -> Vec<ConstraintI
         return out;
     }
     if let (Some(lo), Some(hi)) = (m.min_gap, m.max_gap) {
-        let clearance = board.rules.class_of(board, pair.p).clearance;
+        let clearance = board.clearance_between(pair.p, pair.n);
         if gap_bad(clearance, pair.gap, lo, hi) {
             out.push(ConstraintIssue {
                 net: pair.p,

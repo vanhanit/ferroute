@@ -694,7 +694,8 @@ impl crate::DesignRules {
             // asked by itself.
             (Some(x), Some(y)) => {
                 let own = |n| self.file_class_of(board, n).clearance;
-                own(x).max(own(y)).max(self.min_clearance)
+                self.pair_gap_between(x, y)
+                    .unwrap_or_else(|| own(x).max(own(y)).max(self.min_clearance))
             }
             (Some(x), None) | (None, Some(x)) => {
                 board.rules.class_of(board, x).clearance.max(self.max_clearance())

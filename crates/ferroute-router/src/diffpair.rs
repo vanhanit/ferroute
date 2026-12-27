@@ -1232,7 +1232,7 @@ fn route_pair(
     let w = pair_width(work, pair);
     let (cp, cn) = (work.rules.class_of(work, pair.p), work.rules.class_of(work, pair.n));
     let clearance = cp.clearance.max(cn.clearance).max(1);
-    let gap = pair.gap.max(clearance);
+    let gap = pair.gap.max(work.clearance_between(pair.p, pair.n)).max(1);
     let spacing = (gap + w + 1) / 2 * 2;
     let on: Vec<LayerId> = layers
         .iter()

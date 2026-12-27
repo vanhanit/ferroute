@@ -46,6 +46,25 @@ fn copper_that_only_touches_is_not_connected() {
     assert_eq!(gap_end(1), 0, "a 1 nm overlap joins them");
 }
 
+/// KiCad lets half a micrometre pass; new copper keeps the whole clearance.
+#[test]
+fn copper_that_was_there_has_kicads_tolerance() {
+    let (board, a, bn) = two_resistors();
+    let need = board.clearance_between(a, bn);
+    let violations = |short_by: i64, origin: Origin| {
+        let mut b = board.clone();
+        let x = 10_000_000;
+        for (dx, net) in [(0, a), (250_000 + need - short_by, bn)] {
+            let (s, e) = (Point::new(x + dx, 8_000_000), Point::new(x + dx, 12_000_000));
+            b.tracks.push(ferroute_board::Track { origin, ..track(s, e, net) });
+        }
+        check(&b, &DrcConfig::default()).violations.len()
+    };
+    assert_eq!(violations(500, Origin::Existing), 0);
+    assert_eq!(violations(501, Origin::Existing), 1);
+    assert_eq!((violations(0, Origin::Routed), violations(1, Origin::Routed)), (0, 1));
+}
+
 #[test]
 fn straight_tracks_complete_the_board() {
     let (board, a, bn) = two_resistors();

@@ -11,7 +11,7 @@
 //! Width and gap, first match wins: the KiCad netclass `diff_pair_width` / `diff_pair_gap`
 //! of the two nets (the larger when they differ), then a `.kicad_dru` `diff_pair_gap`, then
 //! the default (net-class clearance, no width), which is reported as such. The gap is
-//! never below the clearance or a `.kicad_dru` `diff_pair_gap`.
+//! never below the clearance between the two ([`Board::clearance_between`]) or a `.kicad_dru` `diff_pair_gap`.
 
 use crate::pairs::DiffPair;
 use crate::{Board, NetId};
@@ -73,9 +73,29 @@ fn class_pair_rules(board: &Board, net: NetId) -> Option<&crate::policy::ClassPa
     find(name).or_else(|| name.rsplit_once('/').and_then(|(base, _)| find(base)))
 }
 
+/// As in KiCad, a class whose `diff_pair_gap` is narrower than its clearance lets the two
+/// halves of a pair (by KiCad's naming) that close together, whatever the other half's
+/// class asks for. With two such classes KiCad takes the one it reads last; here the wider
+/// gap counts. Fills [`crate::DesignRules::pair_gaps`].
+pub fn admit_narrow_pair_gaps(board: &mut Board) {
+    let gap = |n: NetId| {
+        let clearance = board.rules.class_of(board, n).clearance;
+        class_pair_rules(board, n)?.gap.filter(|&g| g > 0 && g < clearance)
+    };
+    let mut gaps = vec![None; board.nets.len()];
+    if board.policy.class_pairs.iter().any(|c| c.gap.is_some()) {
+        for (i, net) in board.nets.iter().enumerate().skip(1) {
+            let me = NetId(u32::try_from(i).unwrap_or(u32::MAX));
+            let other =
+                crate::custom::dp_base_name(&net.name).and_then(|(_, o)| board.net_by_name(&o));
+            gaps[i] = other.and_then(|o| Some((o, gap(me).max(gap(o))?)));
+        }
+    }
+    board.rules.pair_gaps = if gaps.iter().any(Option::is_some) { gaps } else { Vec::new() };
+}
+
 fn pair_defaults(board: &Board, p: NetId, n: NetId) -> (Option<Coord>, Coord, Source) {
-    let clearance =
-        board.rules.class_of(board, p).clearance.max(board.rules.class_of(board, n).clearance);
+    let clearance = board.clearance_between(p, n);
     let (cp, cn) = (class_pair_rules(board, p), class_pair_rules(board, n));
     let width = cp.and_then(|c| c.width).max(cn.and_then(|c| c.width));
     let class_gap = cp.and_then(|c| c.gap).max(cn.and_then(|c| c.gap)).filter(|&g| g > 0);
