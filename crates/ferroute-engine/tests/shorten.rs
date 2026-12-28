@@ -62,3 +62,18 @@ fn a_finished_board_gets_shorter_only_on_request() {
     let (before, after) = (length_mm(&board), length_mm(&short.board_after));
     assert!(before > 60.0 && after < 34.0, "{before} -> {after} mm");
 }
+
+/// A net that is longer than its rule allows needs the shorter way most of all.
+#[test]
+fn a_net_over_its_length_limit_gets_shorter() {
+    let mut board = detour();
+    board.nets[1].constraints.length_max = Some(mm(35));
+    let r = finish(&board, true);
+    assert!(r.constraint_issues.is_empty(), "{:?}", r.constraint_issues);
+    assert_eq!(r.metrics.connections_missing, 0);
+    // One that has to be long keeps its length.
+    board.nets[1].constraints.length_max = None;
+    board.nets[1].constraints.length_min = Some(mm(40));
+    let r = finish(&board, true);
+    assert!(r.constraint_issues.is_empty(), "{:?}", r.constraint_issues);
+}

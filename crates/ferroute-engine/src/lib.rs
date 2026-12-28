@@ -495,6 +495,9 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
                 .to_owned(),
         );
     }
+    let mut open: Vec<NetId> = res.drc.connectivity.unconnected.iter().map(|u| u.net).collect();
+    open.dedup();
+    res.rule_notes.extend(why::wide_rules(&res.board_after, &open));
     res.open = why::explain(
         &res.board_after,
         &res.drc.connectivity.unconnected,
@@ -760,10 +763,10 @@ fn cut_fills(b: &mut Board, refilled: &[bool], add: &BoardEdit) -> Vec<(u32, Vec
 
 /// Selection key of a finished pass, smaller is better: open connections of critical
 /// (tier 0/1) nets, all open connections, introduced violations, a pour the refill split,
-/// then the quality cost ([`RouteStats::quality_cost_um`]: wire length, via and defect
+/// per-net rules not met (lengths, vias), then the quality cost ([`RouteStats::quality_cost_um`]: wire length, via and defect
 /// weights). Every choice between passes uses it, so the emitted
 /// result is never worse than an intermediate one by this order.
-fn pass_key(r: &PipelineResult) -> (usize, usize, usize, bool, u64) {
+fn pass_key(r: &PipelineResult) -> (usize, usize, usize, bool, usize, u64) {
     let critical = r
         .drc
         .connectivity
@@ -776,6 +779,7 @@ fn pass_key(r: &PipelineResult) -> (usize, usize, usize, bool, u64) {
         r.metrics.connections_missing,
         r.metrics.introduced_violations,
         r.refill_disconnects,
+        r.metrics.constraint_issues,
         r.route.quality_cost_um(),
     )
 }
@@ -2015,6 +2019,9 @@ fn stage(
         windowed: false,
     };
     log_candidate("nudge round 0", &best, true);
+    for rule in why::wide_rules(&best.placed, &best.out.failed) {
+        progress::step(|| rule);
+    }
     let mut rounds = 1;
     if cfg.nudge.is_some() {
         for round in 1..=cfg.lns_rounds {

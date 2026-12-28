@@ -664,7 +664,12 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
         res.route.accel_backend
     );
     out(&head);
-    if complete {
+    let unmet = res.constraint_issues.len();
+    if complete && unmet > 0 {
+        out(&format!(
+            "COMPLETE: all connections routed, DRC clean, but {unmet} net rule(s) not met (below)"
+        ));
+    } else if complete {
         out("COMPLETE: all connections routed, DRC clean");
     } else {
         out(&format!(
@@ -685,6 +690,9 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
     }
     for o in &res.open {
         out(&format!("open: {}", o.describe(&res.board_after)));
+    }
+    if let Some(line) = super::loose_line(&res.board_after) {
+        out(&line);
     }
     if !a.finish && ferroute_engine::why::old_copper_blocks(&res.open, &res.board_after) {
         out("hint: traces that were on the board before are in the way; --finish may move them");
@@ -738,7 +746,10 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
     for i in &issues {
         out(&format!("rule not met: {i}"));
     }
-    let dfm = ferroute_drc::dfm::check(&res.board_after, &ferroute_drc::dfm::DfmConfig::default());
+    let dfm = ferroute_drc::dfm::check(
+        &res.board_after,
+        &ferroute_drc::dfm::DfmConfig::of(&res.board_after),
+    );
     for line in super::dfm_lines(&dfm, &res.board_after) {
         out(&format!("dfm: {line}"));
     }
@@ -750,6 +761,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
             "complete": complete, "open_connections": m.connections_missing,
             "open_nets": failed, "seeds": seed_table, "best_seed": used_seed,
             "timed_out": res.timed_out,
+            "loose_copper": ferroute_drc::connectivity::loose_copper(&res.board_after),
             "open_reasons": res.open.iter().map(|o| json!({"why": o, "text": o.describe(&res.board_after)})).collect::<Vec<_>>(),
             "open_by_tier": tiers.iter().map(|(t, n, nets)| json!({"tier": t, "connections_missing": n, "nets": nets})).collect::<Vec<_>>(),
             "lns_rounds_run": res.rounds, "via_in_pad": via_in_pad_count, "test_pad_vias": test_pad_vias,

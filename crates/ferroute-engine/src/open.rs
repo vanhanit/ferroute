@@ -92,13 +92,14 @@ impl Copper {
 
 /// Nets whose copper no window may touch. Where the board's own copper may move, that
 /// includes nets of which some is in breach of a rule: put back, it would count as a new
-/// fault. Locked copper never moves, so its faults hold nothing else.
-fn fixed_nets(board: &Board, old: OldCopper) -> BTreeSet<NetId> {
+/// fault. Locked copper never moves, so its faults hold nothing else. A net that only may not
+/// be too long can be shortened.
+fn fixed_nets(board: &Board, old: OldCopper, work: Work) -> BTreeSet<NetId> {
     let pairs = ferroute_board::autopair::all_pairs(board).flat_map(|p| [p.p, p.n]);
     let groups = match_groups(board).into_iter().flat_map(|g| g.nets);
     let ruled = board.net_ids().filter(|n| {
         let c = &board.nets[n.idx()].constraints;
-        c.length_min.is_some() || c.length_max.is_some()
+        c.length_min.is_some() || (c.length_max.is_some() && work != Work::Shorten)
     });
     let mut fixed: BTreeSet<NetId> = pairs.chain(groups).chain(ruled).collect();
     if old == OldCopper::Stays {
@@ -320,12 +321,12 @@ fn rework(
     let Some(staged) = around.staged.clone() else { return Ok(around) };
     // Which nets a pass routed differs here: their copper is weighed on the finished board.
     let key = |r: &PipelineResult| {
-        let (critical, open, new, split, cost) = pass_key(r);
+        let (critical, open, new, split, rules, cost) = pass_key(r);
         let whole = || ferroute_router::lns::cost_of(&r.board_after);
-        (critical, open, new, split, if work == Work::Shorten { whole() } else { cost })
+        (critical, open, new, split, rules, if work == Work::Shorten { whole() } else { cost })
     };
     let policy = &staged.best.placed;
-    let fixed = fixed_nets(policy, old);
+    let fixed = fixed_nets(policy, old, work);
     let new = Copper::of_edit(&around.edit);
     // Lengths are tuned by now: nets with such rules keep what this run gave them.
     let (loose, held) = match old {

@@ -48,6 +48,9 @@ pub fn run(a: &DrcArgs) -> Result<ExitCode> {
     for (k, n) in kinds {
         out(&format!("  {k:?}: {n}"));
     }
+    if let Some(line) = super::loose_line(&kb.board) {
+        out(&line);
+    }
     let quality = ferroute_drc::quality::summary(&kb.board);
     out(&super::quality_line(&quality));
     for v in rep.violations.iter().take(50) {
@@ -63,7 +66,7 @@ pub fn run(a: &DrcArgs) -> Result<ExitCode> {
             ferroute_geom::units::nm_to_mm(v.required)
         ));
     }
-    let dfm_cfg = ferroute_drc::dfm::DfmConfig::default();
+    let dfm_cfg = ferroute_drc::dfm::DfmConfig::of(&kb.board);
     let dfm = ferroute_drc::dfm::check(&kb.board, &dfm_cfg);
     let balance = ferroute_drc::dfm::copper_balance(&kb.board, &dfm_cfg);
     let notes = dfm.len() + balance.notes.len();

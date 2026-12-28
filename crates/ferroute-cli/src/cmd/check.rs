@@ -229,6 +229,9 @@ fn findings(board: &Board, drc: &ferroute_drc::DrcReport) -> Vec<Entry> {
             format!("{} connection(s) are not routed", drc.connectivity.connections_missing),
         ));
     }
+    if let Some(line) = super::loose_line(board) {
+        v.push(Entry::new(Group::Warning, "unrouted", None, line));
+    }
     for w in stitching::pour_via_warnings(board) {
         v.push(Entry::new(Group::Warning, "stitching", None, w));
     }
@@ -236,7 +239,7 @@ fn findings(board: &Board, drc: &ferroute_drc::DrcReport) -> Vec<Entry> {
         let group = if f.level == Level::Warning { Group::Warning } else { Group::Note };
         v.push(Entry::new(group, f.check.label(), Some(f.at), f.message));
     }
-    let cfg = dfm::DfmConfig::default();
+    let cfg = dfm::DfmConfig::of(board);
     for i in dfm::check(board, &cfg) {
         v.push(Entry::new(Group::Note, "dfm", None, i.describe(&item_label(board, i.item))));
     }

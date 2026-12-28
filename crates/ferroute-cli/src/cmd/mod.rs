@@ -151,6 +151,32 @@ pub fn info() -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Copper that reaches no pad of its net ([`ferroute_drc::connectivity::loose_copper`]), if
+/// there is any: KiCad counts it among its unconnected items.
+#[must_use]
+pub fn loose_line(board: &ferroute_board::Board) -> Option<String> {
+    let loose = ferroute_drc::connectivity::loose_copper(board);
+    let place = |l: &ferroute_drc::connectivity::Loose| {
+        format!(
+            "{} at ({:.2}, {:.2}) mm",
+            board.nets[l.net.idx()].name,
+            ferroute_geom::units::nm_to_mm(l.at.x),
+            ferroute_geom::units::nm_to_mm(l.at.y)
+        )
+    };
+    let mut places: Vec<String> = loose.iter().take(8).map(place).collect();
+    if loose.len() > places.len() {
+        places.push(format!("{} more", loose.len() - places.len()));
+    }
+    (!loose.is_empty()).then(|| {
+        format!(
+            "{} track(s) or via(s) reach no pad of their net, KiCad counts them as unconnected too: {}",
+            loose.len(),
+            places.join("; ")
+        )
+    })
+}
+
 /// One-line rendering of the routing-quality counts (`ferroute_drc::quality::summary`).
 #[must_use]
 pub fn quality_line(q: &ferroute_drc::quality::QualitySummary) -> String {

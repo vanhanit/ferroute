@@ -6,6 +6,7 @@
 //! what is in the way; if it finds none, no re-routing of other nets can help.
 
 use ferroute_board::constraints::neck_width;
+use ferroute_board::custom::{ConstraintKind, ItemCtx, Tri};
 use ferroute_board::{Board, NetId, Origin, PadId, RemovedItems, Track};
 use ferroute_drc::{DrcConfig, ItemRef, ViolationKind, connectivity::Unconnected};
 use ferroute_geom::{Coord, Point};
@@ -13,6 +14,7 @@ use ferroute_router::RouterConfig;
 use ferroute_router::blockers::{self, Way};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 /// Open connections explained at most (each takes a routing run).
 const MAX: usize = 64;
@@ -122,6 +124,44 @@ pub fn old_copper_blocks(open: &[Open], board: &Board) -> bool {
     board.tracks.iter().any(|t| old(t.net, t.locked, t.origin))
         || board.vias.iter().any(|v| old(v.net, v.locked, v.origin))
 }
+
+/// Custom clearance rules that ask for at least twice the class clearance, and whose nets are
+/// what stays `open`: at least [`FEW`] of them, half of those the rule widens or half of all.
+/// `board` has its rules resolved.
+#[must_use]
+pub fn wide_rules(board: &Board, open: &[NetId]) -> Vec<String> {
+    let rules = &board.rules;
+    let open: BTreeSet<NetId> = open.iter().copied().collect();
+    let mut out = Vec::new();
+    for rule in &rules.custom {
+        let Some(v) = rule.limits(ConstraintKind::Clearance).and_then(|l| l.min) else { continue };
+        let wide = |&n: &NetId| {
+            rules.class_of(board, n).clearance >= v
+                && 2 * rules.file_class_of(board, n).clearance <= v
+                && rule.matches(
+                    board,
+                    &ItemCtx { net: Some(n), ..ItemCtx::UNKNOWN },
+                    Some(&ItemCtx::UNKNOWN),
+                ) != Tri::False
+        };
+        let nets: Vec<NetId> = board.net_ids().filter(|n| *n != NetId::NONE).filter(wide).collect();
+        let left = nets.iter().filter(|n| open.contains(n)).count();
+        if left >= FEW && (2 * left >= nets.len() || 2 * left >= open.len()) {
+            out.push(format!(
+                "clearance rule \"{}\" ({} mm) may be what blocks the board: {left} of the {} nets \
+                 it widens are not complete ({} nets in all)",
+                rule.name,
+                mm(v),
+                nets.len(),
+                open.len()
+            ));
+        }
+    }
+    out
+}
+
+/// Open nets below which a rule is not worth a word.
+const FEW: usize = 3;
 
 #[allow(clippy::cast_precision_loss)]
 fn mm(v: Coord) -> f64 {

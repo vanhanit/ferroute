@@ -74,3 +74,15 @@ fn nets_of_the_group_keep_the_usual_distance_lattice() {
 fn nets_of_the_group_keep_the_usual_distance_topo() {
     complete(Core::Topo);
 }
+
+#[test]
+fn a_rule_whose_nets_stay_open_is_named() {
+    let mut board = board();
+    ferroute_board::constraints::resolve(&mut board);
+    let usb: Vec<_> = board.net_ids().filter(|n| (1..=10).contains(&n.0)).collect();
+    let said = ferroute_engine::why::wide_rules(&board, &usb[..6]);
+    assert_eq!(said.len(), 1);
+    assert!(said[0].contains("\"USB isolation\" (1.5 mm)"), "{said:?}");
+    assert!(said[0].contains("6 of the 10 nets"), "{said:?}");
+    assert!(ferroute_engine::why::wide_rules(&board, &usb[..2]).is_empty(), "too few");
+}
