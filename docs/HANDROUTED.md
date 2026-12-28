@@ -75,6 +75,18 @@ classes; some boards were drawn wider by hand here and there.
   rules. vme-wren (12 layers) 22,780 → 61 errors, jetson-agx-thor-baseboard (10 layers) 3,649 → 389, of
   which 358 are clearances to pours (KiCad finds 357 clearance errors there).
 
+Six more boards come from the public [autorouter-bench](https://github.com/Koppar-AI/autorouter-bench)
+(real open-hardware boards, 2 to 6 layers, with results of other routers); they are fetched at the
+commits it names and are not part of this repository either. `ferroute check` on their hand routing,
+against KiCad's DRC, found:
+
+* **Reliefs for through-hole pads only** (`connect_pads thru_hole_only`): SMD pads then join the pour
+  solidly. They were taken for unconnected: scalenode-cm4 showed 54 open connections, KiCad and now
+  ferroute none, and pours were cut away from those pads.
+* **Courtyards**: KiCad moves each in by 5 µm before it compares them, so two overlap from 10 µm on,
+  and it closes gaps of up to 0.02 mm in the outline. 8 false overlaps on two boards, now none.
+* **Starved reliefs** that the project ignores are ignored (11 on discretesim-hwtest).
+
 One-Air-Max shows five more solder-mask bridges than by hand. Its mask is opened along high-current
 traces that the full rip-up removes; the ground pour then fills the space under the openings.
 
