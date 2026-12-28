@@ -68,6 +68,13 @@ classes; some boards were drawn wider by hand here and there.
   (two threads, 900 s). Narrow starts only where the full width breaks a clearance at the pin itself,
   not where neighbours crowd each other: 72 (on a busier machine).
 
+* **Checking the hand-routed boards** (`ferroute check`) against KiCad's own DRC, which found four faults:
+  ferroute counted a copper ring on every layer, also where the board removes unused ones; it took a pad
+  whose corners are fully round for an endless line, or for the whole plane if it was square; it left
+  the corners of chamfered pads on; and it did not know `A.Layer == B.Layer` and `diff_pair_uncoupled`
+  rules. vme-wren (12 layers) 22,780 → 61 errors, jetson-agx-thor-baseboard (10 layers) 3,649 → 389, of
+  which 358 are clearances to pours (KiCad finds 357 clearance errors there).
+
 One-Air-Max shows five more solder-mask bridges than by hand. Its mask is opened along high-current
 traces that the full rip-up removes; the ground pour then fills the space under the openings.
 
