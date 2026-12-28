@@ -473,6 +473,11 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
             res
         }
     };
+    if !cfg.only_open && cfg.router.lns.window_rounds > 0 {
+        let topo = cfg.router.core == ferroute_router::Core::Topo && cfg.router.topo.best_of;
+        let own = if topo { &guard_pipelines(cfg).1 } else { cfg };
+        res = open::detours(board, own, open::OldCopper::Stays, res)?;
+    }
     if cfg.return_vias && !cfg.only_open && !deadline.expired() {
         add_return_vias(&mut res, &deadline);
     }

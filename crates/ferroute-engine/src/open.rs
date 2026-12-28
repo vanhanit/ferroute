@@ -116,7 +116,7 @@ fn fixed_nets(board: &Board) -> BTreeSet<NetId> {
 
 /// Whether the windows may move the copper that was on the board before.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum OldCopper {
+pub(super) enum OldCopper {
     Moves,
     Stays,
 }
@@ -182,6 +182,35 @@ fn windows_again(
 /// Window stages of an ordinary run, each with its finishing.
 const MAX_WINDOW_STAGES: usize = 4;
 
+/// The last few connections `res` leaves open, by window searches with detours
+/// ([`ferroute_router::lns::LnsConfig::window_detours`]): slow, so only for a few.
+pub(super) fn detours(
+    board: &Board,
+    cfg: &PipelineConfig,
+    old: OldCopper,
+    mut res: PipelineResult,
+) -> Result<PipelineResult, RouteError> {
+    let mut cfg = cfg.clone();
+    cfg.router.lns.window_local = true;
+    cfg.router.lns.window_detours = DETOURS;
+    for _ in 0..MAX_WINDOW_STAGES {
+        let open = res.metrics.connections_missing;
+        if open == 0 || open > DETOUR_CONNECTIONS || cfg.router.deadline.expired() {
+            break;
+        }
+        res = reroute_open(board, &cfg, old, res)?;
+        if res.metrics.connections_missing >= open {
+            break;
+        }
+    }
+    Ok(res)
+}
+
+/// Moves of a window search with detours without a gain, and the most connections that may
+/// be open for it.
+const DETOURS: u32 = 30;
+const DETOUR_CONNECTIONS: usize = 8;
+
 /// Routes the open connections of `board`, see the module docs.
 pub(super) fn finish_open(
     board: &Board,
@@ -192,6 +221,7 @@ pub(super) fn finish_open(
     cfg.spread = false;
     cfg.router.lns.window_local = true;
     let res = windows_last(board, &cfg, OldCopper::Moves)?;
+    let res = detours(board, &cfg, OldCopper::Moves, res)?;
     if cfg.shorten_old {
         return rework(board, &cfg, OldCopper::Moves, res, Work::Shorten);
     }

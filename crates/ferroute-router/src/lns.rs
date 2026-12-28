@@ -54,6 +54,12 @@ pub struct LnsConfig {
     /// Sideways moves of the window stage: when no window completes more, it goes on from
     /// re-routes that left as many connections open elsewhere, at most this often.
     pub window_sideways: u32,
+    /// Moves of a last, wider window search (0 = none). It tries more ways per connection,
+    /// goes on from re-routes that leave one more connection open than the best result, and
+    /// comes back to the same open connections up to three times: slow, for a board on which
+    /// the other windows left a few connections open.
+    #[serde(default)]
+    pub window_detours: u32,
     /// Open connections whose local windows are searched side by side, from the same copper;
     /// results that touch different copper are merged. 1 = one after another. A fixed number,
     /// not the number of threads, so that the result does not depend on the machine.
@@ -80,6 +86,7 @@ impl Default for LnsConfig {
             window_patience: 8,
             window_max_nets: 12,
             window_sideways: 8,
+            window_detours: 0,
             window_batch: one_window(),
             window_local: false,
             window_time_ms: 0,
@@ -433,7 +440,7 @@ pub(crate) fn merged(
     edit.new_arcs = patch(&base.new_arcs, &edit.new_arcs, &next.new_arcs)?;
     edit.new_vias = patch(&base.new_vias, &edit.new_vias, &next.new_vias)?;
     let g = gate(board, &edit)?;
-    if mode == Accept::Sideways && g.missing >= cur.gate.missing {
+    if matches!(mode, Accept::Sideways { .. }) && g.missing >= cur.gate.missing {
         return None;
     }
     let mut failed: Vec<NetId> = g.unconnected.iter().map(|u| u.net).collect();
@@ -467,13 +474,21 @@ pub(crate) enum Accept {
     /// More connections complete (never fewer, no critical net loses one); on equal
     /// completion the Pareto rule decides.
     Completion,
-    /// As many connections complete, but other ones: not better, a place to go on from.
-    Sideways,
+    /// As many connections complete but other ones, or up to `up` fewer: not better, a place
+    /// to go on from.
+    Sideways { up: usize },
     /// A lower weighted cost ([`Metrics::cost_um`]), no fewer connections complete.
     Cheaper,
     /// The longest member of the board's match group with this index falls below this
     /// length; no fewer connections complete.
     Shorter { group: usize, below: Coord },
+}
+
+impl Accept {
+    /// How many more connections a result may leave open.
+    pub(crate) fn up(self) -> usize {
+        if let Self::Sideways { up } = self { up } else { 0 }
+    }
 }
 
 /// `hood` without the nets of coupled pairs (re-routing one net alone would break the
@@ -525,7 +540,7 @@ fn accepts(
     cur_gate: &Gate,
 ) -> Option<Gate> {
     let no_worse = |g: &Gate| {
-        g.missing <= cur_gate.missing
+        g.missing <= cur_gate.missing + mode.up()
             && g.acute <= cur_gate.acute
             && g.critical_missing <= cur_gate.critical_missing
     };
@@ -549,7 +564,7 @@ fn accepts(
             (better && g.acute <= cur_gate.acute && g.critical_missing <= cur_gate.critical_missing)
                 .then_some(g)
         }
-        Accept::Sideways => gate(board, edit).filter(no_worse),
+        Accept::Sideways { .. } => gate(board, edit).filter(no_worse),
         Accept::Cheaper => {
             (m.cost_um() < cur_m.cost_um()).then(|| gate(board, edit))?.filter(no_worse)
         }
@@ -694,7 +709,7 @@ fn can_accept(
     match mode {
         Accept::Pareto | Accept::Shorter { .. } => failed.len() <= cur_m.failed,
         Accept::Toward { .. } => true,
-        Accept::Completion | Accept::Sideways | Accept::Cheaper => {
+        Accept::Completion | Accept::Sideways { .. } | Accept::Cheaper => {
             let mut after = board.clone();
             after.apply(edit);
             let items = ferroute_drc::copper_items(&after);
@@ -706,7 +721,7 @@ fn can_accept(
                 .count();
             critical <= cur_gate.critical_missing
                 && (c.connections_missing < cur_gate.missing
-                    || (c.connections_missing == cur_gate.missing
+                    || (c.connections_missing <= cur_gate.missing + mode.up()
                         && (mode != Accept::Completion || failed.len() <= cur_m.failed)))
         }
     }
@@ -792,7 +807,7 @@ pub(crate) fn replan_topo(
     let Some(side) = side else {
         return Ok(accept_reroute(board, cur, cur_m, cur_gate, &hood, &cand, Accept::Completion));
     };
-    let acc = accept_reroute(board, cur, cur_m, cur_gate, &hood, &cand, Accept::Sideways);
+    let acc = accept_reroute(board, cur, cur_m, cur_gate, &hood, &cand, Accept::Sideways { up: 0 });
     Ok(acc.and_then(|a| better_or_aside(a, cur_m, cur_gate, side)))
 }
 
@@ -825,7 +840,7 @@ pub(crate) fn replan_with(
     mut side: Option<&mut Vec<Accepted>>,
 ) -> Result<Option<Accepted>, RouteError> {
     let Accepted { out: cur, metrics: cur_m, gate: cur_gate } = now;
-    let mode = if side.is_some() { Accept::Sideways } else { mode };
+    let mode = if side.is_some() { Accept::Sideways { up: 0 } } else { mode };
     // Coupled pairs stay as built.
     let hood = coupled_free(board, cur, hood);
     let hood = hood.as_slice();

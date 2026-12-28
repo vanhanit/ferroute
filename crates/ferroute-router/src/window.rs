@@ -29,6 +29,9 @@
 //!   window gains, the search goes on from the latest such result, never twice with the
 //!   same connections open, up to `window_sideways` times in a row without a gain. The
 //!   result is the input, or one with more connections complete.
+//! * Detours ([`crate::LnsConfig::window_detours`]): the same search once more, wider. A net
+//!   that fits only where another one is may leave both open for a while, until the second
+//!   finds another way.
 //! * With [`crate::LnsConfig::window_batch`] the local windows of that many connections are
 //!   searched side by side from the same copper. The first gain in queue order stands, the
 //!   others are merged into it where they touch other copper and the oracle agrees. The
@@ -53,8 +56,12 @@ use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
-/// Ways past the traces of other nets that are tried per open connection.
+/// Ways past the traces of other nets that are tried per open connection, and with
+/// [`LnsConfig::window_detours`].
 const WAYS: usize = 3;
+const DETOUR_WAYS: usize = 8;
+/// How often a search with detours starts from the same open connections.
+const DETOUR_VISITS: u32 = 3;
 
 /// Window growth in lattice pitches on successive retries.
 pub const GROWTH: [Coord; 3] = [2, 6, 12];
@@ -179,6 +186,13 @@ pub fn improve_windows(
     search(board, then, search(board, first, out)?)
 }
 
+impl LnsConfig {
+    /// What a window may leave open for the search to go on from it.
+    fn sideways(&self) -> Accept {
+        Accept::Sideways { up: usize::from(self.window_detours > 0) }
+    }
+}
+
 /// One pass of windows, all local or all of whole nets.
 fn search(
     board: &Board,
@@ -204,12 +218,29 @@ fn search(
     };
     let mut best = search.run(Accepted { out, metrics, gate: first })?;
     let mut seen = BTreeSet::from([holes(&best.gate)]);
-    let mut moves = lc.window_sideways;
+    let detours = lc.window_detours > 0;
+    let budget = if detours { lc.window_detours } else { lc.window_sideways };
+    let mut moves = budget;
+    let mut visits: BTreeMap<Vec<Hole>, u32> = BTreeMap::new();
     let mut run = best.out.stats.lns_rounds_run;
     while moves > 0 && best.gate.missing > 0 && !search.over_time() {
-        let Some(mut next) = search.aside.pop() else { break };
-        if next.gate.missing > best.gate.missing || !seen.insert(holes(&next.gate)) {
+        // The latest of those with the fewest connections open.
+        let latest = search.aside.iter().enumerate().rev().min_by_key(|(_, a)| a.gate.missing);
+        let Some(at) = latest.map(|(i, _)| i) else { break };
+        let mut next = search.aside.remove(at);
+        if next.gate.missing > best.gate.missing + lc.sideways().up() {
             continue;
+        }
+        let open = holes(&next.gate);
+        let new = seen.insert(open.clone());
+        let visit = visits.entry(open).or_default();
+        *visit += 1;
+        if !new && (!detours || *visit > DETOUR_VISITS) {
+            continue;
+        }
+        if detours {
+            // Other copper by now: what gained nothing before may do so here.
+            search.moved.clear();
         }
         moves -= 1;
         next.out.stats.lns_rounds_run = run;
@@ -223,7 +254,7 @@ fn search(
                 "sideways windows gained"
             );
             best = cand;
-            moves = lc.window_sideways;
+            moves = budget;
         }
     }
     best.out.stats.lns_rounds_run = run;
@@ -379,7 +410,7 @@ impl Search<'_> {
                     Some(gain) if !changed => (cur, changed) = (gain, true),
                     Some(gain) => {
                         if let Some(both) =
-                            merged(self.board, &base, &cur, &gain.out.edit, Accept::Sideways)
+                            merged(self.board, &base, &cur, &gain.out.edit, lc.sideways())
                         {
                             cur = both;
                         }
@@ -441,7 +472,7 @@ impl Search<'_> {
             cur.out.stats.lns_rounds_run += 1;
             let t_try = Instant::now();
             let tries = orders(board, conn.net, &coupled_free(board, &cur.out, &hood));
-            let mut aside = (lc.window_sideways > 0).then_some(&mut self.aside);
+            let mut aside = (lc.window_sideways + lc.window_detours > 0).then_some(&mut self.aside);
             let side = aside.as_deref_mut();
             let mut acc = if lc.window_local {
                 replan_local(
@@ -451,7 +482,7 @@ impl Search<'_> {
                     &hood,
                     &tries,
                     &Crossing::Window(window),
-                    Accept::Sideways,
+                    lc.sideways(),
                     side,
                 )?
             } else {
@@ -535,7 +566,7 @@ impl Search<'_> {
     ) -> Result<bool, RouteError> {
         let (board, lc) = (self.board, self.cfg.lns);
         let mut loose = self.loose(cur, conn);
-        for _ in 0..WAYS {
+        for _ in 0..if lc.window_detours > 0 { DETOUR_WAYS } else { WAYS } {
             if *attempts >= lc.window_rounds || self.over_time() {
                 break;
             }
@@ -553,18 +584,10 @@ impl Search<'_> {
                 *attempts += 1;
                 cur.out.stats.lns_rounds_run += 1;
                 let tries = orders(board, conn.net, &hood);
-                let side = (lc.window_sideways > 0).then_some(&mut self.aside);
+                let side = (lc.window_sideways + lc.window_detours > 0).then_some(&mut self.aside);
                 let crossing = Crossing::Way(way, bbox);
-                let acc = replan_local(
-                    board,
-                    cfg,
-                    cur,
-                    &hood,
-                    &tries,
-                    &crossing,
-                    Accept::Sideways,
-                    side,
-                )?;
+                let acc =
+                    replan_local(board, cfg, cur, &hood, &tries, &crossing, lc.sideways(), side)?;
                 tracing::info!(
                     net = conn.net.0,
                     nets = hood.len(),
