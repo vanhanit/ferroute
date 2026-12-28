@@ -355,3 +355,21 @@ fn what_a_pad_asks_for_by_itself_beats_every_rule() {
     assert_eq!(required(None, None, mm(2)), Some(mm(2)), "the board's minimum");
     assert_eq!(required(None, Some(100_000), mm(2)), None, "a custom rule beats the minimum");
 }
+
+/// The project's least ring (KiCad `min_via_annular_width`) counts for vias and plated pads.
+#[test]
+fn the_boards_least_ring_counts_without_custom_rules() {
+    let mut b = BoardBuilder::new(mm(20), mm(20), 2);
+    let n = b.net("N");
+    b.via(pt10(100, 50), 500_000, 400_000, n, Origin::Existing);
+    b.header("J1", pt10(100, 100), 0.0, &[n]);
+    let mut board = b.build();
+    board.pads[0].drill = Some(ferroute_board::Drill::round(1_600_000, true));
+    let rings = |board: &Board| {
+        let all = check(board, &DrcConfig::default()).violations;
+        all.iter().filter(|v| v.kind == ViolationKind::AnnularWidth).count()
+    };
+    assert_eq!(rings(&board), 0);
+    board.rules.min_annular = 100_000;
+    assert_eq!(rings(&board), 2);
+}

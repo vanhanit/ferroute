@@ -69,6 +69,31 @@ impl Default for DfmConfig {
     }
 }
 
+impl DfmConfig {
+    /// The usual thresholds, except where the board's own minimums allow more: whoever set
+    /// those knows the fab. A drill the board allows is fine at the board's thickness too.
+    #[must_use]
+    pub fn of(board: &Board) -> Self {
+        let usual = Self::default();
+        let r = &board.rules;
+        let least = |usual: Coord, own: Coord| if own > 0 { usual.min(own) } else { usual };
+        let min_drill = least(usual.min_drill, r.min_via_drill);
+        let drill = i128::from(min_drill.max(1));
+        let own = (i128::from(board.stackup.board_thickness) * 1000 + drill - 1) / drill;
+        Self {
+            min_annular: least(usual.min_annular, r.min_annular),
+            min_drill,
+            max_aspect_milli: if min_drill < usual.min_drill {
+                usual.max_aspect_milli.max(u32::try_from(own).unwrap_or(u32::MAX))
+            } else {
+                usual.max_aspect_milli
+            },
+            min_micro_drill: least(usual.min_micro_drill, r.min_microvia_drill),
+            ..usual
+        }
+    }
+}
+
 /// Which manufacturing limit is exceeded.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DfmKind {
@@ -391,6 +416,19 @@ mod tests {
         assert_eq!(got.len(), 1, "{got:?}");
         assert_eq!(got[0].kind, DfmKind::AnnularRing { actual: 100_000, required: 130_000 });
         assert_eq!(got[0].item, ItemRef::Pad(ferroute_board::PadId(1)));
+    }
+
+    #[test]
+    fn the_boards_own_minimums_replace_the_usual_ones() {
+        let mut board = via_board(250_000, 150_000);
+        board.stackup.board_thickness = 1_600_000; // 10.67:1
+        assert_eq!(kinds(&board, &DfmConfig::of(&board)).len(), 3, "ring, drill, aspect ratio");
+        board.rules.min_annular = 50_000;
+        board.rules.min_via_drill = 150_000;
+        assert!(kinds(&board, &DfmConfig::of(&board)).is_empty());
+        // Smaller than the board allows.
+        board.vias[0].drill = 140_000;
+        assert_eq!(kinds(&board, &DfmConfig::of(&board)).len(), 2, "drill, aspect ratio");
     }
 
     #[test]

@@ -1009,7 +1009,14 @@ fn raise_to_board_minimums(board: &mut Board, notes: &mut Vec<String>) {
         rules.min_microvia_diameter,
         rules.min_microvia_drill,
     ];
+    let ring = 2 * min(K::AnnularWidth, rules.min_annular);
     for c in &mut rules.classes {
+        // A via needs its ring round the hole it gets.
+        let mut mins = mins;
+        if ring > 0 {
+            mins[1] = mins[1].max(c.via_drill.max(mins[2]) + ring);
+            mins[3] = mins[3].max(c.microvia_drill.max(mins[4]) + ring);
+        }
         let sizes = [
             ("track width", &mut c.track_width),
             ("via diameter", &mut c.via_diameter),

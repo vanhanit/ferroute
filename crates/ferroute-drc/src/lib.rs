@@ -1143,17 +1143,26 @@ fn check_sizes(board: &Board) -> Vec<Violation> {
                     out.push(size_violation(kind, at, v.pos, actual, mx, v.origin));
                 }
             }
+        }
+        if custom || r.min_annular > 0 {
             let ring = (v.diameter - v.drill) / 2;
-            out.extend(annular_violations(board, &ctx, at, v.pos, ring, v.origin));
+            out.extend(annular_violations(
+                board,
+                &ctx,
+                ItemRef::Via(idx(i)),
+                v.pos,
+                ring,
+                v.origin,
+            ));
         }
     }
-    if custom {
+    if custom || r.min_annular > 0 {
         out.extend(pad_hole_violations(board));
     }
     out
 }
 
-/// Annular-ring `min` / `max` custom-rule violations for one ring width.
+/// Annular-ring violations of one ring width: the board's minimum, or a custom rule's `min` / `max`.
 fn annular_violations(
     board: &Board,
     ctx: &ItemCtx<'_>,

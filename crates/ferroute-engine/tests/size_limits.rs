@@ -35,6 +35,15 @@ fn vias_smaller_than_the_board_minimum_are_raised() {
 }
 
 #[test]
+fn vias_get_the_ring_the_board_asks_for() {
+    let mut board = board();
+    board.rules.classes[0].via_diameter = 500_000;
+    board.rules.classes[0].via_drill = 300_000;
+    board.rules.min_annular = 150_000;
+    assert_eq!(via_size(&board), 600_000);
+}
+
+#[test]
 fn a_custom_maximum_overrides_the_class_size() {
     let mut board = board();
     board.rules.custom = vec![CustomRule {

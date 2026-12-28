@@ -13,7 +13,7 @@
 //! * `net_settings.netclass_patterns[]`: `{ "pattern", "netclass" }` with `*`/`?` globs;
 //! * `board.design_settings.rules`: `min_copper_edge_clearance`, `min_hole_to_hole`,
 //!   `min_hole_clearance`, `min_track_width`, `min_via_diameter`,
-//!   `min_through_hole_diameter`.
+//!   `min_through_hole_diameter`, `min_via_annular_width`.
 
 use crate::KicadError;
 use ferroute_board::custom::Severity;
@@ -112,6 +112,9 @@ pub fn read_project_rules(json: &str, board: &mut Board) -> Result<(), KicadErro
         }
         if let Some(x) = mm_field(rules, "min_through_hole_diameter") {
             r.min_via_drill = x;
+        }
+        if let Some(x) = mm_field(rules, "min_via_annular_width") {
+            r.min_annular = x;
         }
         if let Some(x) = mm_field(rules, "min_microvia_diameter") {
             r.min_microvia_diameter = x;
@@ -265,6 +268,7 @@ pub fn write_project_json(board: &Board) -> String {
             "min_track_width": nm_to_mm(r.min_track_width),
             "min_via_diameter": nm_to_mm(r.min_via_diameter),
             "min_through_hole_diameter": nm_to_mm(r.min_via_drill),
+            "min_via_annular_width": nm_to_mm(r.min_annular),
             "min_resolved_spokes": r.min_resolved_spokes,
             "use_height_for_length_calcs": r.length_counts_vias,
         } } },

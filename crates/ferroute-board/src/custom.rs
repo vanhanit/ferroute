@@ -821,10 +821,10 @@ impl crate::DesignRules {
         self.resolve(board, ConstraintKind::HoleSize, a, None, self.min_via_drill)
     }
 
-    /// Minimum annular ring width (0 = unchecked unless a rule demands one).
+    /// Minimum annular ring width (0 = unchecked).
     #[must_use]
     pub fn min_annular_for(&self, board: &Board, a: &ItemCtx<'_>) -> Coord {
-        self.resolve(board, ConstraintKind::AnnularWidth, a, None, 0)
+        self.resolve(board, ConstraintKind::AnnularWidth, a, None, self.min_annular)
     }
 
     /// Largest `min` of `kind` over every rule that may apply to an item of `net`
@@ -1027,7 +1027,9 @@ impl crate::DesignRules {
         let via = Some(ItemType::Via);
         let d = self.bound_for_net(board, ConstraintKind::ViaDiameter, net, via, false);
         let ring = self.bound_for_net(board, ConstraintKind::AnnularWidth, net, via, false);
-        d.unwrap_or(0).max(ring.map_or(0, |r| drill + 2 * r))
+        let own =
+            self.min_annular_for(board, &ItemCtx { net: Some(net), kind: via, ..ItemCtx::UNKNOWN });
+        d.unwrap_or(0).max(drill + 2 * own.max(ring.unwrap_or(0)))
     }
 
     /// Conservative minimum drill of `net`'s vias.

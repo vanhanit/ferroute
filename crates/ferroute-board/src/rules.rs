@@ -80,6 +80,10 @@ pub struct DesignRules {
     pub min_track_width: Coord,
     pub min_via_diameter: Coord,
     pub min_via_drill: Coord,
+    /// Least ring of copper round the hole of a via or plated pad (KiCad
+    /// `min_via_annular_width`); 0 where the board says nothing.
+    #[serde(default)]
+    pub min_annular: Coord,
     /// Minimum microvia diameter (KiCad `min_microvia_diameter`, default 0.2 mm).
     #[serde(default = "default_min_microvia_diameter")]
     pub min_microvia_diameter: Coord,
@@ -126,6 +130,7 @@ impl Default for DesignRules {
             min_track_width: 0,
             min_via_diameter: 500_000,
             min_via_drill: 300_000,
+            min_annular: 0,
             min_microvia_diameter: default_min_microvia_diameter(),
             min_microvia_drill: default_min_microvia_drill(),
             custom: Vec::new(),
