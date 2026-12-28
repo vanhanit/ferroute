@@ -173,6 +173,11 @@ pub struct RouterConfig {
     /// it for the last pass.
     #[serde(skip)]
     pub keep_branches: bool,
+    /// A negotiation that makes no progress stops early, and the fewest nets give way
+    /// ([`giveway`]) instead of the least important ones. Opens fewer connections on big
+    /// boards; on small ones the windows that follow end worse from it.
+    #[serde(skip)]
+    pub fewest_give_way: bool,
     /// Route only inside this area (default: the whole board): the lattice covers nothing
     /// else, and pads outside do not count. Set by local window re-routes.
     #[serde(skip)]
@@ -383,6 +388,7 @@ impl Default for RouterConfig {
             accel: Accel::Auto,
             nets: None,
             keep_branches: false,
+            fewest_give_way: false,
             area: None,
             first: Vec::new(),
             lean: None,
@@ -1599,6 +1605,7 @@ pub(crate) fn route_prepared_if(
     });
     let ncfg = NegotiationConfig {
         keep_branches: cfg.keep_branches,
+        fewest_give_way: cfg.fewest_give_way,
         deadline: cfg.deadline.clone(),
         max_iterations: cfg.max_iterations,
         pres_fac_first: cfg.pres_fac_first,

@@ -215,6 +215,8 @@ pub struct NegotiationConfig {
     /// A net in conflict at the end keeps the connections that are not (see
     /// [`crate::RouterConfig::keep_branches`]).
     pub keep_branches: bool,
+    /// See [`crate::RouterConfig::fewest_give_way`].
+    pub fewest_give_way: bool,
     /// Stops the negotiation before its next iteration once expired.
     pub deadline: crate::deadline::Deadline,
 }
@@ -1124,7 +1126,7 @@ pub fn negotiate(
             })
             .collect();
         rounds.push(todo.len());
-        if todo.is_empty() || stalled(&rounds) {
+        if todo.is_empty() || (cfg.fewest_give_way && stalled(&rounds)) {
             break;
         }
         stats.iterations = iter + 1;
@@ -1256,17 +1258,24 @@ pub fn negotiate(
     // Legalisation: from the lowest priority up, conflicting nets give up their routes, or
     // only the connections in conflict (and those that hang on them), until no resource is
     // shared.
-    // The fewest connections go ([`giveway::cover`]); where that does not decide, ordinary
-    // signals before drops to a plane: a pad has few places for its via, while a signal may
-    // find another way in a window later. Critical nets give way last.
+    // Ordinary signals before drops to a plane: a pad has few places for its via, while a
+    // signal may find another way in a window later. Critical nets give way last.
     let mut last: Vec<usize> = order.iter().rev().copied().collect();
-    last.sort_by_key(|&j| !jobs[j].plane.is_empty());
+    last.sort_by_key(|&j| match jobs[j].tier {
+        0 | 1 => 2,
+        _ => u8::from(!jobs[j].plane.is_empty()),
+    });
+    // The fewest connections go ([`giveway::cover`]); where that does not decide, that order.
     let claims: Vec<Claim> = jobs
         .iter()
         .zip(&routes)
         .map(|(job, r)| Claim { critical: job.tier <= 1, routed: r.paths.len() })
         .collect();
-    let mut giving = giveway::cover(&clashes(&st, grid, plan, &routes), &claims, &last);
+    let mut giving = if cfg.fewest_give_way {
+        giveway::cover(&clashes(&st, grid, plan, &routes), &claims, &last)
+    } else {
+        Vec::new()
+    };
     // A net can also be in conflict on its own (two of its vias too close for their holes).
     let picked: FxHashSet<usize> = giving.iter().copied().collect();
     giving.extend(last.into_iter().filter(|j| !picked.contains(j)));

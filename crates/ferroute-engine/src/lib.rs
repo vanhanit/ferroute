@@ -309,6 +309,7 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
         router: RouterConfig { deadline: deadline.clone(), ..cfg.router.clone() },
         ..cfg.clone()
     };
+    cfg.router.fewest_give_way |= connections(board) > BIG_BOARD_CONNECTIONS;
     if connections(board) > LARGE_BOARD_CONNECTIONS {
         cfg.router.lns.window_batch = cfg.router.lns.window_batch.max(LARGE_BOARD_WINDOWS);
     }
@@ -1810,6 +1811,12 @@ struct Staged {
 /// ([`stage`]). Every ci record and `qfn_dense_2l` (138) stay below, the dense BGA and
 /// mixed boards (371–588) above.
 const LARGE_BOARD_CONNECTIONS: usize = 200;
+
+/// Above this many pad-to-pad connections the fewest nets give way
+/// ([`RouterConfig::fewest_give_way`]) and window stages are short at first ([`open`]). On
+/// hand-routed demo boards that ends with fewer open connections at 391, 534 and 1458
+/// connections, about as many at 492 and 636, and more at 226 and 294.
+const BIG_BOARD_CONNECTIONS: usize = 300;
 
 /// Open connections of a large board whose windows are searched side by side.
 const LARGE_BOARD_WINDOWS: u32 = 8;

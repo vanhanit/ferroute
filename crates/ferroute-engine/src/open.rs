@@ -17,8 +17,8 @@
 //! whose copper already breaks a rule (the oracle would blame the run for it).
 
 use super::{
-    BoardEdit, PipelineConfig, PipelineResult, RemovedItems, RouteError, RouterConfig, finish,
-    guard_pipelines, pass_key, run_passes, run_unrepaired,
+    BIG_BOARD_CONNECTIONS, BoardEdit, PipelineConfig, PipelineResult, RemovedItems, RouteError,
+    RouterConfig, connections, finish, guard_pipelines, pass_key, run_passes, run_unrepaired,
 };
 use ferroute_board::constraints::match_groups;
 use ferroute_board::{ArcTrack, Board, NetId, Origin, Track, Via};
@@ -175,7 +175,7 @@ fn windows_again(
     // Finishing cuts the pours round the new tracks, and that can leave a pad or an island of
     // them open again: the windows go on from the finished board while that closes anything.
     // Short stages first; once one gains nothing, up to `stages` patient ones.
-    let mut patience = Patience::Short;
+    let mut patience = Patience::first(board);
     let mut patient = 0;
     while patient < stages {
         let open = res.metrics.connections_missing;
@@ -259,7 +259,7 @@ fn windows_last(
     };
     let patience = match old {
         OldCopper::Moves => Patience::Full,
-        OldCopper::Stays => Patience::Short,
+        OldCopper::Stays => Patience::first(board),
     };
     reroute_open(board, cfg, old, around, patience)
 }
@@ -275,6 +275,11 @@ enum Patience {
 }
 
 impl Patience {
+    /// Short stages first on big boards.
+    fn first(board: &Board) -> Self {
+        if connections(board) > BIG_BOARD_CONNECTIONS { Self::Short } else { Self::Full }
+    }
+
     /// Connections in a row that may fail, of `open` ones.
     fn of(self, open: u32) -> u32 {
         match self {

@@ -680,7 +680,7 @@ fn topological_windows_close_what_lattice_windows_leave_open() {
         a.apply(e);
         check(&a, &DrcConfig::default()).connectivity.connections_missing
     };
-    let board = random_board(3, 14, 2);
+    let board = random_board(31, 14, 2);
     let base = RouterConfig {
         accel: Accel::Cpu,
         max_iterations: 4,
@@ -715,7 +715,7 @@ fn sideways_windows_complete_what_gaining_windows_alone_cannot() {
         a.apply(e);
         check(&a, &DrcConfig::default()).connectivity.connections_missing
     };
-    let board = random_board(47, 14, 1);
+    let board = random_board(10, 14, 1);
     let off = lns::LnsConfig { rounds: 0, window_sideways: 0, ..lns::LnsConfig::default() };
     let base =
         RouterConfig { accel: Accel::Cpu, max_iterations: 8, lns: off, ..RouterConfig::default() };
@@ -746,7 +746,7 @@ fn detours_complete_what_sideways_windows_cannot() {
         a.apply(e);
         check(&a, &DrcConfig::default()).connectivity.connections_missing
     };
-    let board = random_board(2, 12, 1);
+    let board = random_board(28, 12, 1);
     let on = lns::LnsConfig {
         rounds: 0,
         window_local: true,

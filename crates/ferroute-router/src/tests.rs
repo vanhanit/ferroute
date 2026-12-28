@@ -43,9 +43,8 @@ fn routes_two_resistors() {
     assert_clean_and_complete(&board, &out, true);
 }
 
-/// One layer: `B` crosses the board from edge to edge, so `A` cannot reach its third pad;
-/// `A` gives way, having fewer connections to lose. The connection in conflict goes, the one
-/// between the other two pads stays.
+/// One layer: `B` crosses the board from edge to edge, so `A` cannot reach its third pad.
+/// The connection in conflict goes, the one between the other two pads stays.
 #[test]
 fn a_conflict_costs_only_the_connection_in_conflict() {
     let mut b = BoardBuilder::new(mm(40), mm(20), 1);
@@ -56,8 +55,6 @@ fn a_conflict_costs_only_the_connection_in_conflict() {
         ("A3", 350, 100, a),
         ("B1", 200, 9, w),
         ("B2", 200, 191, w),
-        ("B3", 200, 70, w),
-        ("B4", 200, 130, w),
     ] {
         let shape = ferroute_board::PadShape::Rect { w: 1_000_000, h: 1_000_000 };
         let pad = ferroute_board::builder::PadSpec {
@@ -1152,7 +1149,8 @@ fn one_net_across_three_gives_way_to_them() {
     let across = b.net("ACROSS");
     b.header("C1", Point::new(mm(1), mm(15)), 0.0, &[across]);
     b.header("C2", Point::new(mm(13), mm(15)), 0.0, &[across]);
-    let out = route_once(&b.build(), &no_lns()).expect("route");
+    let cfg = RouterConfig { fewest_give_way: true, ..no_lns() };
+    let out = route_once(&b.build(), &cfg).expect("route");
     assert_eq!(out.stats.negotiation.ripped_for_legality, 1);
     assert_eq!(out.failed, [across]);
 }
