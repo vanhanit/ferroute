@@ -287,7 +287,7 @@ fn rework(
     let out = match work {
         Work::Open => {
             let out = ferroute_router::window::improve_windows(&base, &router, out)?;
-            ferroute_router::lns::add_branches(&base, &router, out)?
+            ferroute_router::lns::add_branches_on_raster(&base, &router, out)?
         }
         Work::Shorten => {
             // The statistics are those of the first pass.

@@ -82,6 +82,51 @@ fn a_conflict_costs_only_the_connection_in_conflict() {
     assert_eq!(open.iter().map(|u| u.net).collect::<Vec<_>>(), [a], "{:?}", out.stats);
 }
 
+/// A row of pins 2.3 mm apart shuts the board off, and a trace fits only midway between two
+/// of them, where the usual lattice has no line: a single branch takes the pins' raster.
+#[test]
+fn a_branch_that_is_left_over_passes_midway_between_pins() {
+    let mut b = BoardBuilder::new(17 * 2_300_000, mm(20), 1);
+    let a = b.net("A");
+    let need = {
+        let r = b.rules_mut();
+        r.classes[0].track_width + 2 * r.classes[0].clearance
+    };
+    let pad = |number: usize, x: i64, size: i64, net| ferroute_board::builder::PadSpec {
+        number: number.to_string(),
+        local_pos: Point::new(x, 0),
+        shape: ferroute_board::PadShape::Rect { w: size, h: 1_000_000 },
+        drill: None,
+        net,
+    };
+    let pins: Vec<_> = (0..17)
+        .map(|k| {
+            let net = b.net(&format!("P{k}"));
+            pad(k, k as i64 * 2_300_000, 2_300_000 - need - 20_000, net)
+        })
+        .collect();
+    let row = Point::new(1_270_000, mm(10));
+    b.footprint("J1", row, 0.0, ferroute_board::Side::Front, &pins);
+    for (name, pin, y) in [("A1", 5, 4), ("A2", 11, 16)] {
+        let at = Point::new(row.x + pin * 2_300_000, mm(y));
+        b.footprint(name, at, 0.0, ferroute_board::Side::Front, &[pad(1, 0, mm(1), a)]);
+    }
+    let board = b.build();
+    let cfg = RouterConfig {
+        nets: Some(vec![a]),
+        order_rounds: 0,
+        lns: crate::lns::LnsConfig { rounds: 0, ..Default::default() },
+        ..RouterConfig::default()
+    };
+    let out = route(&board, &cfg).expect("route");
+    assert_eq!(out.failed, [a]);
+    let out = crate::lns::add_branches(&board, &cfg, out).expect("branches");
+    assert_eq!(out.failed, [a], "the usual lattice has no way");
+    let out = crate::lns::add_branches_on_raster(&board, &cfg, out).expect("branches");
+    assert_clean_and_complete(&board, &out, false);
+    assert!(out.failed.is_empty());
+}
+
 /// A trace of the net passes 10 mm from its open pad, its other pads are 18 mm away: the new
 /// trace ends on the old one, square to it, on all sides of the board and for a slanted trace.
 #[test]

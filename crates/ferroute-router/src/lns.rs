@@ -917,6 +917,27 @@ pub fn add_branches(
     Ok(better)
 }
 
+/// [`add_branches`], and for what stays open once more on the lattice of the most common pin
+/// raster ([`crate::lean::raster_pitch`]), which has lines midway between the pins.
+///
+/// # Errors
+/// [`RouteError`] from the router.
+pub fn add_branches_on_raster(
+    board: &Board,
+    cfg: &RouterConfig,
+    out: RouteOutcome,
+) -> Result<RouteOutcome, RouteError> {
+    let out = add_branches(board, cfg, out)?;
+    if out.failed.is_empty() || cfg.pitch.is_some() || cfg.deadline.expired() {
+        return Ok(out);
+    }
+    let usual = crate::setup(board, cfg)?.pitch * Coord::from(cfg.split_pitch.max(1));
+    match crate::lean::raster_pitch(board, usual) {
+        Some(p) => add_branches(board, &RouterConfig { pitch: Some(p), ..cfg.clone() }, out),
+        None => Ok(out),
+    }
+}
+
 /// Room around a local window's ripped copper that its lattice covers, in pitches.
 const LOCAL_MARGIN: Coord = 24;
 
