@@ -6,7 +6,7 @@ use ferroute_board::builder::{BoardBuilder, PadSpec, mm};
 use ferroute_board::ripup::RipupScope;
 use ferroute_board::{Board, NetId, Origin, PadShape, Side};
 use ferroute_engine::{PipelineConfig, PipelineResult, run};
-use ferroute_geom::Point;
+use ferroute_geom::{Point, Rect};
 use ferroute_router::{Accel, RouterConfig};
 
 /// One copper layer: `A` has to cross the board, but the copper of `B` runs from edge to
@@ -67,4 +67,23 @@ fn locked_copper_stays_and_so_does_the_board() {
     let r = route(&board, true);
     assert_eq!(r.metrics.connections_missing, 1);
     assert!(r.removed.is_empty() && r.edit.new_tracks.is_empty());
+}
+
+/// A locked via of the net in the way stands where the rules allow none. It stays, and the
+/// other copper of its net gives way all the same.
+#[test]
+fn a_fault_in_locked_copper_does_not_hold_the_rest_of_its_net() {
+    let mut b = walled(false);
+    let mut with = BoardBuilder::new(mm(40), mm(20), 1);
+    let round = Rect::new(Point::new(mm(19), mm(7)), Point::new(mm(21), mm(9)));
+    with.keepout(round, false, true);
+    with.via(Point::new(mm(20), mm(8)), 600_000, 300_000, NetId(2), Origin::Existing);
+    let mut with = with.build();
+    with.vias[0].locked = true;
+    b.vias = with.vias;
+    b.keepouts = with.keepouts;
+    let r = route(&b, true);
+    assert!(r.drc.violations.iter().all(|v| !v.introduced), "{:?}", r.drc.violations);
+    assert_eq!(r.metrics.connections_missing, 0, "{:?}", r.rule_notes);
+    assert!(r.removed.vias.is_empty() && !r.removed.tracks.is_empty());
 }

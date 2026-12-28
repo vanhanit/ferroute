@@ -90,8 +90,10 @@ impl Copper {
     }
 }
 
-/// Nets whose copper no window may touch.
-fn fixed_nets(board: &Board) -> BTreeSet<NetId> {
+/// Nets whose copper no window may touch. Where the board's own copper may move, that
+/// includes nets of which some is in breach of a rule: put back, it would count as a new
+/// fault. Locked copper never moves, so its faults hold nothing else.
+fn fixed_nets(board: &Board, old: OldCopper) -> BTreeSet<NetId> {
     let pairs = ferroute_board::autopair::all_pairs(board).flat_map(|p| [p.p, p.n]);
     let groups = match_groups(board).into_iter().flat_map(|g| g.nets);
     let ruled = board.net_ids().filter(|n| {
@@ -99,14 +101,19 @@ fn fixed_nets(board: &Board) -> BTreeSet<NetId> {
         c.length_min.is_some() || c.length_max.is_some()
     });
     let mut fixed: BTreeSet<NetId> = pairs.chain(groups).chain(ruled).collect();
-    // Copper in breach of a rule, as the oracle sees it on the board as it is.
+    if old == OldCopper::Stays {
+        return fixed;
+    }
+    // As the oracle sees the board as it is.
     let cfg = DrcConfig { courtyards: false, connectivity: false, ..DrcConfig::default() };
     for v in ferroute_drc::check(board, &cfg).violations {
         for item in std::iter::once(v.a).chain(v.b) {
             fixed.extend(match item {
-                ItemRef::Track(i) => board.tracks.get(i as usize).map(|t| t.net),
-                ItemRef::Arc(i) => board.arcs.get(i as usize).map(|t| t.net),
-                ItemRef::Via(i) => board.vias.get(i as usize).map(|t| t.net),
+                ItemRef::Track(i) => {
+                    board.tracks.get(i as usize).filter(|t| !t.locked).map(|t| t.net)
+                }
+                ItemRef::Arc(i) => board.arcs.get(i as usize).filter(|t| !t.locked).map(|t| t.net),
+                ItemRef::Via(i) => board.vias.get(i as usize).filter(|t| !t.locked).map(|t| t.net),
                 _ => None,
             });
         }
@@ -286,7 +293,7 @@ fn rework(
         (critical, open, new, split, if work == Work::Shorten { whole() } else { cost })
     };
     let policy = &staged.best.placed;
-    let fixed = fixed_nets(policy);
+    let fixed = fixed_nets(policy, old);
     let new = Copper::of_edit(&around.edit);
     // Lengths are tuned by now: nets with such rules keep what this run gave them.
     let (loose, held) = match old {
