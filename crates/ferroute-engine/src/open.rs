@@ -173,14 +173,21 @@ fn windows_again(
 ) -> Result<PipelineResult, RouteError> {
     // Finishing cuts the pours round the new tracks, and that can leave a pad or an island of
     // them open again: the windows go on from the finished board while that closes anything.
-    for _ in 0..stages {
+    // Short stages first; once one gains nothing, up to `stages` patient ones.
+    let mut patience = Patience::Short;
+    let mut patient = 0;
+    while patient < stages {
         let open = res.metrics.connections_missing;
         if open == 0 || cfg.router.deadline.expired() {
             break;
         }
-        res = reroute_open(board, cfg, OldCopper::Stays, res)?;
+        patient += usize::from(patience == Patience::Full);
+        res = reroute_open(board, cfg, OldCopper::Stays, res, patience)?;
         if res.metrics.connections_missing >= open {
-            break;
+            if patience == Patience::Full {
+                break;
+            }
+            patience = Patience::Full;
         }
     }
     Ok(res)
@@ -205,7 +212,7 @@ pub(super) fn detours(
         if open == 0 || open > DETOUR_CONNECTIONS || cfg.router.deadline.expired() {
             break;
         }
-        res = reroute_open(board, &cfg, old, res)?;
+        res = reroute_open(board, &cfg, old, res, Patience::Full)?;
         if res.metrics.connections_missing >= open {
             break;
         }
@@ -249,14 +256,38 @@ fn windows_last(
         OldCopper::Moves => run_passes(board, &first)?,
         OldCopper::Stays => run_unrepaired(board, &first)?,
     };
-    reroute_open(board, cfg, old, around)
+    let patience = match old {
+        OldCopper::Moves => Patience::Full,
+        OldCopper::Stays => Patience::Short,
+    };
+    reroute_open(board, cfg, old, around, patience)
+}
+
+/// How long a window stage goes on without a gain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Patience {
+    /// Until a quarter of the open connections had their windows in vain: the pours are cut
+    /// again soon, which may split them, and the next stage sees that.
+    Short,
+    /// Until all of them had.
+    Full,
+}
+
+impl Patience {
+    /// Connections in a row that may fail, of `open` ones.
+    fn of(self, open: u32) -> u32 {
+        match self {
+            Self::Short => open.div_ceil(4),
+            Self::Full => open,
+        }
+    }
 }
 
 /// What to do with a finished board.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Work {
     /// Close open connections.
-    Open,
+    Open(Patience),
     /// Shorten what is there.
     Shorten,
 }
@@ -267,11 +298,12 @@ fn reroute_open(
     cfg: &PipelineConfig,
     old: OldCopper,
     around: PipelineResult,
+    patience: Patience,
 ) -> Result<PipelineResult, RouteError> {
     if around.metrics.connections_missing == 0 {
         return Ok(around);
     }
-    rework(board, cfg, old, around, Work::Open)
+    rework(board, cfg, old, around, Work::Open(patience))
 }
 
 /// `work` on `around`, and the finishing stage after it. Returns `around` unless that is
@@ -319,10 +351,12 @@ fn rework(
     // Every open connection gets its windows.
     let n = u32::try_from(missing).unwrap_or(u32::MAX);
     let mut router = RouterConfig { seed: cfg.seed, ..cfg.router.clone() };
-    router.lns.window_patience = router.lns.window_patience.max(n);
+    if let Work::Open(patience) = work {
+        router.lns.window_patience = router.lns.window_patience.max(patience.of(n));
+    }
     router.lns.window_rounds = router.lns.window_rounds.max(n.saturating_mul(4));
     let out = match work {
-        Work::Open => {
+        Work::Open(_) => {
             let out = ferroute_router::window::improve_windows(&base, &router, out)?;
             ferroute_router::lns::add_branches_on_raster(&base, &router, out)?
         }
@@ -423,7 +457,7 @@ fn keep_unchanged(board: &Board, res: &mut PipelineResult, removed: RemovedItems
 
 #[cfg(test)]
 mod tests {
-    use super::{Board, Copper, Origin, Track};
+    use super::{Board, Copper, Origin, Patience, Track};
     use ferroute_board::builder::{BoardBuilder, mm};
     use ferroute_board::{LayerId, NetId};
     use ferroute_geom::Point;
@@ -453,5 +487,11 @@ mod tests {
         let r = ferroute_router::route(&board, &super::RouterConfig::default()).expect("routes");
         assert_eq!((r.stats.drc_gate_rips, r.failed.len()), (0, 0));
         assert!(!r.edit.new_tracks.is_empty());
+    }
+
+    #[test]
+    fn a_short_stage_gives_up_after_a_quarter_of_the_connections() {
+        let of = |open| (Patience::Short.of(open), Patience::Full.of(open));
+        assert_eq!([of(40), of(5), of(1)], [(10, 40), (2, 5), (1, 1)]);
     }
 }
