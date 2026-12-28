@@ -13,6 +13,7 @@
 //! integer sweep search of [`crate::batch`]; still independent of the thread count.
 
 use crate::access::{Stub, Terminal};
+use crate::giveway::{self, Claim};
 use crate::grid::{Grid, NodeIdx};
 use crate::legality::ClassLegality;
 use crate::plan::Plan;
@@ -22,6 +23,7 @@ use ferroute_board::{NetId, ViaKind};
 use ferroute_geom::Dir8;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// One net to route.
 #[derive(Clone, Debug)]
@@ -446,19 +448,79 @@ fn conflicts(st: &State, grid: &Grid, plan: &Plan, r: &NetRoute) -> bool {
         return true;
     }
     let rh = ball(plan.rh);
-    r.vias.iter().any(|&v| {
-        let (i, j) = (v % grid.nx, v / grid.nx);
-        rh.iter().any(|&(di, dj)| {
-            let (x, y) = (i64::from(i) + i64::from(di), i64::from(j) + i64::from(dj));
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let over = x >= 0
-                && y >= 0
-                && x < i64::from(grid.nx)
-                && y < i64::from(grid.ny)
-                && st.hole_occ[(y as u32 * grid.nx + x as u32) as usize] > 1;
-            over
-        })
+    r.vias.iter().any(|&v| hole_sites(grid, &rh, v).any(|s| st.hole_occ[s] > 1))
+}
+
+/// Lattice sites (of one layer) inside the hole clearance `rh` round the via at `v`.
+fn hole_sites<'a>(
+    grid: &'a Grid,
+    rh: &'a [(i32, i32)],
+    v: NodeIdx,
+) -> impl Iterator<Item = usize> + 'a {
+    let (i, j) = (i64::from(v % grid.nx), i64::from(v / grid.nx));
+    rh.iter().filter_map(move |&(di, dj)| {
+        let (x, y) = (i + i64::from(di), j + i64::from(dj));
+        let inside = (0..i64::from(grid.nx)).contains(&x) && (0..i64::from(grid.ny)).contains(&y);
+        inside.then(|| usize::try_from(y * i64::from(grid.nx) + x).unwrap_or(0))
     })
+}
+
+/// Rounds without progress after which a negotiation counts as stalled, the share of the nets
+/// in conflict (in percent) that counts as progress, and the fewest nets for it to matter.
+const STALL_ROUNDS: usize = 12;
+const STALL_PROGRESS: usize = 5;
+const STALL_NETS: usize = 40;
+
+/// Whether the negotiation goes round in circles, given the nets to route in each round so
+/// far: on a board without room for all of them the conflicts wander about, and the time is
+/// better spent on windows. A few nets in conflict may still sort themselves out late.
+fn stalled(todo: &[usize]) -> bool {
+    let (before, recent) = todo.split_at(todo.len().saturating_sub(STALL_ROUNDS));
+    let (Some(&best), Some(&now)) = (before.iter().min(), recent.iter().min()) else {
+        return false;
+    };
+    now >= STALL_NETS && now * 100 > best * (100 - STALL_PROGRESS)
+}
+
+/// Per net, the nets it shares an overused node, a hole clearance or conflicting stubs with.
+fn clashes(st: &State, grid: &Grid, plan: &Plan, routes: &[NetRoute]) -> Vec<BTreeSet<usize>> {
+    let rh = ball(plan.rh);
+    // Users of an overused node, or (`true`) of a hole site.
+    let mut users: BTreeMap<(bool, usize), Vec<usize>> = BTreeMap::new();
+    let mut by_stub: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+    for (j, r) in routes.iter().enumerate() {
+        for &n in r.reserved.iter().filter(|&&n| overused(st, n as usize)) {
+            users.entry((false, n as usize)).or_default().push(j);
+        }
+        for &v in &r.vias {
+            for site in hole_sites(grid, &rh, v).filter(|&s| st.hole_occ[s] > 1) {
+                users.entry((true, site)).or_default().push(j);
+            }
+        }
+        for &s in &r.stubs {
+            by_stub.entry(s).or_default().push(j);
+        }
+    }
+    let mut out = vec![BTreeSet::new(); routes.len()];
+    let mut join = |a: usize, b: usize| {
+        if a != b {
+            out[a].insert(b);
+            out[b].insert(a);
+        }
+    };
+    for nets in users.values() {
+        for (k, &a) in nets.iter().enumerate() {
+            nets[k + 1..].iter().for_each(|&b| join(a, b));
+        }
+    }
+    for (&s, nets) in &by_stub {
+        for other in st.sconf[s as usize].iter().filter_map(|t| by_stub.get(t)) {
+            for &a in nets {
+                other.iter().for_each(|&b| join(a, b));
+            }
+        }
+    }
+    out
 }
 
 /// Union of the self keep-outs of the stubs in `used`.
@@ -921,6 +983,7 @@ pub fn negotiate(
     }
     let full_margin = grid.nx.max(grid.ny);
     let mut pres_fac = cfg.pres_fac_first;
+    let mut rounds: Vec<usize> = Vec::new();
     for iter in 0..cfg.max_iterations {
         if iter > 0 && cfg.deadline.expired() {
             tracing::warn!(iter, "deadline reached: negotiation stops early");
@@ -942,7 +1005,8 @@ pub fn negotiate(
                     && !conflicts(&st, grid, plan, &routes[j]))
             })
             .collect();
-        if todo.is_empty() {
+        rounds.push(todo.len());
+        if todo.is_empty() || stalled(&rounds) {
             break;
         }
         stats.iterations = iter + 1;
@@ -1071,13 +1135,20 @@ pub fn negotiate(
     // Legalisation: from the lowest priority up, conflicting nets give up their routes, or
     // only the connections in conflict (and those that hang on them), until no resource is
     // shared.
-    let mut giving: Vec<usize> = order.iter().rev().copied().collect();
-    // Ordinary signals before drops to a plane: a pad has few places for its via, while a
-    // signal may find another way in a window later. Critical nets give way last.
-    giving.sort_by_key(|&j| match jobs[j].tier {
-        0 | 1 => 2,
-        _ => u8::from(!jobs[j].plane.is_empty()),
-    });
+    // The fewest connections go ([`giveway::cover`]); where that does not decide, ordinary
+    // signals before drops to a plane: a pad has few places for its via, while a signal may
+    // find another way in a window later. Critical nets give way last.
+    let mut last: Vec<usize> = order.iter().rev().copied().collect();
+    last.sort_by_key(|&j| !jobs[j].plane.is_empty());
+    let claims: Vec<Claim> = jobs
+        .iter()
+        .zip(&routes)
+        .map(|(job, r)| Claim { critical: job.tier <= 1, routed: r.paths.len() })
+        .collect();
+    let mut giving = giveway::cover(&clashes(&st, grid, plan, &routes), &claims, &last);
+    // A net can also be in conflict on its own (two of its vias too close for their holes).
+    let picked: FxHashSet<usize> = giving.iter().copied().collect();
+    giving.extend(last.into_iter().filter(|j| !picked.contains(j)));
     for &j in &giving {
         if routes[j].paths.is_empty() || !conflicts(&st, grid, plan, &routes[j]) {
             continue;
@@ -1177,4 +1248,27 @@ pub fn negotiate(
         (0..st.occ.len()).all(|n| !overused(&st, n)) && st.hole_occ.iter().all(|&o| o <= 1)
     );
     (routes, stats)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{STALL_ROUNDS, stalled};
+
+    #[test]
+    fn a_negotiation_without_progress_stalls() {
+        let mut todo = vec![300, 200, 150, 130];
+        assert!(!stalled(&todo));
+        for k in 0..STALL_ROUNDS {
+            assert!(!stalled(&todo), "after {k} rounds without progress");
+            todo.push(128 + k % 5);
+        }
+        assert!(stalled(&todo));
+        todo.push(120);
+        assert!(!stalled(&todo), "moving again");
+    }
+
+    #[test]
+    fn a_few_nets_in_conflict_may_take_all_rounds() {
+        assert!(!stalled(&[30; 49]));
+    }
 }

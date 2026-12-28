@@ -27,6 +27,7 @@ pub mod diffpair;
 pub mod direct;
 pub mod emit;
 pub mod escape;
+pub mod giveway;
 pub mod grid;
 pub mod islandvia;
 pub mod junction;
