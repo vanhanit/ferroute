@@ -79,7 +79,7 @@ fn custom_hull(node: &SExpr, w: Coord, h: Coord) -> Vec<Point> {
                     #[allow(clippy::cast_precision_loss)]
                     let r = c.dist(e) + half as f64;
                     #[allow(clippy::cast_precision_loss)]
-                    pts.extend(circumscribed_polygon(c.x as f64, c.y as f64, r, 16));
+                    pts.extend(circumscribed_polygon(c.x as f64, c.y as f64, r, ROUND));
                 }
             }
             Some("gr_arc") => {
@@ -115,6 +115,40 @@ fn custom_hull(node: &SExpr, w: Coord, h: Coord) -> Vec<Point> {
     pts
 }
 
+/// Sides of the polygon around a circle: within a micrometre of a 1 mm one.
+const ROUND: usize = 64;
+
+/// A rounded rectangle with some corners cut off at 45°.
+fn chamfered(node: &SExpr, w: Coord, h: Coord) -> Result<PadShape, KicadError> {
+    let ratio = node.child("chamfer_ratio").and_then(|r| r.atom(1)).map(float).transpose()?;
+    let corners = node.child("chamfer").and_then(SExpr::items).unwrap_or(&[]);
+    let cut = |name| corners.iter().any(|c| c.text() == Some(name));
+    // Floor: a longer cut would leave copper out.
+    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+    let c = ((ratio.unwrap_or(0.0) * w.min(h) as f64).floor() as Coord).clamp(0, w.min(h) / 2);
+    let round = node.child("roundrect_rratio").and_then(|r| r.atom(1)).map(float).transpose()?;
+    #[allow(clippy::cast_precision_loss)]
+    let r = round.unwrap_or(0.0).clamp(0.0, 0.5) * w.min(h) as f64;
+    let (x, y) = (half_up(w), half_up(h));
+    let mut pts = Vec::new();
+    for (name, sx, sy) in
+        [("top_left", -1, -1), ("top_right", 1, -1), ("bottom_right", 1, 1), ("bottom_left", -1, 1)]
+    {
+        let d = if cut(name) { c } else { 0 };
+        if d == 0 && r >= 1.0 {
+            #[allow(clippy::cast_precision_loss)]
+            let (cx, cy) = (sx as f64 * (x as f64 - r), sy as f64 * (y as f64 - r));
+            pts.extend(circumscribed_polygon(cx, cy, r, ROUND));
+            continue;
+        }
+        pts.extend([Point::new(sx * (x - d), sy * y), Point::new(sx * x, sy * (y - d))]);
+    }
+    if pts.iter().all(|p| p.x.abs() == x && p.y.abs() == y) {
+        return Ok(PadShape::Rect { w, h });
+    }
+    Ok(PadShape::Convex { pts: convex_hull(&pts) })
+}
+
 /// Builds the pad copper shape from a `(pad ...)` node (front/default padstack layer).
 pub(crate) fn build_shape(
     node: &SExpr,
@@ -129,8 +163,7 @@ pub(crate) fn build_shape(
         "oval" => PadShape::Oval { w, h },
         "roundrect" => {
             if node.child("chamfer_ratio").is_some() || node.child("chamfer").is_some() {
-                // Chamfered rounded rect: the plain rectangle is a superset.
-                PadShape::Rect { w, h }
+                chamfered(node, w, h)?
             } else {
                 let ratio = node
                     .child("roundrect_rratio")

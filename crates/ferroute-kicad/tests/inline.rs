@@ -100,9 +100,14 @@ fn pad_shapes() {
     assert!(bb.max.y >= mm(1.05) && bb.max.y < mm(1.07));
     assert!(bb.min.x <= mm(-0.2) && bb.min.y <= mm(-0.2));
 
-    // chamfered rect is a plain rect superset
+    // one corner cut by 0.2 mm, the others rounded by 0.2 mm
     let b = read(&pad(r#"smd roundrect (at 0 0) (size 2 1) (layers "F.Cu") (roundrect_rratio 0.2) (chamfer_ratio 0.2) (chamfer top_left)"#)).board;
-    assert_eq!(b.pads[0].shape, PadShape::Rect { w: mm(2.0), h: mm(1.0) });
+    let hull = b.pads[0].shape.local_hull();
+    let gap = |x, y| hull.distance(&ferroute_geom::Hull::disk(Point::new(mm(x), mm(y)), 0));
+    let near = |a: f64, want: f64| a <= want + 1.0 && a > want - 1_000.0;
+    assert!(near(gap(-1.0, -0.5), 200_000.0 / 2f64.sqrt()), "{}", gap(-1.0, -0.5));
+    assert!(near(gap(1.0, 0.5), 200_000.0 * (2f64.sqrt() - 1.0)), "{}", gap(1.0, 0.5));
+    assert!(gap(0.0, 0.5) <= 0.0 && gap(1.0, 0.0) <= 0.0);
 
     // roundrect radius rounds down
     let b = read(&pad(
