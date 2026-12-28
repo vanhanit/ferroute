@@ -465,9 +465,16 @@ impl Hull {
         Self { pts: smallvec::smallvec![a, b], radius }
     }
 
-    /// Convex polygon (caller guarantees convexity) with an optional rounding radius.
+    /// Convex polygon (caller guarantees convexity) with an optional rounding radius. One
+    /// without area becomes a line or a point.
     #[must_use]
     pub fn polygon(pts: &[Point], radius: Coord) -> Self {
+        let key = |p: &&Point| (p.x, p.y);
+        if let (Some(&a), Some(&b)) = (pts.iter().min_by_key(key), pts.iter().max_by_key(key))
+            && pts.iter().all(|&p| orient(a, b, p) == 0)
+        {
+            return Self::capsule(a, b, radius);
+        }
         Self { pts: pts.iter().copied().collect(), radius }
     }
 

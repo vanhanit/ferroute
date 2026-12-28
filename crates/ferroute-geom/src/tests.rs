@@ -245,3 +245,19 @@ fn point_scales_exactly() {
     assert_eq!(Point::new(3, -4) * 5, Point::new(15, -20));
     assert_eq!(Point::new(2, 7) * -1, -Point::new(2, 7));
 }
+
+/// The core of a pad with fully round ends has no area; it must not count as containing the
+/// points in line with it.
+#[test]
+fn a_flat_core_is_a_line_or_a_point() {
+    let rect = |w: Coord, h: Coord| {
+        Hull::polygon(&Rect::new(Point::new(-w, -h), Point::new(w, h)).corners(), 100)
+    };
+    let far = Hull::disk(Point::new(1_000, 0), 10);
+    for (pill, gap) in [(rect(0, 0), 890.0), (rect(300, 0), 590.0), (rect(0, 300), 890.0)] {
+        assert!(!pill.clearance_violated(&far, 500), "{pill:?}");
+        assert!(pill.clearance_violated(&far, 900), "{pill:?}");
+        assert!((pill.distance(&far) - gap).abs() < 1e-6, "{pill:?}");
+        assert!(!pill.contains_disk(Point::new(1_000, 0), 10));
+    }
+}
