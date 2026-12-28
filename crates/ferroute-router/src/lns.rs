@@ -992,17 +992,15 @@ fn without_crossing(
     hood: &[NetId],
     crossing: &Crossing,
 ) -> (BoardEdit, Option<Rect>) {
-    let hit = |n: NetId, h: &Hull, layers: LayerSet| {
-        hood.contains(&n) && crossing.hits(board, n, h, layers)
-    };
+    let hit = |n: NetId, h: &Hull, layers: LayerSet| crossing.hits(board, n, h, layers);
     let on = LayerSet::single;
-    let mut left = edit.clone();
-    left.new_tracks.retain(|t| !hit(t.net, &t.hull(), on(t.layer)));
-    left.new_arcs.retain(|a| !a.hulls().iter().any(|h| hit(a.net, h, on(a.layer))));
-    left.new_vias.retain(|v| !hit(v.net, &v.hull(), v.layers));
-    let (left, ..) = crate::topology::trim_dangling(board, &left);
     // Dead ends of other nets are not this window's business.
     let ours = |n: NetId| hood.contains(&n);
+    let mut left = edit.clone();
+    left.new_tracks.retain(|t| ours(t.net) && !hit(t.net, &t.hull(), on(t.layer)));
+    left.new_arcs.retain(|a| ours(a.net) && !a.hulls().iter().any(|h| hit(a.net, h, on(a.layer))));
+    left.new_vias.retain(|v| ours(v.net) && !hit(v.net, &v.hull(), v.layers));
+    let (left, ..) = crate::topology::trim_dangling(board, &left);
     let mut out = edit.clone();
     out.new_tracks.retain(|t| !ours(t.net) || left.new_tracks.contains(t));
     out.new_arcs.retain(|a| !ours(a.net) || left.new_arcs.contains(a));

@@ -326,6 +326,12 @@ pub struct ClassGeom {
     pub class: u16,
 }
 
+/// Copper, edges and fills near a place on one layer ([`Obstacles::beside`]).
+struct Beside {
+    items: Vec<u32>,
+    fills: Vec<u32>,
+}
+
 /// Spatially indexed fixed obstacles of a board.
 #[derive(Debug)]
 pub struct Obstacles {
@@ -592,9 +598,32 @@ impl Obstacles {
         self.outline_outer.contains(p) && !self.outline_holes.iter().any(|h| h.contains(p))
     }
 
+    /// What may matter to track copper on `layer` anywhere in `q`.
+    fn beside(&self, q: Rect, layer: LayerId) -> Beside {
+        let mut items = self.near(q);
+        items.retain(|&i| {
+            let o = &self.items[i as usize];
+            matches!(o.kind, ObsKind::Edge) || o.layers.contains(layer)
+        });
+        let mut fills = self.near_fills(q);
+        fills.retain(|&i| self.fills[i as usize].layer == layer);
+        Beside { items, fills }
+    }
+
     /// Exact state of track copper `h` (a disk or capsule of track radius) on `layer`.
     #[must_use]
     pub fn classify_track(&self, h: &Hull, layer: LayerId, cg: &ClassGeom) -> u32 {
+        self.classify_track_among(h, layer, cg, &self.beside(h.bbox(), layer))
+    }
+
+    /// [`Self::classify_track`] with the answer of [`Self::beside`] for a box that holds `h`.
+    fn classify_track_among(
+        &self,
+        h: &Hull,
+        layer: LayerId,
+        cg: &ClassGeom,
+        beside: &Beside,
+    ) -> u32 {
         if !h.pts.iter().all(|&p| self.inside_board(p)) {
             return BLOCKED;
         }
@@ -610,7 +639,8 @@ impl Obstacles {
             return BLOCKED;
         }
         let mut state = FREE;
-        for i in self.near(h.bbox()) {
+        let q = h.bbox().inflate(self.reach);
+        for &i in beside.items.iter().filter(|&&i| self.boxes[i as usize].intersects(q)) {
             let o = &self.items[i as usize];
             match o.kind {
                 ObsKind::Edge => {
@@ -619,27 +649,17 @@ impl Obstacles {
                     }
                 }
                 ObsKind::KeepoutEdge { no_tracks, .. } => {
-                    if no_tracks && o.layers.contains(layer) && h.clearance_violated(&o.hull, 0) {
+                    if no_tracks && h.clearance_violated(&o.hull, 0) {
                         return BLOCKED;
                     }
                 }
                 ObsKind::Copper { .. } => {
-                    if o.layers.contains(layer)
-                        && self.too_near(
-                            h,
-                            ItemType::Track,
-                            LayerSet::single(layer),
-                            i as usize,
-                            cg,
-                        )
-                    {
+                    if self.too_near(h, ItemType::Track, LayerSet::single(layer), i as usize, cg) {
                         state = merge(state, o.net);
                     }
                 }
                 ObsKind::Hole { .. } => {
-                    if o.layers.contains(layer)
-                        && h.clearance_violated(&o.hull, self.rules.hole_clearance)
-                    {
+                    if h.clearance_violated(&o.hull, self.rules.hole_clearance) {
                         state = merge(state, o.net);
                     }
                 }
@@ -648,9 +668,9 @@ impl Obstacles {
                 return BLOCKED;
             }
         }
-        for i in self.near_fills(h.bbox()) {
+        for &i in beside.fills.iter().filter(|&&i| self.fill_boxes[i as usize].intersects(q)) {
             let f = &self.fills[i as usize];
-            if f.layer == layer && f.index.hull_violates(h, cg.clearance.max(f.clearance)) {
+            if f.index.hull_violates(h, cg.clearance.max(f.clearance)) {
                 state = merge(state, f.owner(h));
                 if state == BLOCKED {
                     return BLOCKED;
@@ -998,6 +1018,8 @@ pub fn compute_with(
             if node[a as usize] == BLOCKED {
                 continue;
             }
+            // The four segments share their neighbourhood.
+            let mut beside = None;
             for (slot, d) in FORWARD.iter().enumerate() {
                 let Some(b) = grid.step(a, *d) else { continue };
                 let (sa, sb) = (node[a as usize], node[b as usize]);
@@ -1010,11 +1032,11 @@ pub fn compute_with(
                 {
                     FREE
                 } else {
-                    obs.classify_track(
-                        &Hull::capsule(grid.pos(a), grid.pos(b), cg.track_radius),
-                        layer,
-                        cg,
-                    )
+                    let p = grid.pos(a);
+                    let around = Rect::new(p, p).inflate(grid.pitch + cg.track_radius);
+                    let beside = beside.get_or_insert_with(|| obs.beside(around, layer));
+                    let h = Hull::capsule(p, grid.pos(b), cg.track_radius);
+                    obs.classify_track_among(&h, layer, cg, beside)
                 };
                 out[i as usize * 4 + slot] = st;
             }
@@ -1128,6 +1150,8 @@ mod tests {
             for l in [LayerId(0), LayerId(1)] {
                 let s = obs.classify_track(&h, l, &cg);
                 assert_eq!(s, plain.classify_track(&h, l, &cg), "{h:?}");
+                let wide = obs.beside(h.bbox().inflate(mm(2)), l);
+                assert_eq!(s, obs.classify_track_among(&h, l, &cg, &wide), "{h:?}");
                 states[usize::from(s == FREE)] += 1;
             }
             assert_eq!(obs.classify_via(p, &cg), plain.classify_via(p, &cg), "{p:?}");
