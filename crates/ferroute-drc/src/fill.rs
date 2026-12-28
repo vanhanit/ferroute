@@ -8,7 +8,7 @@
 //! 1. **Base** = outline − cut-outs, ∩ (board − holes) shrunk by the edge clearance,
 //!    − `no_pours` keep-outs.
 //! 2. **Same-net pad negatives** by the resolved thermal spec: `Solid` none, `None` pad ⊕
-//!    clearance, `ThermalRelief` pad ⊕ gap, `ThruHoleOnly` thermal for drilled pads.
+//!    clearance, `ThermalRelief` pad ⊕ gap.
 //! 3. **Clearance negatives**: other-net copper (pads, tracks, arcs, vias, fixed copper
 //!    graphics) grown by the zone clearance rule, foreign holes ⊕ hole clearance, fresh
 //!    fills of higher-priority other-net zones (outlines at equal priority).
@@ -149,13 +149,10 @@ fn layer_fill(
                 clr.push(circumscribed(&h, b.rules.hole_clearance));
             }
             let spec = z.thermal_for(b, p);
-            let thermal = match spec.connection {
-                PadConnection::Solid => continue,
-                PadConnection::ThermalRelief => true,
-                PadConnection::ThruHoleOnly => pad.drill.is_some(),
-                PadConnection::None => false,
-            };
-            if thermal {
+            if spec.connection == PadConnection::Solid {
+                continue;
+            }
+            if spec.connection == PadConnection::ThermalRelief {
                 relief.push(circumscribed(&it.hull, spec.gap.max(0)));
                 thermal_pads.push(k);
             } else {

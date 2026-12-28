@@ -191,9 +191,14 @@ fn pad_connection_none_isolates_pads() {
 }
 
 #[test]
-fn smd_pads_need_a_connecting_mode_for_thru_hole_only() {
-    let (board, ..) = board(PadConnection::ThruHoleOnly);
-    assert_eq!(check(&board, &DrcConfig::default()).connectivity.connections_missing, 3);
+fn thru_hole_only_is_about_reliefs_and_joins_smd_pads_solidly() {
+    let (mut board, ..) = board(PadConnection::ThruHoleOnly);
+    assert_eq!(check(&board, &DrcConfig::default()).connectivity.connections_missing, 0);
+    let pad = ferroute_board::PadId(0);
+    let connection = |b: &ferroute_board::Board| b.zones[0].thermal_for(b, pad).connection;
+    assert_eq!(connection(&board), PadConnection::Solid);
+    board.pads[0].drill = Some(ferroute_board::Drill::round(300_000, true));
+    assert_eq!(connection(&board), PadConnection::ThermalRelief);
 }
 
 #[test]

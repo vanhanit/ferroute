@@ -74,11 +74,7 @@ impl SpokeCount {
 pub fn is_thermal(board: &Board, zone: &Zone, item: &CopperItem) -> bool {
     let ItemRef::Pad(p) = item.item else { return false };
     // Resolved like KiCad: pad override, footprint override, zone.
-    match zone.thermal_for(board, p).connection {
-        PadConnection::ThermalRelief => true,
-        PadConnection::ThruHoleOnly => board.pad(p).drill.is_some(),
-        PadConnection::Solid | PadConnection::None => false,
-    }
+    zone.thermal_for(board, p).connection == PadConnection::ThermalRelief
 }
 
 /// Shared lookup structures over the board's copper items.
@@ -298,12 +294,7 @@ pub fn relief_corridors(board: &Board) -> Vec<(LayerId, Polygon)> {
             continue;
         }
         for pad in board.pad_ids().filter(|&p| board.pad(p).net == zone.net) {
-            let thermal = match zone.thermal_for(board, pad).connection {
-                PadConnection::ThermalRelief => true,
-                PadConnection::ThruHoleOnly => board.pad(pad).drill.is_some(),
-                PadConnection::Solid | PadConnection::None => false,
-            };
-            if !thermal {
+            if zone.thermal_for(board, pad).connection != PadConnection::ThermalRelief {
                 continue;
             }
             let layers = LayerSet(board.pad(pad).layers.0 & zone.layers.0);

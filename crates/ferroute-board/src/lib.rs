@@ -680,20 +680,20 @@ pub enum PadConnection {
     /// Thermal reliefs (KiCad default): pads stay electrically connected.
     #[default]
     ThermalRelief,
-    /// Thermal reliefs on through-hole pads only; SMD pads are not connected.
+    /// Thermal reliefs on through-hole pads only; SMD pads are fused with the fill.
     ThruHoleOnly,
     /// Pads are isolated from the fill.
     None,
 }
 
 impl PadConnection {
-    /// `true` when a pad (through-hole or not) of the zone's net joins the fill.
+    /// What this means for one pad: never [`Self::ThruHoleOnly`].
     #[must_use]
-    pub fn joins(self, through_hole: bool) -> bool {
+    pub const fn for_pad(self, through_hole: bool) -> Self {
         match self {
-            Self::Solid | Self::ThermalRelief => true,
-            Self::ThruHoleOnly => through_hole,
-            Self::None => false,
+            Self::ThruHoleOnly if through_hole => Self::ThermalRelief,
+            Self::ThruHoleOnly => Self::Solid,
+            c => c,
         }
     }
 
@@ -714,6 +714,7 @@ impl PadConnection {
 /// Thermal-relief parameters resolved for one pad in one zone.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct ThermalSpec {
+    /// As it applies to the pad, see [`PadConnection::for_pad`].
     pub connection: PadConnection,
     /// Void width between pad and fill (nm).
     pub gap: Coord,
@@ -805,7 +806,8 @@ impl Zone {
                 .zone_connect
                 .or(fp.zone_connect)
                 .filter(|_| !self.fixed)
-                .unwrap_or(self.pad_connection),
+                .unwrap_or(self.pad_connection)
+                .for_pad(p.drill.is_some()),
             gap: p.thermal_gap.or(fp.thermal_gap).unwrap_or(self.thermal_gap),
             bridge_width: p
                 .thermal_bridge_width
@@ -817,7 +819,7 @@ impl Zone {
     /// `true` when `pad` (of the zone's net) joins this zone's fill.
     #[must_use]
     pub fn joins_pad(&self, board: &Board, pad: PadId) -> bool {
-        self.thermal_for(board, pad).connection.joins(board.pad(pad).drill.is_some())
+        self.thermal_for(board, pad).connection != PadConnection::None
     }
 
     /// `true` for a filled pour, which can be cut anew around other copper; drawn copper

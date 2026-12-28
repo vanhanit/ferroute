@@ -313,9 +313,7 @@ impl Ctx<'_> {
                 let keep = match spec.connection {
                     PadConnection::Solid => None,
                     PadConnection::None => Some(z.clearance.max(clr)),
-                    PadConnection::ThermalRelief | PadConnection::ThruHoleOnly => {
-                        Some(spec.gap.max(z.clearance) + 4 * SAFETY_NM)
-                    }
+                    _ => Some(spec.gap.max(z.clearance) + 4 * SAFETY_NM),
                 };
                 if let Some(d) = keep {
                     out.push(circumscribed(&it.hull, d));
