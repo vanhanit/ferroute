@@ -380,6 +380,9 @@ pub struct Pad {
     /// beats net classes and custom rules, larger or smaller.
     #[serde(default)]
     pub clearance: Option<Coord>,
+    /// Which copper layers have a ring.
+    #[serde(default)]
+    pub rings: Rings,
 }
 
 impl Pad {
@@ -599,6 +602,18 @@ impl ViaPolicy {
     }
 }
 
+/// The layers on which a via or a plated pad has its copper ring.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Rings {
+    /// All layers it passes through.
+    #[default]
+    Every,
+    /// Only `keep` and the layers where something of its net meets it (`(remove_unused_layers
+    /// yes)`); on the others it is a bare hole. Routing counts on every ring, since new copper
+    /// brings one back.
+    Used { keep: LayerSet },
+}
+
 /// A via (through, blind, buried or micro): `layers` is its authoritative copper span
 /// (contiguous copper layers); copper, hole and connectivity exist only on those layers.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -613,6 +628,9 @@ pub struct Via {
     pub net: NetId,
     pub locked: bool,
     pub origin: Origin,
+    /// Which layers of the span have a ring.
+    #[serde(default)]
+    pub rings: Rings,
 }
 
 impl Via {

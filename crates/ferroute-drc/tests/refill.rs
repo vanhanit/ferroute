@@ -224,6 +224,7 @@ fn a_neck_between_two_vias_is_removed_from_the_fill() {
             net: a,
             locked: false,
             origin: Origin::Routed,
+            rings: ferroute_board::Rings::Every,
         });
     }
     let after = refilled(&board);
@@ -249,6 +250,7 @@ fn refilled_polygons_have_no_near_coincident_vertices() {
             net: a,
             locked: false,
             origin: Origin::Routed,
+            rings: ferroute_board::Rings::Every,
         });
     }
     let after = refilled(&board);

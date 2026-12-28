@@ -54,6 +54,7 @@ pub(crate) fn tiny_board() -> Board {
             thermal_gap: None,
             thermal_bridge_width: None,
             clearance: None,
+            rings: crate::Rings::Every,
         });
     }
     b

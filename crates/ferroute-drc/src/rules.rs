@@ -423,6 +423,7 @@ mod tests {
             net: a,
             locked: false,
             origin: Origin::Routed,
+            rings: ferroute_board::Rings::Every,
         });
         let issues = check_constraints(&board);
         assert!(issues.iter().any(|i| matches!(i.kind, IssueKind::ViaCount { actual: 1, max: 0 })));

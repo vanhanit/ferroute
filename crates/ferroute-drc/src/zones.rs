@@ -7,10 +7,10 @@
 
 use crate::connectivity::CONTACT_TOLERANCE;
 use crate::{BucketGrid, CopperItem, ItemRef, Severity, Violation, ViolationKind};
-use ferroute_board::custom::{ItemCtx, ItemType};
-use ferroute_board::{Board, LayerId, NetId};
+use ferroute_board::custom::{ConstraintKind, ItemCtx, ItemType};
+use ferroute_board::{Board, LayerId, LayerSet, NetId};
 use ferroute_geom::polyindex::PolyIndex;
-use ferroute_geom::{Coord, Polygon, Rect};
+use ferroute_geom::{Coord, Hull, Polygon, Rect};
 use rayon::prelude::*;
 
 /// Slack (nm) granted to pre-existing copper against KiCad's polygonised fills.
@@ -105,6 +105,33 @@ fn largest_clearance(board: &Board) -> Coord {
     board.rules.max_clearance().max(board.rules.max_custom_min(kind))
 }
 
+/// Vias and pads where they have no ring, as a pour meets them: only the hole is left.
+fn bare_holes(board: &Board, items: &[CopperItem]) -> Vec<CopperItem> {
+    let hole = |it: &CopperItem| {
+        let (hull, layers) = match it.item {
+            ItemRef::Via(i) => {
+                let v = &board.vias[i as usize];
+                (Hull::disk(v.pos, v.drill / 2), LayerSet(v.layers.0 & !it.layers.0))
+            }
+            ItemRef::Pad(p) => {
+                let pad = board.pad(p);
+                let bare = if pad.is_bare_hole() { 0 } else { it.layers.0 };
+                (board.footprint_pad_hole(p)?, LayerSet(pad.layers.0 & !bare))
+            }
+            _ => return None,
+        };
+        (!layers.is_empty()).then(|| CopperItem { bbox: hull.bbox(), hull, layers, ..it.clone() })
+    };
+    items.iter().filter_map(hole).collect()
+}
+
+/// Everything a new fill keeps clear of: the copper there is, and the bare holes.
+pub(crate) fn pour_obstacles(board: &Board) -> Vec<CopperItem> {
+    let mut items = crate::existing_copper(board);
+    items.extend(bare_holes(board, &items));
+    items
+}
+
 /// Fill-vs-copper clearance and short violations (other-net copper only).
 #[must_use]
 pub fn check_fills(board: &Board, items: &[CopperItem]) -> Vec<Violation> {
@@ -113,6 +140,40 @@ pub fn check_fills(board: &Board, items: &[CopperItem]) -> Vec<Violation> {
         return Vec::new();
     }
     let any = crate::max_copper_clearance(board);
+    let copper = |f: &FillPoly<'_>, it: &CopperItem| {
+        zone_clearance(
+            board,
+            f.net,
+            zone_local_for(board, f.clearance, it.item),
+            (f.layer, Some(f.bbox)),
+            &crate::item_ctx(board, it.item, it.net).shaped(&it.hull),
+        )
+    };
+    let own = |it: &CopperItem| matches!(it.item, ItemRef::Pad(p) if board.pad(p).is_bare_hole());
+    let ringed: Vec<CopperItem> = items.iter().filter(|it| !own(it)).cloned().collect();
+    let mut out = too_near(board, &fills, &ringed, any, copper);
+    let r = &board.rules;
+    let any = r.hole_clearance.max(r.max_custom_min(ConstraintKind::HoleClearance));
+    let hole = |f: &FillPoly<'_>, it: &CopperItem| {
+        r.hole_clearance_for(
+            board,
+            &crate::item_ctx(board, it.item, it.net).shaped(&it.hull),
+            &ItemCtx { within: Some(f.bbox), ..ItemCtx::new(f.net, ItemType::Zone) }.on(f.layer),
+        )
+    };
+    out.extend(too_near(board, &fills, &bare_holes(board, items), any, hole));
+    out
+}
+
+/// The items of other nets that keep less than `need` from a fill; `need` is asked only
+/// within `any` or the pour's own clearance.
+fn too_near(
+    board: &Board,
+    fills: &[FillPoly<'_>],
+    items: &[CopperItem],
+    any: Coord,
+    need: impl Fn(&FillPoly<'_>, &CopperItem) -> Coord + Sync,
+) -> Vec<Violation> {
     let reach = fills.iter().map(|f| f.clearance).max().unwrap_or(0).max(any) + 1;
     let boxes: Vec<Rect> = items.iter().map(|it| it.bbox).collect();
     let grid = BucketGrid::new(&boxes, 2_000_000);
@@ -132,13 +193,7 @@ pub fn check_fills(board: &Board, items: &[CopperItem]) -> Vec<Violation> {
                 if !f.index.hull_violates(&it.hull, any.max(f.clearance)) {
                     continue;
                 }
-                let req = zone_clearance(
-                    board,
-                    f.net,
-                    zone_local_for(board, f.clearance, it.item),
-                    (f.layer, Some(f.bbox)),
-                    &crate::item_ctx(board, it.item, it.net).shaped(&it.hull),
-                );
+                let req = need(f, it);
                 // KiCad's stored fill is a polygon approximation of the true pour (arc
                 // flattening, sub-micron rounding): pre-existing copper gets a small
                 // tolerance, anything ferroute adds is held to the exact value.

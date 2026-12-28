@@ -103,6 +103,7 @@ fn width_and_annular_rules() {
         net: a,
         locked: false,
         origin: Origin::Routed,
+        rings: ferroute_board::Rings::Every,
     });
     board.rules.custom.push(rule(Cond::True, ConstraintKind::AnnularWidth, 200_000));
     let r = check(&board, &DrcConfig::default());
@@ -167,6 +168,7 @@ fn via(pos: Point, diameter: i64, drill: i64, net: NetId) -> Via {
         net,
         locked: false,
         origin: Origin::Routed,
+        rings: ferroute_board::Rings::Every,
     }
 }
 

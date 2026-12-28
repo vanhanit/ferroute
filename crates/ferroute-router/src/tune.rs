@@ -1201,6 +1201,7 @@ mod tests {
             net: n,
             locked: false,
             origin: Origin::Routed,
+            rings: ferroute_board::Rings::Every,
         };
         let mut edit = BoardEdit {
             new_tracks: vec![

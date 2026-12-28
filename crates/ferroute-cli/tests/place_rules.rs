@@ -88,6 +88,7 @@ fn vias_get_kicads_verdict() {
             kind: ViaKind::Through,
             locked: false,
             origin: Origin::Existing,
+            rings: ferroute_board::Rings::Every,
         });
         assert_eq!(clean(&b), legal, "via at ({x}, {y})");
     }

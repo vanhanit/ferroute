@@ -703,6 +703,7 @@ fn via_of(board: &Board, spec: ViaSpec, pos: Point, net: NetId) -> Via {
         net,
         locked: false,
         origin: Origin::Routed,
+        rings: ferroute_board::Rings::Every,
     }
 }
 

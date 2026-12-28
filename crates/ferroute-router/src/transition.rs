@@ -199,6 +199,7 @@ pub fn plan(
             net,
             locked: false,
             origin: Origin::Routed,
+            rings: ferroute_board::Rings::Every,
         },
         dirs: [ua, ub],
     })

@@ -12,8 +12,8 @@ use ferroute_board::constraints::{Dielectric, Stackup};
 use ferroute_board::regions::{MaskOpening, NamedArea, PartCopper};
 use ferroute_board::{
     ArcTrack, Board, Drill, Footprint, FootprintId, IslandRemoval, Keepout, LayerId, LayerSet,
-    Mobility, Net, NetId, Origin, Pad, PadConnection, PadId, Placement, Side, Track, Via, ViaKind,
-    Zone, ZoneFill,
+    Mobility, Net, NetId, Origin, Pad, PadConnection, PadId, Placement, Rings, Side, Track, Via,
+    ViaKind, Zone, ZoneFill,
 };
 use ferroute_geom::{Angle, Coord, Point, Polygon, Rect, convex_hull, units::mm_to_nm};
 use std::collections::{BTreeMap, HashMap};
@@ -181,6 +181,10 @@ impl Reader {
         let zone_connect = zone_connect_of(node);
         let thermal_gap = opt_mm(node, "thermal_gap")?;
         let thermal_bridge_width = opt_mm(node, "thermal_bridge_width")?;
+        let last = self.layers.copper.len().saturating_sub(1);
+        let ends =
+            LayerSet::single(LayerId(0)).with(LayerId(u8::try_from(last).unwrap_or_default()));
+        let rings = self.rings_of(node, ends);
         Ok(Pad {
             footprint: fp,
             number,
@@ -194,6 +198,7 @@ impl Reader {
             thermal_gap,
             thermal_bridge_width,
             clearance: None,
+            rings,
         })
     }
 
@@ -695,8 +700,22 @@ impl Reader {
             net,
             locked: is_locked(node),
             origin: Origin::Existing,
+            rings: self.rings_of(node, LayerSet::single(a).with(b)),
         });
         Ok(())
+    }
+
+    /// The rings of a via or pad that ends on `ends`: KiCad lists the layers where a pour
+    /// needs one.
+    fn rings_of(&self, node: &SExpr, ends: LayerSet) -> Rings {
+        let on = |key| node.child(key).is_some_and(|c| c.atom(1) != Some("no"));
+        if !on("remove_unused_layers") {
+            return Rings::Every;
+        }
+        let names = node.child("zone_layer_connections").and_then(SExpr::items).unwrap_or(&[]);
+        let ids = names.iter().skip(1).filter_map(|n| self.layers.id(n.text()?));
+        let keep = ids.fold(LayerSet::EMPTY, LayerSet::with);
+        Rings::Used { keep: if on("keep_end_layers") { LayerSet(keep.0 | ends.0) } else { keep } }
     }
 }
 

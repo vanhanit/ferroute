@@ -20,8 +20,8 @@
 //! All negatives are conservative supersets (`circumscribed`, mitred `offset`), so the
 //! fill is a subset of the legal fill. Pure and deterministic.
 
+use crate::ItemRef;
 use crate::refill::{CONVEX_GAP_NM, Ctx, Refill, VERTEX_GAP_NM};
-use crate::{ItemRef, copper_items};
 use ferroute_board::custom::{ConstraintKind, ItemCtx, ItemType};
 use ferroute_board::{Board, LayerId, NetId, PadConnection, PadShape, ZoneFill};
 use ferroute_geom::boolean::{
@@ -47,7 +47,7 @@ pub fn fill_zones(board: &Board) -> Refill {
         return out;
     }
     order.sort_by(|&a, &b| board.zones[b].priority.cmp(&board.zones[a].priority).then(a.cmp(&b)));
-    let items = copper_items(board);
+    let items = crate::zones::pour_obstacles(board);
     let boxes: Vec<Rect> = items.iter().map(|it| it.bbox).collect();
     let grid = crate::BucketGrid::new(&boxes, 2_000_000);
     let mut fresh: BTreeMap<(usize, u8), Vec<Region>> = BTreeMap::new();

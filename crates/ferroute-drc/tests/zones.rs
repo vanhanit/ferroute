@@ -3,10 +3,11 @@
 
 use ferroute_board::builder::{BoardBuilder, mm, pt10};
 use ferroute_board::{
-    Board, LayerId, LayerSet, NetId, Origin, PadConnection, Track, Zone, ZoneFill,
+    Board, LayerId, LayerSet, NetId, Origin, PadConnection, Rings, Track, Via, ViaKind, Zone,
+    ZoneFill,
 };
 use ferroute_drc::{DrcConfig, ItemRef, ViolationKind, check};
-use ferroute_geom::{Point, Polygon};
+use ferroute_geom::{Hull, Point, Polygon};
 
 fn rect(x0: i64, y0: i64, x1: i64, y1: i64) -> Polygon {
     Polygon::new(vec![pt10(x0, y0), pt10(x1, y0), pt10(x1, y1), pt10(x0, y1)])
@@ -54,6 +55,51 @@ fn track_of_another_net_crossing_a_fill_is_a_violation() {
     assert_eq!(v[0].kind, ViolationKind::Short);
     assert_eq!(v[0].a, ItemRef::Track(0));
     assert!(v[0].introduced);
+}
+
+/// A via of net A without its ring in the pour's layer: the pour owes its hole the hole
+/// clearance and nothing to the ring. A track there brings the ring back.
+#[test]
+fn a_removed_ring_is_no_copper() {
+    let (mut board, _, a, _) = board(PadConnection::ThermalRelief);
+    board.rules.hole_clearance = 200_000;
+    // Fill edge at y = 12 mm: 0.05 mm from the ring, 0.25 mm from the hole.
+    let below = |gap: i64| Point::new(15_000_000, 12_000_000 - 200_000 - gap);
+    let via = |gap, rings| Via {
+        pos: below(gap),
+        diameter: 800_000,
+        drill: 400_000,
+        layers: LayerSet::all(2),
+        kind: ViaKind::Through,
+        net: a,
+        locked: false,
+        origin: Origin::Existing,
+        rings,
+    };
+    let near_pour = |b: &Board| -> Vec<ItemRef> {
+        let r = check(b, &DrcConfig::default());
+        r.violations.iter().filter(|v| v.b == Some(ItemRef::Zone(0))).map(|v| v.a).collect()
+    };
+    let used = Rings::Used { keep: LayerSet::single(LayerId(1)) };
+    let hit = vec![ItemRef::Via(0)];
+    board.vias = vec![via(250_000, Rings::Every)];
+    assert_eq!(near_pour(&board), hit);
+    board.vias = vec![via(150_000, used)];
+    assert_eq!(near_pour(&board), hit, "too near the hole");
+    board.vias = vec![via(250_000, used)];
+    assert_eq!(near_pour(&board), Vec::<ItemRef>::new());
+    let mut t = track(below(250_000), pt10(150, 100), a, 0, Origin::Existing);
+    board.tracks.push(t.clone());
+    assert_eq!(near_pour(&board), hit, "the track needs the ring");
+    t.layer = LayerId(1);
+    board.tracks = vec![t];
+    assert_eq!(near_pour(&board), Vec::<ItemRef>::new());
+    // A new fill comes as near, and stays legal.
+    let new = ferroute_drc::fill::fill_zones(&board).fills[0].1.clone();
+    let reaches = |p: &Polygon| p.hull_violates(&Hull::disk(below(250_000), 0), 460_000);
+    assert!(new[0].polys.iter().any(reaches));
+    board.zones[0].fills = new;
+    assert_eq!(near_pour(&board), Vec::<ItemRef>::new());
 }
 
 /// Fill edge at y = 12 mm; a routed track of net `net` whose copper edge is `gap` below it.

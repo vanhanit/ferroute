@@ -578,6 +578,7 @@ mod tests {
             net: na,
             locked: false,
             origin: Origin::Routed,
+            rings: ferroute_board::Rings::Every,
         };
         assert!(sp.via_ok(&v, &[]));
         sp.add_via(&v);

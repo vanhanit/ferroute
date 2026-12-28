@@ -559,6 +559,7 @@ mod tests {
             net,
             locked: false,
             origin: Origin::Routed,
+            rings: ferroute_board::Rings::Every,
         }
     }
 

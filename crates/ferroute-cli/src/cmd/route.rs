@@ -899,6 +899,7 @@ mod tests {
             net: n,
             locked: false,
             origin: Origin::Routed,
+            rings: ferroute_board::Rings::Every,
         };
         assert_eq!(super::via_in_pad_counts(&board, &[via(5), via(12), via(17)]), (1, 1));
     }
@@ -915,6 +916,7 @@ mod tests {
             net: NetId(1),
             locked: false,
             origin: Origin::Routed,
+            rings: ferroute_board::Rings::Every,
         };
         let vias = [ViaKind::Micro, ViaKind::Through, ViaKind::Micro, ViaKind::Buried].map(via);
         assert_eq!(super::via_kind_counts(&vias), [1, 0, 1, 2]);

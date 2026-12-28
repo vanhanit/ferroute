@@ -168,6 +168,7 @@ pub fn read_ses(ses: &str, board: &Board) -> Result<BoardEdit, DsnError> {
                     net: id,
                     locked: false,
                     origin: Origin::Routed,
+                    rings: ferroute_board::Rings::Every,
                 });
             }
         }

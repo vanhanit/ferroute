@@ -856,6 +856,7 @@ fn via_of(ctx: &Ctx<'_>, net: NetId, at: Point, v: SVia) -> Via {
         net,
         locked: false,
         origin: Origin::Routed,
+        rings: ferroute_board::Rings::Every,
     }
 }
 
@@ -1001,6 +1002,7 @@ pub fn realize(ctx: &Ctx<'_>, space: &mut Space<'_>, conns: &[Conn]) -> Realised
                     net: c.net,
                     locked: false,
                     origin: Origin::Routed,
+                    rings: ferroute_board::Rings::Every,
                 };
                 if space.via_ok(&via, &[term.at]) {
                     st.conn_vias[ci].push(space.add_via(&via));

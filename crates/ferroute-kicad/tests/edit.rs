@@ -71,6 +71,7 @@ fn demo_edit(b: &Board) -> BoardEdit {
             net: sda,
             locked: false,
             origin: Origin::Routed,
+            rings: ferroute_board::Rings::Every,
         }],
     }
 }
@@ -315,6 +316,7 @@ fn legacy_numeric_dialect_edit() {
             net: vcc,
             locked: false,
             origin: Origin::Routed,
+            rings: ferroute_board::Rings::Every,
         }],
     };
     let mut doc = kb.doc;
@@ -449,6 +451,7 @@ fn via_in_pad_edit(b: &Board) -> BoardEdit {
         net,
         locked: false,
         origin: Origin::Routed,
+        rings: ferroute_board::Rings::Every,
     };
     let pad = b
         .pad_ids()

@@ -62,6 +62,7 @@ pub fn island_vias(board: &Board, refilled: &[bool], nets: &[NetId]) -> Vec<Via>
                     net,
                     locked: false,
                     origin: Origin::Routed,
+                    rings: ferroute_board::Rings::Every,
                 };
                 via_legal(&statics, &Dynamic::default(), &via, &[], None).then_some((to, via))
             });

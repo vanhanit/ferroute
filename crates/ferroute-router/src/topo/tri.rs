@@ -422,6 +422,7 @@ fn via_sites(
                 net: NetId::NONE,
                 locked: false,
                 origin: Origin::Routed,
+                rings: ferroute_board::Rings::Every,
             };
             if space.via_ok(&v, &[]) {
                 free = LayerSet(free.0 | LayerSet::single(l).0);

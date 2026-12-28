@@ -61,6 +61,7 @@ pub fn capacitor_drops(board: &Board, refilled: &[bool], cfg: &AuditConfig) -> V
             net,
             locked: false,
             origin: Origin::Routed,
+            rings: ferroute_board::Rings::Every,
         };
         let track = |start: Point, end: Point| Track {
             start,

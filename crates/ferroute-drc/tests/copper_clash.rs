@@ -32,6 +32,7 @@ fn random_board(seed: u64) -> Board {
                 net,
                 locked: false,
                 origin,
+                rings: ferroute_board::Rings::Every,
             });
             continue;
         }

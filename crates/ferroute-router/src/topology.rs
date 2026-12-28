@@ -1136,6 +1136,7 @@ mod tests {
             locked: false,
             origin: Origin::Routed,
             kind: ViaKind::default(),
+            rings: ferroute_board::Rings::Every,
         };
         let far = Point::new(c.x, a.y - mm(3));
         let edit = BoardEdit {
@@ -1242,6 +1243,7 @@ mod tests {
                 locked: false,
                 origin: Origin::Routed,
                 kind: ferroute_board::ViaKind::default(),
+                rings: ferroute_board::Rings::Every,
             }],
             ..BoardEdit::default()
         };

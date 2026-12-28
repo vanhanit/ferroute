@@ -78,6 +78,7 @@ pub fn emit(
         net,
         locked: false,
         origin: Origin::Routed,
+        rings: ferroute_board::Rings::Every,
     };
     // A lattice via of the kind and span its layer change resolved to.
     let lattice = |s: &ViaSite| {

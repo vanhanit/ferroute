@@ -21,7 +21,7 @@
 pub use ferroute_board::custom::Severity;
 use ferroute_board::custom::{ConstraintKind, ItemCtx, ItemType};
 use ferroute_board::{
-    Board, FootprintId, LayerId, LayerSet, NetId, Origin, PadId, Side, Via, ViaKind,
+    Board, FootprintId, LayerId, LayerSet, NetId, Origin, PadId, Rings, Side, Via, ViaKind,
 };
 use ferroute_geom::{Coord, Hull, Point, Rect};
 use rayon::prelude::*;
@@ -273,6 +273,63 @@ pub fn copper_items(board: &Board) -> Vec<CopperItem> {
     v
 }
 
+/// [`copper_items`] without the rings that KiCad leaves out ([`Rings::Used`]). Not for the
+/// router: new copper of the net brings a ring back.
+#[must_use]
+pub fn existing_copper(board: &Board) -> Vec<CopperItem> {
+    let mut items = copper_items(board);
+    let thin: Vec<(usize, LayerSet)> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(i, it)| match rings_of(board, it.item) {
+            Rings::Used { keep } => Some((i, keep)),
+            Rings::Every => None,
+        })
+        .collect();
+    if thin.is_empty() {
+        return items;
+    }
+    let boxes: Vec<Rect> = items.iter().map(|it| it.bbox).collect();
+    let grid = BucketGrid::new(&boxes, 2_000_000);
+    let fills = zones::fill_polys(board);
+    let rings: Vec<(usize, LayerSet)> = thin
+        .into_par_iter()
+        .map(|(i, keep)| {
+            let it = &items[i];
+            let mut layers = LayerSet(keep.0 & it.layers.0);
+            for k in grid.query(it.bbox, &boxes) {
+                let o = &items[k as usize];
+                // A ring alone brings no other ring back.
+                let meets = o.net == it.net
+                    && o.item != it.item
+                    && rings_of(board, o.item) == Rings::Every
+                    && o.hull.clearance_violated(&it.hull, 1);
+                if meets {
+                    layers.0 |= it.layers.0 & o.layers.0;
+                }
+            }
+            for f in fills.iter().filter(|f| f.net == it.net && it.layers.contains(f.layer)) {
+                if !layers.contains(f.layer) && f.index.contains(it.bbox.center()) {
+                    layers = layers.with(f.layer);
+                }
+            }
+            (i, layers)
+        })
+        .collect();
+    for (i, layers) in rings {
+        items[i].layers = layers;
+    }
+    items
+}
+
+fn rings_of(board: &Board, item: ItemRef) -> Rings {
+    match item {
+        ItemRef::Via(i) => board.vias[i as usize].rings,
+        ItemRef::Pad(p) => board.pad(p).rings,
+        _ => Rings::Every,
+    }
+}
+
 /// Uniform bucket grid over bounding boxes; yields each candidate pair exactly once.
 #[derive(Debug)]
 pub struct BucketGrid {
@@ -438,7 +495,7 @@ fn first_common_layer(a: LayerSet, b: LayerSet) -> Option<LayerId> {
 /// Runs the full DRC.
 #[must_use]
 pub fn check(board: &Board, cfg: &DrcConfig) -> DrcReport {
-    let items = copper_items(board);
+    let items = existing_copper(board);
     let mut violations = Vec::new();
     let r = &board.rules;
     let max_req = max_copper_clearance(board)
@@ -1029,7 +1086,8 @@ fn check_sizes(board: &Board) -> Vec<Violation> {
         width_check(ItemRef::Arc(idx(i)), t.start, t.width, t.net, t.layer, t.origin);
     }
     for (i, v) in board.vias.iter().enumerate() {
-        let mut ctx = ItemCtx::new(v.net, ItemType::Via);
+        let hull = v.hull();
+        let mut ctx = ItemCtx::new(v.net, ItemType::Via).shaped(&hull);
         if let Some(l) = v.layers.iter().next() {
             ctx = ctx.on(l);
         }

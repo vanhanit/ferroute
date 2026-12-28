@@ -45,6 +45,7 @@ pub fn return_vias(board: &Board, refilled: &[bool], cfg: &AuditConfig) -> Vec<V
             net,
             locked: false,
             origin: Origin::Routed,
+            rings: ferroute_board::Rings::Every,
         }
     };
     // Which open changes (by index) each legal place serves.

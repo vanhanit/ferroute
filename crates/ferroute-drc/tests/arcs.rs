@@ -250,6 +250,7 @@ fn net_lengths_include_the_vias_the_net_uses() {
         net: a,
         locked: false,
         origin: Origin::Routed,
+        rings: ferroute_board::Rings::Every,
     };
     board.vias.extend([via(6), via(9)]);
     let full = board.stackup.board_thickness;

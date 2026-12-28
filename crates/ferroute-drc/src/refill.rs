@@ -22,7 +22,7 @@
 //! change are not reported. The function is pure and deterministic.
 
 use crate::connectivity::CONTACT_TOLERANCE;
-use crate::{BucketGrid, CopperItem, ItemRef, copper_items};
+use crate::{BucketGrid, CopperItem, ItemRef, existing_copper};
 use ferroute_board::{Board, IslandRemoval, LayerId, NetId, PadConnection, Zone, ZoneFill};
 use ferroute_geom::boolean::{
     ANY_SWEEPS, Region, SAFETY_NM, bridge, circumscribed, difference, intersection, offset,
@@ -89,7 +89,7 @@ pub fn refill_zones(board: &Board) -> Refill {
     if board.zones.iter().all(Zone::is_unfilled) {
         return out;
     }
-    let items = copper_items(board);
+    let items = crate::zones::pour_obstacles(board);
     let boxes: Vec<Rect> = items.iter().map(|it| it.bbox).collect();
     let grid = BucketGrid::new(&boxes, 2_000_000);
     for (zi, zone) in board.zones.iter().enumerate() {
@@ -505,7 +505,7 @@ fn components(
 /// (within `clearance + min_thickness` of two or more groups). Deterministic.
 #[must_use]
 pub fn pour_splits(board: &Board, refill: &Refill) -> Vec<PourSplit> {
-    let items = copper_items(board);
+    let items = existing_copper(board);
     let mut nets: Vec<NetId> =
         refill.fills.iter().map(|(zi, _)| board.zones[*zi as usize].net).collect();
     nets.sort_unstable();

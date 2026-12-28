@@ -57,6 +57,7 @@ fn rich_board() -> Board {
         net: sda,
         locked: false,
         origin: Origin::Existing,
+        rings: ferroute_board::Rings::Every,
     });
     b.outline.holes.push(Polygon::new(vec![
         Point::new(mm(110.0), mm(125.0)),
@@ -80,6 +81,7 @@ fn rich_board() -> Board {
         thermal_gap: None,
         thermal_bridge_width: None,
         clearance: None,
+        rings: ferroute_board::Rings::Every,
     });
     b.footprints[j1.idx()].pads.push(pid);
     b.keepouts.push(ferroute_board::Keepout {

@@ -1600,6 +1600,7 @@ mod tests {
             net: n,
             locked: false,
             origin: Origin::Routed,
+            rings: ferroute_board::Rings::Every,
         }];
         let edit = BoardEdit { new_tracks: tracks, new_vias: vias, ..BoardEdit::default() };
         let out = straighten(&base, &edit);
@@ -1630,6 +1631,7 @@ mod tests {
             net: n,
             locked: false,
             origin: Origin::Routed,
+            rings: ferroute_board::Rings::Every,
         }];
         let edit = BoardEdit { new_tracks: tracks, new_vias: vias, ..BoardEdit::default() };
         let jogs = |e: &BoardEdit| {
@@ -1667,6 +1669,7 @@ mod tests {
             net: n,
             locked: false,
             origin: Origin::Routed,
+            rings: ferroute_board::Rings::Every,
         };
         let edit = BoardEdit {
             new_tracks: tracks,

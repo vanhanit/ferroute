@@ -37,6 +37,7 @@ fn fixture_edit() -> (ferroute_board::Board, BoardEdit, ferroute_kicad::KicadDoc
             net,
             locked: false,
             origin: Origin::Routed,
+            rings: ferroute_board::Rings::Every,
         }],
         ..BoardEdit::default()
     };

@@ -4,7 +4,7 @@
 mod common;
 
 use common::{load, mm};
-use ferroute_board::{BoardEdit, LayerId, LayerSet, NetId, Origin, Via, ViaKind};
+use ferroute_board::{BoardEdit, LayerId, LayerSet, NetId, Origin, Rings, Via, ViaKind};
 use ferroute_geom::Point;
 use ferroute_kicad::{ReadOptions, read_board};
 
@@ -18,6 +18,7 @@ fn via(x: f64, kind: ViaKind, layers: LayerSet, net: NetId, d: f64, drill: f64) 
         net,
         locked: false,
         origin: Origin::Routed,
+        rings: ferroute_board::Rings::Every,
     }
 }
 
@@ -78,4 +79,24 @@ fn existing_vias_keep_their_kind_and_bytes() {
     let after = read_board(&text, &ReadOptions::default()).unwrap();
     assert!(after.board.vias.iter().all(|v| v.kind == ViaKind::Through));
     assert_eq!(after.doc.to_kicad_string(), text);
+}
+
+#[test]
+fn removed_rings_are_read() {
+    let kb = load("bga_planes.kicad_pcb");
+    let mut doc = kb.doc;
+    let new = via(10.0, ViaKind::Through, LayerSet::all(4), NetId(1), 0.6, 0.3);
+    let edit = BoardEdit { new_vias: vec![new], ..BoardEdit::default() };
+    doc.apply_edit(&kb.board, &edit, 7).unwrap();
+    let text = doc.to_kicad_string();
+    let rings = |more: &str| {
+        let k = text.rfind("(via").unwrap();
+        let text = format!("{}(via {more} {}", &text[..k], &text[k + 4..]);
+        read_board(&text, &ReadOptions::default()).unwrap().board.vias.last().unwrap().rings
+    };
+    let used = |bits| Rings::Used { keep: LayerSet(bits) };
+    assert_eq!(rings("(remove_unused_layers no)"), Rings::Every);
+    assert_eq!(rings("(remove_unused_layers yes) (keep_end_layers yes)"), used(0b1001));
+    let zones = r#"(remove_unused_layers yes) (zone_layer_connections "In1.Cu")"#;
+    assert_eq!(rings(zones), used(0b0010));
 }
