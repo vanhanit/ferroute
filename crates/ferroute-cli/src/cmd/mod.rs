@@ -21,13 +21,27 @@ use std::process::ExitCode;
 /// Loads a board file (and its sibling `.kicad_pro`), printing reader warnings.
 pub fn load(path: &Path) -> Result<KicadBoard> {
     let kb = read_board_file(path).with_context(|| format!("reading {}", path.display()))?;
-    for w in &kb.warnings {
+    for w in counted(&kb.warnings) {
         tracing::warn!("{}: {w}", path.display());
     }
     for w in &kb.rules_warnings {
         eprintln!("rules warning: {w}");
     }
     Ok(kb)
+}
+
+/// Each message once, in the order of first appearance, with how often it came.
+fn counted(messages: &[String]) -> Vec<String> {
+    let mut seen: Vec<(&str, usize)> = Vec::new();
+    for m in messages {
+        match seen.iter_mut().find(|(s, _)| s == m) {
+            Some((_, n)) => *n += 1,
+            None => seen.push((m, 1)),
+        }
+    }
+    let line =
+        |(m, n): (&str, usize)| if n == 1 { m.to_owned() } else { format!("{m} ({n} times)") };
+    seen.into_iter().map(line).collect()
 }
 
 /// Writes `text` to stdout (the CLI's only stdout channel).
@@ -162,6 +176,12 @@ pub fn quality_line(q: &ferroute_drc::quality::QualitySummary) -> String {
 mod tests {
     use super::*;
     use ferroute_drc::dfm::DfmKind;
+
+    #[test]
+    fn a_repeated_warning_is_printed_once_with_its_count() {
+        let m = ["b", "a", "b", "b"].map(String::from);
+        assert_eq!(counted(&m), ["b (3 times)", "a"]);
+    }
 
     #[test]
     fn many_equal_dfm_issues_share_a_line() {
