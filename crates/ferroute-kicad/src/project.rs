@@ -49,14 +49,19 @@ fn class_pair_rules(
 
 use ferroute_board::glob;
 
+/// How much one of KiCad's checks matters in this project.
+fn severity(project: &Value, check: &str) -> Severity {
+    project
+        .pointer("/board/design_settings/rule_severities")
+        .and_then(|s| s.get(check)?.as_str())
+        .and_then(Severity::from_keyword)
+        .unwrap_or_default()
+}
+
 /// What the project makes of copper of two nets in one solder-mask opening.
 pub(crate) fn mask_bridge_severity(json: Option<&str>) -> Severity {
     let v: Option<Value> = json.and_then(|j| serde_json::from_str(j).ok());
-    v.as_ref()
-        .and_then(|v| v.pointer("/board/design_settings/rule_severities/solder_mask_bridge"))
-        .and_then(Value::as_str)
-        .and_then(Severity::from_keyword)
-        .unwrap_or_default()
+    v.map_or_else(Severity::default, |v| severity(&v, "solder_mask_bridge"))
 }
 
 /// Fills `board.rules` (net classes, board-level minima) and each net's class from the
@@ -114,6 +119,9 @@ pub fn read_project_rules(json: &str, board: &mut Board) -> Result<(), KicadErro
         if let Some(x) = mm_field(rules, "min_microvia_drill") {
             r.min_microvia_drill = x;
         }
+    }
+    if severity(&v, "starved_thermal").is_suppressed() {
+        board.rules.min_resolved_spokes = 0;
     }
 
     let Some(ns) = root.get("net_settings").and_then(Value::as_object) else {

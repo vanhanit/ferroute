@@ -326,6 +326,21 @@ fn project_min_resolved_spokes_reads_and_roundtrips() {
     assert_eq!(again.rules.min_resolved_spokes, 3);
 }
 
+/// Who switches KiCad's check for starved reliefs off needs no spoke.
+#[test]
+fn a_project_that_ignores_starved_reliefs_needs_no_spokes() {
+    let spokes = |severity: &str| {
+        let mut b = read("").board;
+        let json = format!(
+            r#"{{"board": {{"design_settings": {{"rules": {{"min_resolved_spokes": 3}},
+                "rule_severities": {{"starved_thermal": "{severity}"}}}}}}}}"#
+        );
+        read_project_rules(&json, &mut b).unwrap();
+        b.rules.min_resolved_spokes
+    };
+    assert_eq!((spokes("error"), spokes("ignore")), (3, 0));
+}
+
 #[test]
 fn project_via_height_in_lengths_reads_and_roundtrips() {
     let mut b = read("").board;
