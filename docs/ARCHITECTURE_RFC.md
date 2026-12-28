@@ -557,7 +557,13 @@ distance dominates Chebyshev distance. ∎
 The reservation plan (`ferroute_router::plan`) picks the smallest integers ρ with
 `(max(ρa, ρb) + 1)·p ≥ D(a, b)` for every element-kind pair (track/track, via/track,
 via/via including hole clearance); a separate net-independent *hole channel* guarantees
-hole-to-hole spacing even between vias of the same net. Fixed obstacles are handled by
+hole-to-hole spacing even between vias of the same net.
+
+Where rules keep a group of net classes farther from another group than from its own members
+(1.5 mm between USB and all else), `D` for that pair would widen the rings against everyone.
+Such groups (at most four) get a second set of rings each, reserved by both sides and
+compared only between them; the theorem holds for each set on its own, and the ordinary
+rings then need only the clearances that are left. Fixed obstacles are handled by
 exact legality, stubs by their reservation radius, and the oracle checks everything again.
 
 ---

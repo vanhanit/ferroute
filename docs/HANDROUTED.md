@@ -90,6 +90,16 @@ against KiCad's DRC, found:
 One-Air-Max shows five more solder-mask bridges than by hand. Its mask is opened along high-current
 traces that the full rip-up removes; the ground pour then fills the space under the openings.
 
+## Fewest nets give way
+
+When a negotiation stalls, the nets in conflict that give way are now a greedy vertex cover of
+the conflict graph (`router::giveway`), and the first window stages are short so that the pours are
+cut again sooner. Seed 1, two threads, limit 1200 s, open connections in KiCad before → after:
+video 499 → 87 (KiCad's list ends at 499), Coldfire 17 → 4, CM5 Minima 22 → 18, One-Air-Max 5 → 6,
+Tiny Tapeout 48–51 → 47 (seed 2: 51 → 64), mixer 0 → 0, StickHub 16 → 20 (seeds 2 and 3: 20 → 22,
+16 → 20), RoyalBlue 45 → 52. The first routing is better on all of them, but on the small boards the
+windows after it end worse, so it applies above 300 connections only.
+
 ## Tried without gain
 
 * Coupling more of StickHub's USB pairs: from the pads of its 45°-turned hub (2 instead of 1
