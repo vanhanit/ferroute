@@ -43,6 +43,34 @@ fn tell(stop: Arc<AtomicBool>) {
         while !stop.load(Ordering::Relaxed) {
             std::thread::sleep(LOOK);
         }
-        eprintln!("stopping: writing the best board so far (once more to quit at once)");
+        tell_now();
     });
+}
+
+/// Tells the user about the first signal, if there was one and nobody has yet: a run may end
+/// before the waiting thread looks again.
+pub fn tell_now() {
+    static TOLD: AtomicBool = AtomicBool::new(false);
+    if due(&requested(), &TOLD) {
+        eprintln!("stopping: writing the best board so far (once more to quit at once)");
+    }
+}
+
+/// `true` once, and only after the signal.
+fn due(stop: &AtomicBool, told: &AtomicBool) -> bool {
+    stop.load(Ordering::Relaxed) && !told.swap(true, Ordering::Relaxed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_signal_is_told_once_and_not_before_it_came() {
+        let (stop, told) = (AtomicBool::new(false), AtomicBool::new(false));
+        assert!(!due(&stop, &told));
+        stop.store(true, Ordering::Relaxed);
+        assert!(due(&stop, &told));
+        assert!(!due(&stop, &told));
+    }
 }

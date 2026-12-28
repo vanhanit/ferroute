@@ -606,6 +606,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
     } else {
         (run_pipeline(&rip.board, &cfg).context("routing")?, Vec::new())
     };
+    crate::stop::tell_now();
     let used_seed = seed_table.iter().min_by_key(|s| s.rank_key()).map_or(a.seed, |s| s.seed);
     if !res.metrics.drc_clean {
         bail!(
