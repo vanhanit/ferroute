@@ -3,7 +3,7 @@
 //!
 //! Supported: `(version N)`, `(rule NAME (condition "..") (layer ..) (severity ..)
 //! (constraint TYPE (min ..) (max ..) (opt ..)))` for clearance, track_width,
-//! via_diameter, hole_size, hole_to_hole, hole_clearance, edge_clearance, annular_width, diff_pair_gap,
+//! via_diameter, hole_size, hole_to_hole, hole_clearance, edge_clearance, annular_width, diff_pair_gap, diff_pair_uncoupled,
 //! length and skew. Conditions: `A.`/`B.` `NetClass`, `NetName`, `Type`, `Layer` compared
 //! with `==`/`!=` (KiCad `*`/`?` wildcards), `memberOfFootprint`, `inDiffPair`, `hasNetclass`,
 //! and the places `intersectsCourtyard` / `intersectsArea` / `enclosedByArea` (also the old
@@ -396,6 +396,16 @@ impl Parser {
                 }
             }
         }
+        if let (Some(Tok::Ident(a)), Some(op @ (Tok::Eq | Tok::Ne)), Some(Tok::Ident(b))) =
+            (self.t.get(start), self.t.get(start + 1), self.t.get(start + 2))
+            && let (Some((sa, Field::Layer)), Some((sb, Field::Layer))) = (field(a), field(b))
+            && sa != sb
+            && matches!(self.t.get(start + 3), None | Some(Tok::And | Tok::Or | Tok::RParen))
+        {
+            let same = *op == Tok::Eq;
+            self.i = start + 3;
+            return if same { Cond::SameLayer } else { Cond::Not(Box::new(Cond::SameLayer)) };
+        }
         self.skip_term(start)
     }
 }
@@ -539,6 +549,19 @@ mod tests {
             d.rules[0].condition,
             Cond::InDiffPair { side: RuleSide::A, pattern: "ETH_UPLINK_?D".into() }
         );
+    }
+
+    #[test]
+    fn a_common_layer_can_be_asked_for() {
+        let rule =
+            |c| format!("(rule r (condition \"{c}\") (constraint diff_pair_uncoupled (max 5mm)))");
+        let d = parse_dru(&rule("A.Layer == B.Layer")).unwrap();
+        assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+        assert_eq!(d.rules[0].condition, Cond::SameLayer);
+        let max = d.rules[0].limits(ConstraintKind::DiffPairUncoupled).unwrap().max;
+        assert_eq!(max, Some(5_000_000));
+        let d = parse_dru(&rule("B.Layer != A.Layer")).unwrap();
+        assert_eq!(d.rules[0].condition, Cond::Not(Box::new(Cond::SameLayer)));
     }
 
     #[test]

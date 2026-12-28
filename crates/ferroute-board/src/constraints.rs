@@ -1091,6 +1091,14 @@ pub fn resolve(board: &mut Board) -> Vec<String> {
             board.rules.diff_pair_skew_for_net(board, n),
         );
         board.diff_pairs[k].skew_max = crate::autopair::tighter(board.diff_pairs[k].skew_max, skew);
+        // A limit in the pair's own rule goes first.
+        if board.diff_pairs[k].max_uncoupled.is_none()
+            && let Some((max, severity)) = board.rules.uncoupled_limit(board, p, n)
+        {
+            let pair = &mut board.diff_pairs[k];
+            pair.max_uncoupled = Some(max);
+            pair.route_uncoupled |= severity != crate::custom::Severity::Error;
+        }
     }
     let confined = crate::regions::confine_clearances(board);
     let raised = board.rules.raised_clearances(board, confined);
@@ -1746,6 +1754,7 @@ mod tests {
             net: n,
             locked: false,
             origin: crate::Origin::Routed,
+            rings: crate::Rings::Every,
         });
     }
 

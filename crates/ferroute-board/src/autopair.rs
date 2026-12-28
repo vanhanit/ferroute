@@ -13,6 +13,7 @@
 //! the default (net-class clearance, no width), which is reported as such. The gap is
 //! never below the clearance between the two ([`Board::clearance_between`]) or a `.kicad_dru` `diff_pair_gap`.
 
+use crate::custom::Severity;
 use crate::pairs::DiffPair;
 use crate::{Board, NetId};
 use ferroute_geom::Coord;
@@ -137,14 +138,15 @@ pub fn resolve_auto_pairs(board: &mut Board) -> Vec<String> {
             board.rules.diff_pair_skew_for_net(board, c.p),
             board.rules.diff_pair_skew_for_net(board, c.n),
         );
+        let uncoupled = board.rules.uncoupled_limit(board, c.p, c.n);
         found.push(DiffPair {
             p: c.p,
             n: c.n,
             gap,
             width,
-            max_uncoupled: None,
+            max_uncoupled: uncoupled.map(|(max, _)| max),
             skew_max,
-            route_uncoupled: false,
+            route_uncoupled: uncoupled.is_some_and(|(_, s)| s != Severity::Error),
             zdiff_mohm: None,
         });
     }
@@ -356,8 +358,37 @@ mod tests {
     }
 
     #[test]
+    fn dru_uncoupled_rule_sets_the_auto_pair_limit() {
+        use crate::custom::{Cond, ConstraintKind, CustomRule, LayerFilter, Limits};
+        let rule = |max, severity, layer| CustomRule {
+            name: "uncoupled".into(),
+            condition: Cond::True,
+            layer,
+            constraints: vec![(
+                ConstraintKind::DiffPairUncoupled,
+                Limits { max: Some(max), ..Limits::default() },
+            )],
+            severity,
+        };
+        let mut b = board(&["X+", "X-"]);
+        let mut limit = |r| {
+            b.rules.custom.push(r);
+            resolve_auto_pairs(&mut b);
+            (b.auto_pairs[0].max_uncoupled, b.auto_pairs[0].route_uncoupled)
+        };
+        // An error leaves the pair open rather than break the rule, a warning does not.
+        assert_eq!(limit(rule(2_000_000, Severity::Error, None)), (Some(2_000_000), false));
+        // The last rule that surely applies decides, as in KiCad.
+        assert_eq!(limit(rule(5_000_000, Severity::Warning, None)), (Some(5_000_000), true));
+        // One that holds on some layers can only make it stricter.
+        let outer = Some(LayerFilter::Outer);
+        assert_eq!(limit(rule(9_000_000, Severity::Error, outer)), (Some(5_000_000), false));
+        assert_eq!(limit(rule(1_000_000, Severity::Ignore, None)), (None, false));
+    }
+
+    #[test]
     fn dru_skew_rule_sets_the_auto_pair_skew_limit() {
-        use crate::custom::{Cond, ConstraintKind, CustomRule, Limits, Severity};
+        use crate::custom::{Cond, ConstraintKind, CustomRule, Limits};
         let mut b = board(&["X+", "X-"]);
         resolve_auto_pairs(&mut b);
         assert_eq!(b.auto_pairs[0].skew_max, None);

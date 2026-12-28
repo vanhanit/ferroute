@@ -25,6 +25,7 @@ pub enum ConstraintKind {
     EdgeClearance,
     AnnularWidth,
     DiffPairGap,
+    DiffPairUncoupled,
     Length,
     Skew,
 }
@@ -43,6 +44,7 @@ impl ConstraintKind {
             Self::EdgeClearance => "edge_clearance",
             Self::AnnularWidth => "annular_width",
             Self::DiffPairGap => "diff_pair_gap",
+            Self::DiffPairUncoupled => "diff_pair_uncoupled",
             Self::Length => "length",
             Self::Skew => "skew",
         }
@@ -61,6 +63,7 @@ impl ConstraintKind {
             "edge_clearance" => Self::EdgeClearance,
             "annular_width" => Self::AnnularWidth,
             "diff_pair_gap" => Self::DiffPairGap,
+            "diff_pair_uncoupled" => Self::DiffPairUncoupled,
             "length" => Self::Length,
             "skew" => Self::Skew,
             _ => return None,
@@ -202,6 +205,8 @@ pub enum Cond {
         what: SpatialFn,
         pattern: String,
     },
+    /// `A.Layer == B.Layer`: never true of a via, which has no single layer (as in KiCad).
+    SameLayer,
     /// An expression we cannot evaluate (kept for diagnostics); maybe-matches.
     Unsupported(String),
 }
@@ -470,6 +475,15 @@ impl Cond {
             }
             Self::Not(c) => c.eval(board, a, b).not(),
             Self::Unsupported(_) => Tri::Maybe,
+            Self::SameLayer => b.map_or(Tri::False, |b| {
+                if a.kind == Some(ItemType::Via) || b.kind == Some(ItemType::Via) {
+                    return Tri::False;
+                }
+                match (a.kind.zip(b.kind), a.layer.zip(b.layer)) {
+                    (Some(_), Some((la, lb))) => Tri::from(la == lb),
+                    _ => Tri::Maybe,
+                }
+            }),
             Self::MemberOfFootprint { side, pattern } => {
                 let ctx = match side {
                     RuleSide::A => Some(a),
@@ -979,6 +993,26 @@ impl crate::DesignRules {
         self.bound_for_net(board, ConstraintKind::DiffPairGap, net, None, true).unwrap_or(0)
     }
 
+    /// The `diff_pair_uncoupled` maximum of the pair `p`/`n`, with its severity: the last rule
+    /// that surely applies, or a stricter one that may (say, on one layer only).
+    #[must_use]
+    pub fn uncoupled_limit(&self, board: &Board, p: NetId, n: NetId) -> Option<(Coord, Severity)> {
+        let ctx = |net| ItemCtx::new(net, ItemType::Track);
+        let mut cur: Option<(Coord, Severity)> = None;
+        for r in &self.custom {
+            let Some(max) = r.limits(ConstraintKind::DiffPairUncoupled).and_then(|l| l.max) else {
+                continue;
+            };
+            let holds = r.matches(board, &ctx(p), Some(&ctx(n)));
+            cur = match (holds, cur) {
+                (Tri::False, _) => continue,
+                (Tri::Maybe, Some((m, s))) => Some((m.min(max), s.stricter(r.severity))),
+                _ => Some((max, r.severity)),
+            };
+        }
+        cur.filter(|(_, s)| matches!(s, Severity::Error | Severity::Warning))
+    }
+
     /// Tightest `.kicad_dru` `skew` maximum that may apply to a pair involving `net`.
     #[must_use]
     pub fn diff_pair_skew_for_net(&self, board: &Board, net: NetId) -> Option<Coord> {
@@ -1141,6 +1175,18 @@ mod tests {
         assert_eq!(b.rules.clearance_for_layers(&b, &a, &c, LayerSet(0b11)), mm(2));
         // Two-layer board: layer 1 is the bottom copper layer, also outer.
         assert_eq!(b.rules.clearance_for(&b, &a.on(LayerId(1)), &c.on(LayerId(1))), mm(2));
+    }
+
+    #[test]
+    fn a_via_shares_no_layer_with_anything() {
+        let b = crate::builder::BoardBuilder::new(mm(10), mm(10), 2).build();
+        let on = |kind, l| ItemCtx::new(NetId(1), kind).on(LayerId(l));
+        let eval = |a, o| Cond::SameLayer.eval_commutative(&b, &a, Some(&o));
+        assert_eq!(eval(on(ItemType::Track, 0), on(ItemType::Zone, 0)), Tri::True);
+        assert_eq!(eval(on(ItemType::Track, 0), on(ItemType::Zone, 1)), Tri::False);
+        assert_eq!(eval(on(ItemType::Via, 0), on(ItemType::Zone, 0)), Tri::False);
+        let unknown = ItemCtx::new(NetId(1), ItemType::Zone);
+        assert_eq!(eval(on(ItemType::Track, 0), unknown), Tri::Maybe);
     }
 
     #[test]
