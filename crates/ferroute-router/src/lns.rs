@@ -20,7 +20,9 @@ use crate::blockers::Way;
 use crate::detour;
 use crate::plan::default_pitch;
 use crate::{RouteError, RouteOutcome, RouterConfig, prepare, route_prepared_if, splitmix64};
-use ferroute_board::{ArcTrack, Board, BoardEdit, LayerSet, NetId, Origin, PadId, Track, Via};
+use ferroute_board::{
+    ArcTrack, Board, BoardEdit, LayerId, LayerSet, NetId, Origin, PadId, Track, Via,
+};
 use ferroute_drc::electrical::return_path_um;
 use ferroute_drc::{DrcConfig, check, quality};
 use ferroute_geom::rng::Rng;
@@ -28,6 +30,7 @@ use ferroute_geom::{Coord, Hull, Point, Rect};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+use std::hash::{Hash, Hasher};
 
 /// Large-neighbourhood-search settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1016,6 +1019,52 @@ fn without_crossing(
     (out, gone)
 }
 
+/// What the local re-routes of a window search came to that were refused.
+#[derive(Clone, Default)]
+pub(crate) struct Aside {
+    /// Results worth going on from, latest last.
+    pub results: Vec<Accepted>,
+    /// The re-routes made ([`redo_key`]). The same one again has the same result.
+    done: BTreeSet<u64>,
+}
+
+impl Aside {
+    /// Adds what `other` has beyond a copy of `self` without results.
+    pub fn extend(&mut self, other: Self) {
+        self.results.extend(other.results);
+        self.done.extend(other.done);
+    }
+
+    /// A copy for a search beside this one.
+    pub fn beside(&self) -> Self {
+        Self { results: Vec::new(), done: self.done.clone() }
+    }
+}
+
+/// Stands for a local re-route: the copper that stays, in any order, and what is routed how.
+/// (Two different ones with one key would only cost an attempt.)
+fn redo_key(left: &BoardEdit, sub: &RouterConfig, tries: &[Vec<NetId>]) -> u64 {
+    let on = |l: LayerId| LayerSet::single(l).0;
+    let mut copper: Vec<(NetId, u64, [Coord; 8])> = Vec::new();
+    for t in &left.new_tracks {
+        let (a, b) = (t.start, t.end);
+        copper.push((t.net, on(t.layer), [a.x, a.y, b.x, b.y, t.width, 0, 0, 0]));
+    }
+    for t in &left.new_arcs {
+        let (a, m, b) = (t.start, t.mid, t.end);
+        copper.push((t.net, on(t.layer), [a.x, a.y, b.x, b.y, t.width, m.x, m.y, 1]));
+    }
+    for v in &left.new_vias {
+        copper.push((v.net, v.layers.0, [v.pos.x, v.pos.y, v.diameter, v.drill, 0, 0, 0, 2]));
+    }
+    copper.sort_unstable();
+    let mut h = rustc_hash::FxHasher::default();
+    copper.hash(&mut h);
+    let how = (sub.split_pitch, sub.all_round, sub.side_entries, sub.off_centre_ends);
+    (&sub.nets, sub.area, tries, how, sub.exposed_via_pad).hash(&mut h);
+    h.finish()
+}
+
 /// Re-routes the branches of `hood` that `crossing` hits together with the open connection
 /// there, all other copper being fixed: [`replan_with`] for [`LnsConfig::window_local`]. New
 /// traces may join what is left of their nets. Under [`Accept::Cheaper`] the cheapest of the
@@ -1029,7 +1078,7 @@ pub(crate) fn replan_local(
     tries: &[Vec<NetId>],
     crossing: &Crossing,
     mode: Accept,
-    mut side: Option<&mut Vec<Accepted>>,
+    mut side: Option<&mut Aside>,
 ) -> Result<Option<Accepted>, RouteError> {
     let Accepted { out: cur, metrics: cur_m, gate: cur_gate } = now;
     let hood = coupled_free(board, cur, hood);
@@ -1049,6 +1098,9 @@ pub(crate) fn replan_local(
         batch: None,
         ..cfg.clone()
     };
+    if side.as_deref_mut().is_some_and(|s| !s.done.insert(redo_key(&left, &sub, tries))) {
+        return Ok(None);
+    }
     let prep = prepare(&fixed, &sub)?;
     let eval = |order: &Vec<NetId>| -> Result<Option<Accepted>, RouteError> {
         let with = |new: &BoardEdit| {
@@ -1088,7 +1140,7 @@ pub(crate) fn replan_local(
             return Ok(Some(acc));
         }
         if let Some(side) = side.as_deref_mut() {
-            side.push(acc);
+            side.results.push(acc);
         }
     }
     Ok(None)
@@ -1593,6 +1645,35 @@ pub(crate) fn refresh_stats(board: &Board, out: &mut RouteOutcome, m: &Metrics) 
 #[cfg(test)]
 mod tests {
     use super::Figures;
+
+    /// The same local re-route is made once per search, in whatever order the copper is listed.
+    #[test]
+    fn a_local_re_route_is_made_once() {
+        use super::{Accept, Accepted, Aside, Crossing, gate, measure, replan_local};
+        use crate::{RouterConfig, route};
+        use ferroute_board::builder::{BoardBuilder, mm, pt10};
+        let mut b = BoardBuilder::new(mm(30), mm(40), 2);
+        let (na, nb) = (b.net("A"), b.net("B"));
+        b.smd2("R1", pt10(100, 100), 0.0, na, nb);
+        b.smd2("R2", pt10(150, 300), 90.0, nb, na);
+        let board = b.build();
+        let cfg = RouterConfig::default();
+        let out = route(&board, &cfg).unwrap();
+        let metrics = measure(&board, &out.edit, &out.failed);
+        let mut now = Accepted { metrics, gate: gate(&board, &out.edit).unwrap(), out };
+        assert_eq!(now.gate.missing, 0);
+        let mut aside = Aside::default();
+        let crossing = Crossing::Window(board.outline.outer.bbox().unwrap());
+        for made in [1, 1, 2] {
+            let hood = if made == 1 { vec![na, nb] } else { vec![na] };
+            let (mode, side) = (Accept::Sideways { up: 0 }, Some(&mut aside));
+            let tries = std::slice::from_ref(&hood);
+            let gain = replan_local(&board, &cfg, &now, &hood, tries, &crossing, mode, side);
+            assert!(gain.unwrap().is_none());
+            assert_eq!(aside.results.len(), made);
+            now.out.edit.new_tracks.reverse();
+        }
+    }
 
     /// Two two-pad nets 20 mm apart, each routed straight in one routing and with a
     /// U-detour in the other: the crossover takes each net's straight copper, which beats

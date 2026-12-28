@@ -43,8 +43,8 @@
 
 use crate::blockers::{Pitch, Way, probe};
 use crate::lns::{
-    Accept, Accepted, Crossing, Gate, LnsConfig, centre, copper_boxes, coupled_free, fixed_board,
-    gate, measure, merged, refresh_stats, replan_local, replan_topo, replan_with,
+    Accept, Accepted, Aside, Crossing, Gate, LnsConfig, centre, copper_boxes, coupled_free,
+    fixed_board, gate, measure, merged, refresh_stats, replan_local, replan_topo, replan_with,
 };
 use crate::plan::default_pitch;
 use crate::{RouteError, RouteOutcome, RouterConfig};
@@ -210,7 +210,7 @@ fn search(
         board,
         cfg,
         start: Instant::now(),
-        aside: Vec::new(),
+        aside: Aside::default(),
         weight: BTreeMap::new(),
         moved: BTreeSet::new(),
         ways: BTreeMap::new(),
@@ -225,9 +225,10 @@ fn search(
     let mut run = best.out.stats.lns_rounds_run;
     while moves > 0 && best.gate.missing > 0 && !search.over_time() {
         // The latest of those with the fewest connections open.
-        let latest = search.aside.iter().enumerate().rev().min_by_key(|(_, a)| a.gate.missing);
+        let latest =
+            search.aside.results.iter().enumerate().rev().min_by_key(|(_, a)| a.gate.missing);
         let Some(at) = latest.map(|(i, _)| i) else { break };
-        let mut next = search.aside.remove(at);
+        let mut next = search.aside.results.remove(at);
         if next.gate.missing > best.gate.missing + lc.sideways().up() {
             continue;
         }
@@ -279,7 +280,7 @@ struct Search<'a> {
     cfg: &'a RouterConfig,
     start: Instant,
     /// Refused re-routes that left as many connections open, latest last.
-    aside: Vec<Accepted>,
+    aside: Aside,
     /// How often moving a net's traces out of the way gained nothing.
     weight: BTreeMap<NetId, u32>,
     /// Connections and the nets moved out of their way so far.
@@ -380,7 +381,7 @@ impl Search<'_> {
                 .par_iter()
                 .map(|conn| {
                     let mut t = Tried {
-                        search: Self { aside: Vec::new(), ..self.clone() },
+                        search: Self { aside: self.aside.beside(), ..self.clone() },
                         keys: keys.clone(),
                         attempts,
                         gain: None,
@@ -473,7 +474,6 @@ impl Search<'_> {
             let t_try = Instant::now();
             let tries = orders(board, conn.net, &coupled_free(board, &cur.out, &hood));
             let mut aside = (lc.window_sideways + lc.window_detours > 0).then_some(&mut self.aside);
-            let side = aside.as_deref_mut();
             let mut acc = if lc.window_local {
                 replan_local(
                     board,
@@ -483,13 +483,17 @@ impl Search<'_> {
                     &tries,
                     &Crossing::Window(window),
                     lc.sideways(),
-                    side,
+                    aside.as_deref_mut(),
                 )?
             } else {
-                replan_with(board, wcfg, cur, &hood, &tries, Accept::Completion, side)?
+                {
+                    let side = aside.as_deref_mut().map(|a| &mut a.results);
+                    replan_with(board, wcfg, cur, &hood, &tries, Accept::Completion, side)?
+                }
             };
             if acc.is_none() && cfg.topo.windows && !lc.window_local {
-                acc = replan_topo(board, wcfg, cur, &hood, conn.net, aside)?;
+                acc =
+                    replan_topo(board, wcfg, cur, &hood, conn.net, aside.map(|a| &mut a.results))?;
             }
             tracing::info!(
                 net = conn.net.0,
