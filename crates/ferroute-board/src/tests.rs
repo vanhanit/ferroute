@@ -237,3 +237,39 @@ fn test_pads_are_single_net_pads_named_tp_or_from_a_test_point_library() {
     assert!(!board.is_test_pad(first(e)), "two pads");
     assert!(!board.is_test_pad(first(r)), "resistor");
 }
+
+/// 1.5 mm between the class ISO and all others raises ISO, but its own nets stay close.
+#[test]
+fn a_rule_between_two_groups_leaves_each_group_its_own_clearance() {
+    use crate::custom::{
+        CmpOp, Cond, ConstraintKind, CustomRule, Field, Limits, RuleSide, Severity,
+    };
+    let mut b = crate::builder::BoardBuilder::new(20_000_000, 20_000_000, 2);
+    let iso = [b.net("I1"), b.net("I2")];
+    let sig = [b.net("S1"), b.net("S2"), b.net("S3")];
+    let mut board = b.build();
+    let class = NetClass { name: "ISO".into(), clearance: 300_000, ..NetClass::default() };
+    board.rules.classes.push(class);
+    for n in iso {
+        board.nets[n.idx()].class = 1;
+    }
+    let is = |side| Cond::Cmp { side, field: Field::NetClass, op: CmpOp::Eq, value: "ISO".into() };
+    board.rules.custom = vec![CustomRule {
+        name: "isolation".into(),
+        condition: Cond::And(vec![is(RuleSide::A), Cond::Not(Box::new(is(RuleSide::B)))]),
+        layer: None,
+        constraints: vec![(
+            ConstraintKind::Clearance,
+            Limits { min: Some(1_500_000), ..Limits::default() },
+        )],
+        severity: Severity::Error,
+    }];
+    let usual = board.rules.classes[0].clearance;
+    for _ in 0..2 {
+        crate::constraints::resolve(&mut board);
+        assert_eq!(board.clearance_between(iso[0], iso[1]), 300_000);
+        assert_eq!(board.clearance_between(sig[0], sig[1]), usual);
+        assert_eq!(board.clearance_between(sig[0], iso[1]), 1_500_000);
+        assert_eq!(board.clearance_between(iso[0], sig[2]), 1_500_000);
+    }
+}

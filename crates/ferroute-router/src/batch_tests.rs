@@ -162,6 +162,7 @@ fn ctx<'a>(x: &'a Instance, o: &'a Offsets) -> Ctx<'a> {
         own_nodes: &x.own_nodes,
         own_edges: &x.own_edges,
         hole_occ: &x.hole,
+        apart: &[],
         hist: &x.hist,
         pres_fac: x.pres,
         costs: x.costs,

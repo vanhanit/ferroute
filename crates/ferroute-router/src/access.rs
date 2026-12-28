@@ -48,12 +48,14 @@ pub struct Stub {
     pub layer: LayerId,
     /// Lattice nodes reserved by the stub (same grid layer).
     pub reserved: Vec<NodeIdx>,
+    /// Per group of [`Plan::apart`] its net is in: the nodes it reserves against the other side.
+    pub apart: Vec<(usize, Vec<NodeIdx>)>,
     /// The lattice node the stub connects to (its terminal).
     pub node: NodeIdx,
     pub net: NetId,
-    /// Track half-width and net-class clearance of the stub copper.
+    /// Track half-width of the stub copper, and its net class.
     pub radius: Coord,
-    pub clearance: Coord,
+    pub class: usize,
     /// Pad the stub serves and its entry direction (first leg, centre → outside).
     pub pad: PadId,
     pub dir: Dir8,
@@ -173,7 +175,7 @@ pub fn pad_terminals(
             first_false(span, |k| contains_eroded(&hull, c + Point::new(k * ux, k * uy), r)) - 1
         })
         .collect();
-    let reach = stub_reach(plan, cp, obs.rules.hole_clearance);
+    let hole = obs.rules.hole_clearance;
     // (length, segments, dir index, node, layer, path)
     // (kink, length, bend, direction index, node, grid layer, polyline)
     type Cand = (bool, u64, u8, usize, NodeIdx, u32, Vec<Point>, bool);
@@ -275,20 +277,8 @@ pub fn pad_terminals(
         if path.len() == 3 {
             segs.push(Segment::new(path[1], path[2]));
         }
-        let mut reserved = Vec::new();
-        for &spine in &segs {
-            if let Some((a0, b0, a1, b1)) = grid.index_range(spine.bbox().inflate(reach)) {
-                for j in b0..=b1 {
-                    for i in a0..=a1 {
-                        if point_segment_dist_lt(grid.pos_ij(i, j), spine, reach) {
-                            reserved.push(grid.idx(i, j, l));
-                        }
-                    }
-                }
-            }
-        }
-        reserved.sort_unstable();
-        reserved.dedup();
+        let (reserved, apart) =
+            reserve_round(plan, cp, |o| around(grid, l, &segs, stub_reach(plan, cp, o, hole)));
         let id = u32::try_from(stubs.len()).unwrap_or(u32::MAX);
         let (keepout_nodes, keepout_edges) = stub_keepout(grid, l, n, &segs, r);
         stubs.push(Stub {
@@ -307,7 +297,8 @@ pub fn pad_terminals(
             node: n,
             net,
             radius: r,
-            clearance: cp.geom.clearance,
+            class: usize::from(cp.geom.class),
+            apart,
             pad,
             dir: Dir8::from_delta(dirs[di].0, dirs[di].1).unwrap_or(Dir8::E),
         });
@@ -461,7 +452,7 @@ fn beside_the_middle(
     let inside = |q: Point| hull.clearance_violated(&Hull::disk(q, 0), 0);
     let bb = hull.bbox();
     let span = bb.width().max(bb.height()) + 1;
-    let reach = stub_reach(plan, cp, obs.rules.hole_clearance);
+    let hole = obs.rules.hole_clearance;
     let Some((i0, j0, i1, j1)) = grid.index_range(bb.inflate(3 * grid.pitch)) else { return };
     let legal = |path: &[Point], layer: LayerId| {
         path.windows(2).all(|w| {
@@ -538,21 +529,8 @@ fn beside_the_middle(
         }
         added += 1;
         let segs: Vec<Segment> = path.windows(2).map(|w| Segment::new(w[0], w[1])).collect();
-        let mut reserved = Vec::new();
-        for spine in &segs {
-            let Some((a0, b0, a1, b1)) = grid.index_range(spine.bbox().inflate(reach)) else {
-                continue;
-            };
-            for j in b0..=b1 {
-                for i in a0..=a1 {
-                    if point_segment_dist_lt(grid.pos_ij(i, j), *spine, reach) {
-                        reserved.push(grid.idx(i, j, l));
-                    }
-                }
-            }
-        }
-        reserved.sort_unstable();
-        reserved.dedup();
+        let (reserved, apart) =
+            reserve_round(plan, cp, |o| around(grid, l, &segs, stub_reach(plan, cp, o, hole)));
         let (keepout_nodes, keepout_edges) = stub_keepout(grid, l, n, &segs, r);
         let heading = Dir8::from_vector(path[path.len() - 2] - grid.pos(n));
         out.push(Terminal { node: n, stub: u32::try_from(stubs.len()).ok(), heading });
@@ -563,7 +541,8 @@ fn beside_the_middle(
             node: n,
             net,
             radius: r,
-            clearance: cp.geom.clearance,
+            class: usize::from(cp.geom.class),
+            apart,
             pad,
             dir: exit,
             keepout_nodes,
@@ -755,25 +734,12 @@ pub fn trace_terminals(
     cands.sort_unstable_by_key(|c| (c.0, c.1, c.4.index()));
     cands.dedup_by_key(|c| c.1);
     cands.truncate(MAX_TAPS);
-    let reach = stub_reach(plan, cp, obs.rules.hole_clearance);
+    let hole = obs.rules.hole_clearance;
     let mut out = Vec::new();
     for (_, node, path, l, dir) in cands {
         let segs: Vec<Segment> = path.windows(2).map(|w| Segment::new(w[0], w[1])).collect();
-        let mut reserved = Vec::new();
-        for &seg in &segs {
-            let Some((a0, b0, a1, b1)) = grid.index_range(seg.bbox().inflate(reach)) else {
-                continue;
-            };
-            for j in b0..=b1 {
-                for i in a0..=a1 {
-                    if point_segment_dist_lt(grid.pos_ij(i, j), seg, reach) {
-                        reserved.push(grid.idx(i, j, l));
-                    }
-                }
-            }
-        }
-        reserved.sort_unstable();
-        reserved.dedup();
+        let (reserved, apart) =
+            reserve_round(plan, cp, |o| around(grid, l, &segs, stub_reach(plan, cp, o, hole)));
         let (keepout_nodes, keepout_edges) = stub_keepout(grid, l, node, &segs, r);
         let id = u32::try_from(stubs.len()).unwrap_or(u32::MAX);
         let (bend, kink) = stub_shape(&path, grid.pitch);
@@ -785,7 +751,8 @@ pub fn trace_terminals(
             node,
             net,
             radius: r,
-            clearance: cp.geom.clearance,
+            class: usize::from(cp.geom.class),
+            apart,
             pad,
             dir,
             keepout_nodes,
@@ -837,7 +804,7 @@ pub fn via_terminals(
     {
         return Vec::new();
     }
-    let reach = via_reach(plan, cp, obs.rules.hole_clearance, obs.rules.effective_hole_to_hole());
+    let (hole, h2h) = (obs.rules.hole_clearance, obs.rules.effective_hole_to_hole());
     let Some((i0, j0, i1, j1)) = grid.index_range(hull.bbox().inflate(3 * grid.pitch)) else {
         return Vec::new();
     };
@@ -880,34 +847,17 @@ pub fn via_terminals(
         }
         per_layer[l as usize] += 1;
         // Via copper is on every layer; the stub track only on layer `l`.
-        let mut reserved = Vec::new();
-        let via_spine = Segment::new(c, c);
-        if let Some((a0, b0, a1, b1)) = grid.index_range(via_spine.bbox().inflate(reach)) {
-            for lay in 0..grid.nl() {
-                for j in b0..=b1 {
-                    for i in a0..=a1 {
-                        if point_segment_dist_lt(grid.pos_ij(i, j), via_spine, reach) {
-                            reserved.push(grid.idx(i, j, lay));
-                        }
-                    }
-                }
-            }
-        }
         let segs: Vec<Segment> = path.windows(2).map(|w| Segment::new(w[0], w[1])).collect();
-        let track_reach = stub_reach(plan, cp, obs.rules.hole_clearance);
-        for &spine in &segs {
-            if let Some((a0, b0, a1, b1)) = grid.index_range(spine.bbox().inflate(track_reach)) {
-                for j in b0..=b1 {
-                    for i in a0..=a1 {
-                        if point_segment_dist_lt(grid.pos_ij(i, j), spine, track_reach) {
-                            reserved.push(grid.idx(i, j, l));
-                        }
-                    }
-                }
-            }
-        }
-        reserved.sort_unstable();
-        reserved.dedup();
+        let (reserved, apart) = reserve_round(plan, cp, |o| {
+            let reach = via_reach(plan, cp, o, hole, h2h);
+            let mut nodes: Vec<NodeIdx> = (0..grid.nl())
+                .flat_map(|lay| around(grid, lay, &[Segment::new(c, c)], reach))
+                .collect();
+            nodes.extend(around(grid, l, &segs, stub_reach(plan, cp, o, hole)));
+            nodes.sort_unstable();
+            nodes.dedup();
+            nodes
+        });
         let (keepout_nodes, keepout_edges) = stub_keepout(grid, l, n, &segs, r);
         let id = u32::try_from(stubs.len()).unwrap_or(u32::MAX);
         let dir = Dir8::from_vector(path[1] - path[0]).unwrap_or(Dir8::E);
@@ -928,7 +878,8 @@ pub fn via_terminals(
             node: n,
             net,
             radius: r,
-            clearance: cp.geom.clearance,
+            class: usize::from(cp.geom.class),
+            apart,
             pad,
             dir,
         });
@@ -937,16 +888,64 @@ pub fn via_terminals(
     out
 }
 
+/// Lattice nodes on grid layer `l` closer than `reach` to one of `segs`, sorted.
+fn around(grid: &Grid, l: u32, segs: &[Segment], reach: Coord) -> Vec<NodeIdx> {
+    let mut out = Vec::new();
+    for &seg in segs {
+        let Some((a0, b0, a1, b1)) = grid.index_range(seg.bbox().inflate(reach)) else {
+            continue;
+        };
+        for j in b0..=b1 {
+            for i in a0..=a1 {
+                if point_segment_dist_lt(grid.pos_ij(i, j), seg, reach) {
+                    out.push(grid.idx(i, j, l));
+                }
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// What a break-out of class `cp` reserves ([`Stub::reserved`], [`Stub::apart`]); `nodes`
+/// are those unsafe for nets of the given classes.
+fn reserve_round(
+    plan: &Plan,
+    cp: &ClassPlan,
+    nodes: impl Fn(&[usize]) -> Vec<NodeIdx>,
+) -> (Vec<NodeIdx>, Vec<(usize, Vec<NodeIdx>)>) {
+    let me = usize::from(cp.geom.class);
+    let of = |keep: &dyn Fn(usize) -> bool| -> Vec<usize> {
+        (0..plan.classes.len()).filter(|&o| keep(o)).collect()
+    };
+    let usual = nodes(&of(&|o| !plan.apart(me, o)));
+    let apart = plan
+        .apart
+        .iter()
+        .enumerate()
+        .filter(|(_, g)| g.side[me].is_some())
+        .map(|(k, g)| (k, nodes(&of(&|o| g.parts(me, o)))))
+        .collect();
+    (usual, apart)
+}
+
 /// Radius around a via-in-pad centre inside which other nets' lattice nodes would be
-/// unsafe: the larger of its track-copper and via-copper / drill separation.
-fn via_reach(plan: &Plan, cp: &ClassPlan, hole_clearance: Coord, hole_to_hole: Coord) -> Coord {
+/// unsafe (those of the classes `others`): the larger of its track-copper and via-copper / drill separation.
+fn via_reach(
+    plan: &Plan,
+    cp: &ClassPlan,
+    others: &[usize],
+    hole_clearance: Coord,
+    hole_to_hole: Coord,
+) -> Coord {
     let g = &cp.geom;
     #[allow(clippy::cast_possible_truncation)]
     let half_diag = (plan.pitch as f64 * std::f64::consts::FRAC_1_SQRT_2).ceil() as Coord;
-    plan.classes
+    others
         .iter()
-        .map(|o| {
-            let c = o.geom.clearance.max(g.clearance);
+        .map(|&k| {
+            let (o, c) = (&plan.classes[k], plan.clearance(usize::from(g.class), k));
             let track = g.via_radius + o.geom.track_radius + c + half_diag;
             let via = (g.via_radius + o.geom.via_radius + c)
                 .max(g.via_drill / 2 + o.geom.via_radius + hole_clearance)
@@ -1068,17 +1067,17 @@ pub fn pad_interior_nodes(board: &Board, grid: &Grid) -> Vec<NodeIdx> {
     v
 }
 
-/// Radius around a stub's outside copper inside which other nets' lattice nodes would be
-/// unsafe. Track elements need half a lattice diagonal of slack (their edges run between
+/// Radius around a stub's outside copper inside which lattice nodes of nets of the classes
+/// `others` would be unsafe. Track elements need half a lattice diagonal of slack (their edges run between
 /// nodes); vias sit exactly on nodes and need none.
-fn stub_reach(plan: &Plan, cp: &ClassPlan, hole_clearance: Coord) -> Coord {
+fn stub_reach(plan: &Plan, cp: &ClassPlan, others: &[usize], hole_clearance: Coord) -> Coord {
     let r = cp.geom.track_radius;
     #[allow(clippy::cast_possible_truncation)]
     let half_diag = (plan.pitch as f64 * std::f64::consts::FRAC_1_SQRT_2).ceil() as Coord;
-    plan.classes
+    others
         .iter()
-        .map(|o| {
-            let c = o.geom.clearance.max(cp.geom.clearance);
+        .map(|&k| {
+            let (o, c) = (&plan.classes[k], plan.clearance(usize::from(cp.geom.class), k));
             let track = r + o.geom.track_radius + c + half_diag;
             let via = r + (o.geom.via_radius + c).max(o.geom.via_drill / 2 + hole_clearance);
             track.max(via)
@@ -1092,7 +1091,7 @@ fn stub_reach(plan: &Plan, cp: &ClassPlan, hole_clearance: Coord) -> Coord {
 /// Returned as an adjacency list indexed by stub id. Negotiation treats a conflicting
 /// pair like a shared resource, so at most one of the two can be used.
 #[must_use]
-pub fn stub_conflicts(stubs: &[Stub]) -> Vec<Vec<u32>> {
+pub fn stub_conflicts(stubs: &[Stub], plan: &Plan) -> Vec<Vec<u32>> {
     let hulls: Vec<Vec<Hull>> = stubs
         .iter()
         .map(|s| s.path.windows(2).map(|w| Hull::capsule(w[0], w[1], s.radius)).collect())
@@ -1100,7 +1099,8 @@ pub fn stub_conflicts(stubs: &[Stub]) -> Vec<Vec<u32>> {
     // A via-in-pad stub also owns a through via at its first point (on every layer).
     let vias: Vec<Option<Hull>> =
         stubs.iter().map(|s| s.is_via().then(|| Hull::disk(s.path[0], s.via_radius))).collect();
-    let reach = stubs.iter().map(|s| s.clearance).max().unwrap_or(0) + 1;
+    let widest = |s: &Stub| (0..plan.classes.len()).map(|o| plan.clearance(s.class, o)).max();
+    let reach = stubs.iter().filter_map(widest).max().unwrap_or(0) + 1;
     let boxes: Vec<ferroute_geom::Rect> = hulls
         .iter()
         .zip(&vias)
@@ -1120,7 +1120,7 @@ pub fn stub_conflicts(stubs: &[Stub]) -> Vec<Vec<u32>> {
         if sa.net == sb.net {
             continue;
         }
-        let c = sa.clearance.max(sb.clearance);
+        let c = plan.clearance(sa.class, sb.class);
         let (ha, hb) = (&hulls[a as usize], &hulls[b as usize]);
         let (va, vb) = (&vias[a as usize], &vias[b as usize]);
         let same_layer = sa.layer == sb.layer
@@ -1243,7 +1243,8 @@ mod tests {
             node,
             net: NetId(net),
             radius: 50,
-            clearance: 100,
+            class: 0,
+            apart: Vec::new(),
             pad: PadId(pad),
             dir: Dir8::E,
             keepout_nodes: Vec::new(),

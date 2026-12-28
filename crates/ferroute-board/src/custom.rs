@@ -962,6 +962,57 @@ impl crate::DesignRules {
             .fold(self.class_of(board, net).clearance.max(self.min_clearance), Coord::max)
     }
 
+    /// The pairs of classes that may come closer than the larger of their clearances
+    /// ([`Self::closer`]): a clearance rule raised one of them, but none of the rules is about
+    /// copper of these two. Asks for all nets where rules tell nets of one class apart.
+    pub(crate) fn closer_classes(&self, board: &Board) -> BTreeMap<u16, BTreeMap<u16, Coord>> {
+        let rules: Vec<(&CustomRule, Coord)> = self
+            .custom
+            .iter()
+            .filter_map(|r| Some((r, r.limits(ConstraintKind::Clearance)?.min?)))
+            .collect();
+        let mut out: BTreeMap<u16, BTreeMap<u16, Coord>> = BTreeMap::new();
+        if rules.is_empty() {
+            return out;
+        }
+        let mut nets: BTreeMap<u16, Vec<NetId>> = BTreeMap::new();
+        for (i, n) in board.nets.iter().enumerate().skip(1) {
+            nets.entry(n.class).or_default().push(NetId(u32::try_from(i).unwrap_or(u32::MAX)));
+        }
+        let by_net = self.clearance_varies_by_net();
+        // Two nets stand for a class whose nets the rules treat alike.
+        let some = |c: &u16| -> &[NetId] {
+            let all = &nets[c][..];
+            if by_net { all } else { &all[..all.len().min(2)] }
+        };
+        let of = |c: u16| self.classes.get(usize::from(c)).unwrap_or(&self.classes[0]).clearance;
+        let filed = |c: u16| self.file_class_of(board, nets[&c][0]).clearance;
+        let ctx = |n| ItemCtx { net: Some(n), ..ItemCtx::UNKNOWN };
+        for (&a, &b) in nets.keys().flat_map(|a| nets.range(a..).map(move |(b, _)| (a, b))) {
+            let most = of(a).max(of(b));
+            let mut need = self.min_clearance.max(filed(a)).max(filed(b));
+            if need >= most {
+                continue;
+            }
+            'nets: for &x in some(&a) {
+                for &y in some(&b).iter().filter(|&&y| y != x) {
+                    for &(r, v) in &rules {
+                        if v > need && r.matches(board, &ctx(x), Some(&ctx(y))) != Tri::False {
+                            need = v;
+                        }
+                    }
+                    if need >= most {
+                        break 'nets;
+                    }
+                }
+            }
+            if need < most {
+                out.entry(a).or_default().insert(b, need);
+            }
+        }
+        out
+    }
+
     /// Conservative minimum track width of `net` imposed by custom rules (0 when none).
     #[must_use]
     pub fn min_width_for_net(&self, board: &Board, net: NetId) -> Coord {

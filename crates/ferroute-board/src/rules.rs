@@ -95,6 +95,11 @@ pub struct DesignRules {
     /// Classes made by [`crate::constraints::resolve`] → the class each came from.
     #[serde(default)]
     pub derived_from: std::collections::BTreeMap<u16, u16>,
+    /// What two classes keep between them where that is less than the larger of their two
+    /// clearances (`[a][b]` with `a <= b`): a rule between two groups of nets raised one of
+    /// them, but says nothing about these two. Set by [`crate::constraints::resolve`].
+    #[serde(default)]
+    pub closer: std::collections::BTreeMap<u16, std::collections::BTreeMap<u16, Coord>>,
     /// Spokes a thermal relief needs (KiCad `min_resolved_spokes`, default 2).
     #[serde(default = "default_min_resolved_spokes")]
     pub min_resolved_spokes: u32,
@@ -126,6 +131,7 @@ impl Default for DesignRules {
             custom: Vec::new(),
             disallow: Vec::new(),
             derived_from: std::collections::BTreeMap::new(),
+            closer: std::collections::BTreeMap::new(),
             min_resolved_spokes: default_min_resolved_spokes(),
             length_counts_vias: false,
         }
@@ -138,6 +144,17 @@ impl DesignRules {
     pub fn class_of<'a>(&'a self, board: &Board, net: NetId) -> &'a NetClass {
         let idx = board.nets.get(net.idx()).map_or(0, |n| usize::from(n.class));
         self.classes.get(idx).unwrap_or(&self.classes[0])
+    }
+
+    /// The clearance between copper of nets of the classes `a` and `b`: the larger of the two,
+    /// unless they may come [closer](Self::closer).
+    #[must_use]
+    pub fn class_clearance(&self, a: u16, b: u16) -> Coord {
+        let of = |c: u16| self.classes.get(usize::from(c)).unwrap_or(&self.classes[0]).clearance;
+        self.closer
+            .get(&a.min(b))
+            .and_then(|m| m.get(&a.max(b)).copied())
+            .unwrap_or_else(|| of(a).max(of(b)))
     }
 
     /// The class `net` has in the project file (see [`Self::derived_from`]).

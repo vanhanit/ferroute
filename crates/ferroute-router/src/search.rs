@@ -25,6 +25,18 @@ pub struct Costs {
 /// Inclusive planar index box `(i0, j0, i1, j1)`.
 pub type IBox = (u32, u32, u32, u32);
 
+/// Occupancy of the nets that this one keeps farther from than from the rest
+/// ([`crate::plan::Apart`]).
+#[derive(Copy, Clone, Debug)]
+pub struct ApartView<'a> {
+    /// Rings those nets hold against this one, and their copper.
+    pub occ: &'a [u16],
+    pub nb: &'a [u16],
+    /// This net's rings against them, without its usual ones (tracks, vias).
+    pub k_offs: &'a [(i32, i32)],
+    pub rv_offs: &'a [(i32, i32)],
+}
+
 /// Read-only search context (shared across parallel searches in a batch).
 #[derive(Debug)]
 pub struct Ctx<'a> {
@@ -40,6 +52,8 @@ pub struct Ctx<'a> {
     pub own_nodes: &'a rustc_hash::FxHashSet<NodeIdx>,
     pub own_edges: &'a rustc_hash::FxHashSet<(NodeIdx, NodeIdx)>,
     pub hole_occ: &'a [u16],
+    /// Nets it keeps farther from. The batched search does without.
+    pub apart: &'a [ApartView<'a>],
     pub hist: &'a [f32],
     pub pres_fac: f32,
     pub costs: Costs,
@@ -109,6 +123,42 @@ impl Ctx<'_> {
         }
         let c = g.idx(i, j, l) as usize;
         s += u32::from(self.occ[c]) + u32::from(self.sextra[c]);
+        #[allow(clippy::cast_precision_loss)]
+        let f = s as f32;
+        f
+    }
+
+    /// Congestion at `(i, j, l)` with the nets that keep [apart](ApartView), given their
+    /// arrays and the ring of the net itself.
+    fn sum_apart<'o>(
+        &self,
+        i: u32,
+        j: u32,
+        l: u32,
+        rings: impl Iterator<Item = (&'o ApartView<'o>, &'o Offs<'o>)>,
+    ) -> f32 {
+        let g = self.grid;
+        let c = g.idx(i, j, l) as usize;
+        let mut s = 0u32;
+        for (a, o) in rings {
+            s += u32::from(a.occ[c]);
+            if o.interior(g, i, j) {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let at = |d: &i64| u32::from(a.nb[(c as i64 + d) as usize]);
+                s += o.lin.iter().map(at).sum::<u32>();
+            } else {
+                for &(di, dj) in o.list {
+                    let x = u32::try_from(i64::from(i) + i64::from(di));
+                    let y = u32::try_from(i64::from(j) + i64::from(dj));
+                    if let (Ok(x), Ok(y)) = (x, y)
+                        && x < g.nx
+                        && y < g.ny
+                    {
+                        s += u32::from(a.nb[g.idx(x, y, l) as usize]);
+                    }
+                }
+            }
+        }
         #[allow(clippy::cast_precision_loss)]
         let f = s as f32;
         f
@@ -507,6 +557,17 @@ fn astar_in(
     let k_offs = Offs::new(ctx.k_offs, g.nx);
     let rv_offs = Offs::new(ctx.rv_offs, g.nx);
     let rh_offs = Offs::new(ctx.rh_offs, g.nx);
+    let apart: Vec<(Offs<'_>, Offs<'_>)> =
+        ctx.apart.iter().map(|a| (Offs::new(a.k_offs, g.nx), Offs::new(a.rv_offs, g.nx))).collect();
+    let rings = || ctx.apart.iter().zip(&apart);
+    let track_cong = |i, j, l| {
+        ctx.sum_occ_fast(&k_offs, i, j, l)
+            + ctx.sum_apart(i, j, l, rings().map(|(a, (k, _))| (a, k)))
+    };
+    let via_cong = |i, j, l| {
+        ctx.sum_occ_fast(&rv_offs, i, j, l)
+            + ctx.sum_apart(i, j, l, rings().map(|(a, (_, rv))| (a, rv)))
+    };
     let has_own = !ctx.own_nodes.is_empty() || !ctx.own_edges.is_empty();
     while let Some(packed) = heap.pop() {
         let sx = (packed & 0xffff_ffff) as usize;
@@ -611,7 +672,7 @@ fn astar_in(
                 bend += costs.via_turn;
             }
             if !recs[lm].has_cong {
-                recs[lm].cong = ctx.sum_occ_fast(&k_offs, mi, mj, l);
+                recs[lm].cong = track_cong(mi, mj, l);
                 recs[lm].has_cong = true;
             }
             let mut cong = recs[lm].cong;
@@ -619,6 +680,9 @@ fn astar_in(
                 let s1 = g.idx(mi, j, l);
                 let s2 = g.idx(i, mj, l);
                 cong += f32::from(ctx.occ[s1 as usize]) + f32::from(ctx.occ[s2 as usize]);
+                for a in ctx.apart {
+                    cong += f32::from(a.occ[s1 as usize]) + f32::from(a.occ[s2 as usize]);
+                }
                 std::f32::consts::SQRT_2
             } else {
                 1.0
@@ -659,7 +723,7 @@ fn astar_in(
                 };
                 let mut cong = hole;
                 for x in lo..=hi {
-                    cong += ctx.sum_occ_fast(&rv_offs, i, j, x);
+                    cong += via_cong(i, j, x);
                 }
                 let lm = ((ll * h + (j - j0)) * w + (i - i0)) as usize * gap + (gap - 1);
                 touch(recs, lm);
@@ -688,7 +752,7 @@ fn astar_in(
             if vstamp[col] != generation {
                 let mut cong = ctx.sum_hole_fast(&rh_offs, i, j);
                 for ll in 0..nl {
-                    cong += ctx.sum_occ_fast(&rv_offs, i, j, ll);
+                    cong += via_cong(i, j, ll);
                 }
                 vstamp[col] = generation;
                 vcong[col] = cong;
@@ -818,6 +882,7 @@ mod tests {
             own_nodes: &none_nodes,
             own_edges: &none_edges,
             hole_occ: &zeros_plane,
+            apart: &[],
             hist: &hist,
             pres_fac: 1.0,
             costs: base(),

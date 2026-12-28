@@ -1184,6 +1184,7 @@ pub fn resolve(board: &mut Board) -> Vec<String> {
             *made.entry((from, sizes)).or_insert_with(|| board.rules.derive_class(derived, from));
     }
     split_classes_by_keepouts(board);
+    board.rules.closer = board.rules.closer_classes(board);
     notes
 }
 

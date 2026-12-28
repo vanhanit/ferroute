@@ -52,9 +52,9 @@ pub const fn merge(state: u32, net: NetId) -> u32 {
 /// Kind of fixed obstacle.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ObsKind {
-    /// Copper of `net`; `clearance` is the obstacle's own net-class clearance. `own` is what a
-    /// pad asks for by itself, whatever the rules say.
-    Copper { clearance: Coord, own: Option<Coord>, pad: bool },
+    /// Copper of `net`, whose class is `class`. `own` is what a pad asks for by itself,
+    /// whatever the rules say.
+    Copper { class: u16, own: Option<Coord>, pad: bool },
     /// A drilled hole (pad drill or via drill). `h2h` is the hole-to-hole distance a via
     /// drill (net unknown, so conservative under custom rules) needs from it.
     Hole { h2h: Coord },
@@ -141,8 +141,10 @@ pub struct FillObs {
     pub index: PolyIndex<'static>,
     pub layer: LayerId,
     pub net: NetId,
-    /// Required gap to other-net copper: the zone clearance or the net class, the larger.
+    /// The zone's own clearance; copper keeps what its class and `class` ask for if larger.
     pub clearance: Coord,
+    /// Class of the fill's net.
+    pub class: u16,
     /// Pads this copper ties together (a net tie; empty for a pour): net and shape.
     pub tied: Vec<(NetId, Hull)>,
 }
@@ -326,6 +328,23 @@ pub struct ClassGeom {
     pub class: u16,
 }
 
+/// [`DesignRules::closer`] as a table over both classes (`Coord::MAX`: not closer); empty
+/// when no classes come closer.
+fn closer_table(rules: &DesignRules) -> Vec<Coord> {
+    if rules.closer.is_empty() {
+        return Vec::new();
+    }
+    let n = rules.classes.len();
+    let mut out = vec![Coord::MAX; n * n];
+    for (&a, m) in &rules.closer {
+        for (&b, &c) in m {
+            out[usize::from(a) * n + usize::from(b)] = c;
+            out[usize::from(b) * n + usize::from(a)] = c;
+        }
+    }
+    out
+}
+
 /// Copper, edges and fills near a place on one layer ([`Obstacles::beside`]).
 struct Beside {
     items: Vec<u32>,
@@ -352,6 +371,8 @@ pub struct Obstacles {
     outline_outer: PolyIndex<'static>,
     outline_holes: Vec<PolyIndex<'static>>,
     pub rules: DesignRules,
+    /// [`closer_table`] of `rules`.
+    closer: Vec<Coord>,
     /// Largest clearance-type requirement of any obstacle (for query inflation).
     pub reach: Coord,
     /// Largest clearance a pad asks for by itself.
@@ -364,7 +385,7 @@ impl Obstacles {
     #[must_use]
     pub fn from_board(board: &Board) -> Self {
         let all = board.all_layers();
-        let class_c = |net: NetId| board.rules.class_of(board, net).clearance;
+        let class_of = |net: NetId| board.nets.get(net.idx()).map_or(0, |n| n.class);
         // Hole-to-hole needed between a new via and an existing hole (custom rules apply
         // per pair; the new via's net is not known here, so it is a maybe-match).
         let h2h = |net: NetId, kind: ItemType| {
@@ -387,7 +408,7 @@ impl Obstacles {
                     layers: pad.layers,
                     net: pad.net,
                     kind: ObsKind::Copper {
-                        clearance: class_c(pad.net),
+                        class: class_of(pad.net),
                         own: board.own_clearance(id),
                         pad: true,
                     },
@@ -409,7 +430,7 @@ impl Obstacles {
                 hull: t.hull(),
                 layers: LayerSet::single(t.layer),
                 net: t.net,
-                kind: ObsKind::Copper { clearance: class_c(t.net), own: None, pad: false },
+                kind: ObsKind::Copper { class: class_of(t.net), own: None, pad: false },
                 part: None,
             });
         }
@@ -420,7 +441,7 @@ impl Obstacles {
                     hull,
                     layers: LayerSet::single(a.layer),
                     net: a.net,
-                    kind: ObsKind::Copper { clearance: class_c(a.net), own: None, pad: false },
+                    kind: ObsKind::Copper { class: class_of(a.net), own: None, pad: false },
                     part: None,
                 });
             }
@@ -430,7 +451,7 @@ impl Obstacles {
                 hull: v.hull(),
                 layers: v.layers,
                 net: v.net,
-                kind: ObsKind::Copper { clearance: class_c(v.net), own: None, pad: false },
+                kind: ObsKind::Copper { class: class_of(v.net), own: None, pad: false },
                 part: None,
             });
             items.push(Obstacle {
@@ -480,7 +501,8 @@ impl Obstacles {
                 index: PolyIndex::owned(f.poly.clone()),
                 layer: f.layer,
                 net: f.net,
-                clearance: f.clearance.max(class_c(f.net)),
+                clearance: f.clearance,
+                class: class_of(f.net),
                 tied: board
                     .copper_graphic(f.zone)
                     .iter()
@@ -527,8 +549,18 @@ impl Obstacles {
             outline_outer: PolyIndex::owned(board.outline.outer.clone()),
             outline_holes: board.outline.holes.iter().cloned().map(PolyIndex::owned).collect(),
             rules: board.rules.clone(),
+            closer: closer_table(&board.rules),
             reach,
             widest_own: board.max_own_clearance(),
+        }
+    }
+
+    /// The clearance copper of class `cg` keeps from copper of class `other`.
+    fn between(&self, cg: &ClassGeom, other: u16) -> Coord {
+        let (n, o) = (self.rules.classes.len(), usize::from(other));
+        match self.closer.get(usize::from(cg.class) * n + o) {
+            Some(&c) if c != Coord::MAX => c,
+            _ => cg.clearance.max(self.rules.classes[o.min(n - 1)].clearance),
         }
     }
 
@@ -577,11 +609,11 @@ impl Obstacles {
         cg: &ClassGeom,
     ) -> bool {
         let o = &self.items[i];
-        let ObsKind::Copper { clearance, own, .. } = o.kind else { return false };
+        let ObsKind::Copper { class, own, .. } = o.kind else { return false };
         if let Some(own) = own {
             return h.clearance_violated(&o.hull, own);
         }
-        let class = cg.clearance.max(clearance);
+        let class = self.between(cg, class);
         let Some(p) = &self.places else { return h.clearance_violated(&o.hull, class) };
         if !h.clearance_violated(&o.hull, class.max(p.widest)) {
             return false;
@@ -670,7 +702,7 @@ impl Obstacles {
         }
         for &i in beside.fills.iter().filter(|&&i| self.fill_boxes[i as usize].intersects(q)) {
             let f = &self.fills[i as usize];
-            if f.index.hull_violates(h, cg.clearance.max(f.clearance)) {
+            if f.index.hull_violates(h, self.between(cg, f.class).max(f.clearance)) {
                 state = merge(state, f.owner(h));
                 if state == BLOCKED {
                     return BLOCKED;
@@ -789,7 +821,9 @@ impl Obstacles {
             if tie && f.index.hull_violates(&drill, self.rules.hole_clearance) {
                 return BLOCKED;
             }
-            if on_layer && f.index.hull_violates(&copper, cg.clearance.max(f.clearance)) {
+            if on_layer
+                && f.index.hull_violates(&copper, self.between(cg, f.class).max(f.clearance))
+            {
                 state = merge(state, f.owner(&copper));
                 if state == BLOCKED {
                     return BLOCKED;

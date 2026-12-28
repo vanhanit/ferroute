@@ -1132,16 +1132,16 @@ impl Board {
     /// halves of a differential pair a narrower class gap).
     #[must_use]
     pub fn clearance_between(&self, a: NetId, b: NetId) -> Coord {
-        let class = |n| self.rules.class_of(self, n).clearance;
-        // Not where the net's own rules ask for more than its class in the project does.
-        let as_filed = |n| class(n) <= self.rules.file_class_of(self, n).clearance;
+        let class = |n: NetId| self.nets.get(n.idx()).map_or(0, |x| x.class);
+        let need = self.rules.class_clearance(class(a), class(b));
+        // Not where the nets' own rules ask for more than their class in the project does.
+        let filed = |n| self.rules.file_class_of(self, n).clearance;
         if let Some(gap) = self.rules.pair_gap_between(a, b)
-            && as_filed(a)
-            && as_filed(b)
+            && need <= filed(a).max(filed(b))
         {
             return gap;
         }
-        class(a).max(class(b)).max(self.rules.min_clearance)
+        need.max(self.rules.min_clearance)
     }
 
     /// The clearance pad `id` asks for by itself, if any: at least the board's minimum.

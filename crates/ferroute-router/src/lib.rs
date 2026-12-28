@@ -1018,7 +1018,7 @@ pub(crate) fn setup(board: &Board, cfg: &RouterConfig) -> Result<Setup, RouteErr
         cfg.micro_via_factor,
         cfg.span_via_factor,
     );
-    let plan = Plan::with_micro(&board.rules, pitch, vm.policy.micro);
+    let plan = Plan::with_micro(&board.rules, pitch, vm.policy.micro, cfg.batch.is_none());
     if grid.len() > (1 << 26) {
         return Err(RouteError::GridTooLarge(grid.len()));
     }
@@ -1616,8 +1616,16 @@ pub(crate) fn route_prepared_if(
         batch: cfg.batch,
     };
     let t1 = Instant::now();
-    let (routes, nstats) =
-        negotiate(grid, legal, plan, &jobs, &stubs, &access::stub_conflicts(&stubs), &ncfg, &order);
+    let (routes, nstats) = negotiate(
+        grid,
+        legal,
+        plan,
+        &jobs,
+        &stubs,
+        &access::stub_conflicts(&stubs, plan),
+        &ncfg,
+        &order,
+    );
     let negotiation_ms = t1.elapsed().as_secs_f64() * 1e3;
 
     // Emit + final DRC gate.

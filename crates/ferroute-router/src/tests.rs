@@ -295,6 +295,32 @@ fn random_board(seed: u64, n: usize) -> Board {
     b.build()
 }
 
+/// [`random_board`] with every third net in a class that keeps `apart` from all others.
+fn random_board_apart(seed: u64, n: usize, apart: i64) -> Board {
+    use ferroute_board::custom::{
+        CmpOp, Cond, ConstraintKind, CustomRule, Field, Limits, RuleSide, Severity,
+    };
+    let mut board = random_board(seed, n);
+    let class = u16::try_from(board.rules.classes.len()).unwrap();
+    board.rules.classes.push(NetClass { name: "ISO".into(), ..NetClass::default() });
+    for net in board.nets.iter_mut().skip(1).step_by(3) {
+        net.class = class;
+    }
+    let iso = |side| Cond::Cmp { side, field: Field::NetClass, op: CmpOp::Eq, value: "ISO".into() };
+    board.rules.custom = vec![CustomRule {
+        name: "isolation".into(),
+        condition: Cond::And(vec![iso(RuleSide::A), Cond::Not(Box::new(iso(RuleSide::B)))]),
+        layer: None,
+        constraints: vec![(
+            ConstraintKind::Clearance,
+            Limits { min: Some(apart), ..Limits::default() },
+        )],
+        severity: Severity::Error,
+    }];
+    ferroute_board::constraints::resolve(&mut board);
+    board
+}
+
 proptest! {
     #![proptest_config(ProptestConfig {
         cases: std::env::var("FERROUTE_PROP_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(24),
@@ -315,6 +341,27 @@ proptest! {
         let traps = ferroute_drc::quality::acute_angles(&after);
         prop_assert!(traps.is_empty(), "seed {} n {}: acid traps {:?}", seed, n, traps);
         prop_assert_eq!(out.stats.drc_gate_rips, 0);
+    }
+
+    /// So it does with a rule that keeps two groups of nets farther apart than the nets of one
+    /// group, whose rings then count only against the other group.
+    #[test]
+    fn routing_never_breaks_a_clearance_between_groups(
+        seed in 0u64..1_000_000,
+        n in 4usize..16,
+        apart in 300_000i64..1_500_000,
+    ) {
+        let board = random_board_apart(seed, n, apart);
+        for core in [crate::Core::Lattice, crate::Core::Topo] {
+            let cfg = RouterConfig { core, accel: Accel::Cpu, max_iterations: 30, ..RouterConfig::default() };
+            let out = route(&board, &cfg).expect("route");
+            let mut after = board.clone();
+            after.apply(&out.edit);
+            let rep = check(&after, &DrcConfig::default());
+            let introduced: Vec<_> = rep.introduced().cloned().collect();
+            prop_assert!(introduced.is_empty(), "{:?} seed {} n {} apart {}: {:#?}", core, seed, n, apart, introduced);
+            prop_assert_eq!(out.stats.drc_gate_rips, 0);
+        }
     }
 
     /// INV-RULE-1: with random via limits (0, 1 or 2) on some nets, no net ever ends up
