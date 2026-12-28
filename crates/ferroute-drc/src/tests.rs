@@ -292,7 +292,8 @@ fn touching_courtyards_do_not_overlap_but_overlapping_ones_do() {
         check_courtyards(&board).len()
     };
     assert_eq!(place(2_000_000), 0, "shared edge");
-    assert_eq!(place(1_999_999), 1, "1 nm of overlap");
+    assert_eq!(place(1_990_001), 0, "KiCad takes 5 um off each courtyard first");
+    assert_eq!(place(1_990_000), 1, "10 um of overlap");
     assert_eq!(place(3_000_000), 0);
 }
 

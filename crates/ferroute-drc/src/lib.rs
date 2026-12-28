@@ -967,10 +967,9 @@ fn check_disallow(board: &Board, items: &[CopperItem]) -> Vec<Violation> {
     out
 }
 
-/// `true` when the interiors of two courtyards overlap. Courtyards that merely touch
-/// (shared edge or corner) do not count, like KiCad's `courtyards_overlap`. Exact (i128)
-/// separating-axis test for convex polygons; non-convex ones fall back to the inclusive
-/// polygon test (conservative).
+/// `true` when two courtyards overlap for KiCad (`courtyards_overlap`), which moves each of
+/// them in by [`ferroute_board::regions::COURTYARD_DEPTH_NM`] first. An outline too fine for
+/// that counts as drawn, where touching is no overlap if both are convex.
 fn courtyards_overlap(a: &ferroute_geom::Polygon, b: &ferroute_geom::Polygon) -> bool {
     fn convex(p: &ferroute_geom::Polygon) -> bool {
         let n = p.pts.len();
@@ -1004,13 +1003,14 @@ fn courtyards_overlap(a: &ferroute_geom::Polygon, b: &ferroute_geom::Polygon) ->
     if a.pts.len() < 3 || b.pts.len() < 3 {
         return false;
     }
-    if !convex(a) || !convex(b) {
-        // KiCad moves every courtyard in by this much before it compares them.
-        let core =
-            |p: &ferroute_geom::Polygon| p.inset(ferroute_board::regions::COURTYARD_DEPTH_NM);
-        return a.intersects(b) && core(a).zip(core(b)).is_none_or(|(a, b)| a.intersects(&b));
+    if !a.intersects(b) {
+        return false;
     }
-    a.intersects(b) && !separated_by(a, b) && !separated_by(b, a)
+    let core = |p: &ferroute_geom::Polygon| p.inset(ferroute_board::regions::COURTYARD_DEPTH_NM);
+    if let Some((a, b)) = core(a).zip(core(b)) {
+        return a.intersects(&b);
+    }
+    !(convex(a) && convex(b) && (separated_by(a, b) || separated_by(b, a)))
 }
 
 /// Courtyard overlap between footprints on the same side (exact polygon test).

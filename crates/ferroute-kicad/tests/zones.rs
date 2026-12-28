@@ -169,6 +169,17 @@ fn a_stepped_courtyard_keeps_its_shape() {
     };
     assert!(f.courtyard_exact && f.courtyard_local.pts.len() == 6);
     assert_eq!((inside(0.5, 1.5), inside(1.5, 1.5), inside(1.5, 0.5)), (true, false, true));
+    // KiCad closes gaps of up to 0.02 mm; here the last line overshoots its corner.
+    let gap = |mm: &str| {
+        let lines: String = [0, 1, 2, 3, 4].iter().map(|&i| line(i)).collect();
+        let last = format!(r#"(fp_line (start -2 2) (end -2 {mm}) (layer "F.CrtYd"))"#);
+        read(&format!(r#"(footprint "X:Y" (layer "F.Cu") (at 5 5) {lines}{last})"#)).board
+    };
+    for (end, closes) in [("-1.02", true), ("-0.98", true), ("-1.021", false), ("-0.979", false)] {
+        let f = &gap(end).footprints[0];
+        assert_eq!(f.courtyard_exact, closes, "{end}");
+        assert_eq!(f.courtyard_local.pts.len(), if closes { 6 } else { 5 }, "{end}");
+    }
     // An outline that does not close is not known: its hull stands in for it.
     let b = part(&[0, 1, 2, 3, 4]);
     assert!(!b.footprints[0].courtyard_exact);

@@ -757,8 +757,11 @@ fn traces_hull(hull: &Polygon, sides: &[Option<Vec<(Point, Point)>>]) -> bool {
     })
 }
 
+/// Widest gap in a courtyard's outline that KiCad closes (nm).
+const COURTYARD_GAP_NM: Coord = 20_000;
+
 /// The outline that the edges drawn on one side make, where the other side is empty and they
-/// close to one simple ring.
+/// close to one simple ring, gaps of up to [`COURTYARD_GAP_NM`] included.
 fn drawn_ring(sides: &[Option<Vec<(Point, Point)>>; 2]) -> Option<Polygon> {
     let mut left = match sides {
         [Some(a), Some(b)] if b.is_empty() => a.clone(),
@@ -770,9 +773,39 @@ fn drawn_ring(sides: &[Option<Vec<(Point, Point)>>; 2]) -> Option<Polygon> {
     let mut pts = vec![first];
     while at != first {
         pts.push(at);
-        let next = left.iter().position(|&(a, b)| a == at || b == at)?;
+        let near = |p: Point| p.dist(at);
+        #[allow(clippy::cast_precision_loss)]
+        let next = (0..left.len())
+            .min_by(|&i, &j| {
+                let gap = |k: usize| near(left[k].0).min(near(left[k].1));
+                gap(i).total_cmp(&gap(j))
+            })
+            .filter(|&k| near(left[k].0).min(near(left[k].1)) <= COURTYARD_GAP_NM as f64);
+        let Some(next) = next else {
+            #[allow(clippy::cast_precision_loss)]
+            if near(first) <= COURTYARD_GAP_NM as f64 {
+                break;
+            }
+            return None;
+        };
         let (a, b) = left.swap_remove(next);
-        at = if a == at { b } else { a };
+        let (from, to) = if near(a) <= near(b) { (a, b) } else { (b, a) };
+        if from != at {
+            pts.push(from);
+        }
+        at = to;
+    }
+    // Corners on a straight line say nothing, and a line that overshoots its corner turns back.
+    let mut k = 0;
+    while pts.len() > 3 && k < pts.len() {
+        let n = pts.len();
+        let (a, b, c) = (pts[(k + n - 1) % n], pts[k], pts[(k + 1) % n]);
+        if (b - a).cross(c - b) == 0 {
+            pts.remove(k);
+            k = k.saturating_sub(1);
+        } else {
+            k += 1;
+        }
     }
     let ring = Polygon::new(pts);
     let edges: Vec<_> = ring.edges().collect();
