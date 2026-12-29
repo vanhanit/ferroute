@@ -36,8 +36,9 @@ gives 28 mm. The edge decides, not the clock. Below that, short and tidy is enou
 ## DDR memory
 Do it by the controller maker's guide or copy a reference layout with its stack-up; timing budgets differ.
 Typical for DDR3/4: byte lane (DQ, DM, DQS) on one layer with the same vias, DQ within ±0.25-0.5 mm of its DQS
-(count package lengths and via heights), DQS pair within 0.12 mm; address, command and control within ±0.5-1 mm of
-the clock, fly-by with termination to VTT behind the last chip; DQS to clock within the write levelling range. 40-50 ohm
+(Intel asks ±3.5 ps on Agilex 5; match in time and count package lengths and via heights), DQS pair within 0.12 mm;
+no matching from byte to byte; address, command and control within ±1-3 mm of the clock (±20 ps there), fly-by
+with termination to VTT behind the last chip; DQS to clock within the write levelling range. 40-50 ohm
 single, 80-100 diff. Pins inside a byte lane may usually be swapped, not across lanes, and not the ones used for
 levelling. VREF filtered, away from data. Six layers at least; ground on both sides of the data layer or next to it.
 
