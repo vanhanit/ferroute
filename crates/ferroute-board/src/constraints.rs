@@ -1150,7 +1150,9 @@ pub fn resolve(board: &mut Board) -> Vec<String> {
     }
     raise_to_board_minimums(board, &mut notes);
     // Derived classes by origin and sizes: nets that need the same share one.
-    let mut made: BTreeMap<(u16, [Coord; 4], Vec<(u64, Coord)>), u16> = BTreeMap::new();
+    // Class, sizes and widths by layer.
+    type Needs = (u16, [Coord; 4], Vec<(u64, Coord)>);
+    let mut made: BTreeMap<Needs, u16> = BTreeMap::new();
     for i in 1..board.nets.len() {
         let net = NetId(u32::try_from(i).unwrap_or(u32::MAX));
         if !board.rules.custom.is_empty() {
