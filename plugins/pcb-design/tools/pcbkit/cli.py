@@ -26,6 +26,7 @@ HELP = """pcb.py commands (coordinates: schematic in 1.27 mm steps, board in mm)
   board pads HW/NAME [REF ...]     every pad with its net, place and size, for hand-laid traces
   board silk HW/NAME               moves the printed references beside their parts, off pads and other texts
   place apply|dump|check HW/NAME   placement file NAME.place <-> board; house rules, ratsnest, crossings
+                                   (check --all prints every finding, also with route check)
   place put HW/NAME C6@U1.24 R3 ...  puts each part, in this order, on the best free spot beside the pin
                                    it serves (or beside its nets), and notes it in NAME.place
   place near HW/NAME C6@U1.24      lists the best free spots for one part, changes nothing
@@ -113,15 +114,17 @@ def _paths(name):
     return base, cfg
 
 
-def _findings(rows):
+def _findings(rows, every=False):
     from collections import defaultdict
     groups = defaultdict(list)
     for sev, rule, text in rows:
         groups[(sev, rule)].append(text)
     for (sev, rule), texts in sorted(groups.items()):
         print("%s %s%s" % ({"E": "ERROR", "W": "WARNING"}[sev], rule, " x%d" % len(texts) if len(texts) > 1 else ""))
-        for t in texts[:8]:
+        for t in texts if every else texts[:8]:
             print("   " + t)
+        if len(texts) > 8 and not every:
+            print("   ... %d more, shown with --all" % (len(texts) - 8))
     return sum(r[0] == "E" for r in rows), sum(r[0] == "W" for r in rows)
 
 
@@ -183,6 +186,7 @@ def _place(args):
     ap.add_argument("--gap", type=float, default=0.25)
     ap.add_argument("--reach", type=float, default=12)
     ap.add_argument("--side", choices=["F", "B"])
+    ap.add_argument("--all", action="store_true", help="every finding, not the first eight of a kind")
     a = ap.parse_args(args)
     base, cfg = _paths(a.name)
     from . import board, place
@@ -222,7 +226,7 @@ def _place(args):
         b.save()
         print("placed %d parts" % len(spots))
     rows, merit, _ = place.check(b, cfg)
-    e, w = _findings(rows)
+    e, w = _findings(rows, a.all)
     print("ratsnest %(ratsnest_mm)s mm, %(crossings)d crossings, top %(fill_top_pct)d %% full, bottom %(fill_bottom_pct)d %%" % merit)
     print("longest: " + ", ".join(merit["longest"]))
     if merit["most_crossed"]:
@@ -274,11 +278,11 @@ def _route(args):
             junk.unlink(missing_ok=True)
         noise = ("sidecar", "via_count", "rule dropped", "has no fill", "rule area inside")
         lines = [l for l in (p.stdout + p.stderr).splitlines() if l.strip() and not any(t in l for t in noise)]
-        print("\n".join(l[:220] for l in lines[:40]))
+        print("\n".join(l.replace(out.name, pcb.name)[:220] for l in lines[:40]))
         return 0
     b = board.Board(pcb)
     result = routed.drc(pcb)
-    lines, errors = routed.drc_lines(result, b.origin)
+    lines, errors = routed.drc_lines(result, b.origin, each=10 ** 6 if "--all" in extra else 5)
     print("KICAD DRC: %d errors, %d other, %d unconnected, %d parity" % (errors, len(result[0]) + len(result[1]) + len(result[2]) - errors, len(result[1]), len(result[2])))
     print("\n".join(lines))
     b = board.Board(pcb)
@@ -288,7 +292,7 @@ def _route(args):
         ox, oy = b.origin
         rows.append(("W", "HR-8 corners", "%d corners of 90 degrees or sharper: %s" % (len(bends), "  ".join("(%.2f,%.2f) %s" % (p[0] - ox, p[1] - oy, layer) for p, layer in [c[:2] for c in bends[:6]]))))
     print("HOUSE RULES")
-    _, w = _findings(rows)
+    _, w = _findings(rows, "--all" in extra)
     try:
         _, text = routed.ferroute_check(pcb, rules_file if rules_file.exists() else None)
         told, twice = [], 0
@@ -331,7 +335,9 @@ def _parts(args):
     chosen = parts.load(a.file)
     found, cost, extended = parts.check(chosen, a.boards, rows, setup_extended=a.feeder)
     e, w = _findings(found)
-    print("%d parts chosen, %d of them extended; parts with a price: %.2f per board at %d boards" % (len(chosen), extended, cost, a.boards))
+    unknown = sum(not p.get("class") for p in chosen.values())
+    print("%d parts chosen, %d of them extended%s; parts with a price: %.2f per board at %d boards" % (
+        len(chosen), extended, ", %d without a class" % unknown if unknown else "", cost, a.boards))
     print("RESULT: %s (%d errors, %d warnings)" % ("FAIL" if e else "OK", e, w))
     return 1 if e else 0
 

@@ -6,7 +6,7 @@ One trace per line: `NET width layer point point ...`. Everything laid here is l
 starts afresh each time, so the file is the truth.
 
 ```
-/USB_5V  0.5 F.Cu  J1.A4 F1.1                      # pad to pad, 45° bends are added
+/USB_5V  0.5 F.Cu  J1.A4 F1.1                      # pad to pad, 45° bends are added; right angles at x,y points are cut off
 VBUS     0.4 F.Cu  F1.2 12.2,12.4 12.2,15 D1.5     # corners in mm from the top left
 +3V3     0.4 F.Cu  C3.1 21,22 v:B.Cu 27,22 v:F.Cu C8.1    # v drops a via, :LAYER goes on there
 +3V3     0.3 F.Cu  C8.1 U1.48                      # capacitor first, then the pin (HR-1)

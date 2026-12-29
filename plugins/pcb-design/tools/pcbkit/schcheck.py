@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Checks a KiCad schematic: ERC, netlist against intent, and how well it reads."""
 import json
+import math
 import re
 import tempfile
 from collections import Counter, defaultdict
@@ -209,6 +210,37 @@ def _few(items, n=5):
     return ", ".join(items[:n]) + (" and %d more" % (len(items) - n) if len(items) > n else "")
 
 
+def _pins_in_the_way(parts):
+    """Parts whose pins run across, or right beside, the body or a pin of another part."""
+    def stub(p, q):
+        return ((q.x, q.y), (q.x if q.d[0] == 0 else min(max(q.x, p.box[0]), p.box[2]), q.y if q.d[1] == 0 else min(max(q.y, p.box[1]), p.box[3])))
+
+    def box(s, by=0.0):
+        (ax, ay), (bx, by_) = s
+        return min(ax, bx) - by, min(ay, by_) - by, max(ax, bx) + by, max(ay, by_) + by
+    out = []
+    for i, a in enumerate(parts):
+        for b in parts[:i]:
+            if a.ref == b.ref:
+                continue
+            sa, sb = [stub(a, q) for q in a.pins], [stub(b, q) for q in b.pins]
+            hit = any(_seg_in_box(s, o.box, 0.2) for ss, o in ((sa, b), (sb, a)) for s in ss)
+            for s in sa:
+                for t in sb:
+                    if s[0] == t[0] or math.dist(*s) < 0.5 or math.dist(*t) < 0.5:
+                        continue                        # joined at their ends, or no line to see
+                    flat = s[0][1] == s[1][1], t[0][1] == t[1][1]
+                    u, v = box(s), box(t)
+                    if flat[0] != flat[1]:
+                        hit |= _overlap(box(s, 1e-6), box(t, 1e-6)) and not (_on(s[0], t) or _on(t[0], s))
+                    else:                               # side by side, nearer than the pins of one part ever are
+                        k = 0 if flat[0] else 1
+                        hit |= min(u[k + 2], v[k + 2]) - max(u[k], v[k]) > 0.1 and abs(u[1 - k] - v[1 - k]) < 1.01
+            if hit:
+                out.append("%s/%s (pins)" % (b.ref, a.ref))
+    return out
+
+
 def lint(sc):
     """Findings as (severity, rule, message). E = wrong or unreadable, W = a reviewer would ask."""
     out = []
@@ -235,6 +267,7 @@ def lint(sc):
         for b in real[:i]:
             if _overlap(a.box, b.box, 0.2):
                 over.append("%s/%s" % (b.ref, a.ref))
+    over += _pins_in_the_way(real)
     if over:
         add("E", "parts-overlap", _few(over))
     W, H = sc.page
@@ -302,6 +335,14 @@ def lint(sc):
             dx, dy = abs(ls[0][2] - ls[1][2]), abs(ls[0][3] - ls[1][3])
             if dx + dy <= 24 and (dx < 0.01 or dy < 0.01):
                 near.append(name)
+    inside = []
+    for b in sc.blocks:
+        for name, ls in nets.items():
+            here = {group((l[2], l[3])) or l[2:4] for l in ls if b[0] < l[2] < b[2] and b[1] < l[3] < b[3]}
+            if len(here) >= 3:
+                inside.append("%s x%d" % (name, len(here)))
+    if inside:
+        add("W", "labels-in-block", _few(inside) + ": inside one frame join the pins with wires, a label is for what leaves it")
     if near:
         add("W", "label-for-wire", _few(near) + ": both ends face each other, draw the wire")
     pin_groups = Counter(group((q.x, q.y)) for p in sc.parts for q in p.pins)
@@ -319,6 +360,8 @@ def lint(sc):
     if lonely:
         add("W", "single-label", _few(lonely) + ": the label leads nowhere else on the sheet")
 
+    if any(_overlap(b, title) for b in sc.blocks):
+        add("W", "block-on-title", "a frame covers the title block: make it lower or take a larger sheet")
     if sc.blocks:
         stray = [p.ref for p in real if not any(b[0] <= p.box[0] and b[1] <= p.box[1] and p.box[2] <= b[2] and p.box[3] <= b[3] for b in sc.blocks)]
         if stray:

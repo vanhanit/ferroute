@@ -104,7 +104,7 @@ def kicad_pro(path, classes, fab, cfg):
     data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"meta": {"filename": path.name, "version": 3}}
     rules = data.setdefault("board", {}).setdefault("design_settings", {}).setdefault("rules", {})
     rules.update({"min_track_width": fab["track"], "min_clearance": fab["space"], "min_via_diameter": fab["via"],
-                  "min_through_hole_diameter": min(fab["drill"], 0.3), "min_via_annular_width": fab["annular"], "min_copper_edge_clearance": fab["edge"],
+                  "min_through_hole_diameter": float(cfg.get("min_drill", min(fab["drill"], 0.3))), "min_via_annular_width": fab["annular"], "min_copper_edge_clearance": fab["edge"],
                   "min_hole_to_hole": fab["hole_to_hole"], "min_hole_clearance": fab["hole_clearance"],
                   "min_text_height": fab["silk_height"] * 0.8, "min_text_thickness": 0.08, "solder_mask_to_copper_clearance": 0.0, "min_resolved_spokes": int(cfg.get("min_spokes", 2))})
     net = data.setdefault("net_settings", {})

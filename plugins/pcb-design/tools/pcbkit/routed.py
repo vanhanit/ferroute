@@ -312,8 +312,8 @@ def supply_paths(board):
         if pin.net not in cache:
             cache[pin.net] = Copper(board, pin.net)
         cu = cache[pin.net]
-        if not cu.has_tracks:
-            continue
+        if not cu.has_tracks or str(value(pin.node, "pintype", "")).startswith("power_out"):
+            continue                                    # nothing arrives at an output, it is the source
         cap_nodes = {}
         for c, _, v in caps:
             q = next(p for p in c.pads if p.net == pin.net)
@@ -330,10 +330,10 @@ def supply_paths(board):
                 out.append(("W", "HR-1 order", "%s: the trace meets %s (%s) before %s (%s)" % (name, a[2].ref, a[2].val, b[2].ref, b[2].val)))
         if seen:
             free = cu.reach(start, blocked=set(cap_nodes) | {p for n in cap_nodes for p in cu.pad_points[n]} - cu.pad_points[start])
-            entry = [d for n, d in free.items() if n[0] != "pad" and isinstance(n[0], tuple) and n[0] in cu.vias and any(z[0] == pin.net for z in pours)]
-            entry += [d for n, d in free.items() if n[0] == "pad" and n != start and n not in cap_nodes and n[1] != pin.fp.ref]
+            entry = [(d, "a via to the plane") for n, d in free.items() if n[0] != "pad" and isinstance(n[0], tuple) and n[0] in cu.vias and any(z[0] == pin.net for z in pours)]
+            entry += [(d, "%s.%s" % n[1:3]) for n, d in free.items() if n[0] == "pad" and n != start and n not in cap_nodes and n[1] != pin.fp.ref]
             if entry:
-                out.append(("W", "HR-1 path", "%s: the supply arrives after %.1f mm without passing its capacitor" % (name, min(entry))))
+                out.append(("W", "HR-1 path", "%s: a trace from %s, %.1f mm away, reaches it without passing its capacitor" % (name, min(entry)[1], min(entry)[0])))
     return out
 
 

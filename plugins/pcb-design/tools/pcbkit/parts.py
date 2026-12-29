@@ -18,14 +18,21 @@ def load(path):
 
 
 def quantities(parts, rows):
-    """How often each part of the file is on one board: from BOM rows by MPN, else from its own `qty`."""
+    """How often each part of the file is on one board: from BOM rows by MPN, else from its own `qty`.
+
+    None: drawn, but not fitted anywhere."""
     if rows is None:
         return {k: int(v.get("qty", 1)) for k, v in parts.items()}
-    used = Counter()
+    used, drawn = Counter(), set()
     for r in rows:
+        drawn |= {r["mpn"], r["lcsc"]} - {"", None}
         if not r["dnp"]:
             used[r["mpn"] or r["lcsc"]] += len(r["refs"])
-    return {k: used.get(v.get("mpn"), 0) or used.get(v.get("lcsc"), 0) for k, v in parts.items()}
+    out = {}
+    for k, v in parts.items():
+        ids = v.get("mpn"), v.get("lcsc")
+        out[k] = used.get(ids[0], 0) or used.get(ids[1], 0) or (None if drawn & set(ids) else 0)
+    return out
 
 
 def check(parts, boards=1, rows=None, today=None, setup_extended=0.0):
@@ -37,6 +44,8 @@ def check(parts, boards=1, rows=None, today=None, setup_extended=0.0):
     lists = {k: [] for k in ("no-mpn", "no-price", "old-price", "stock", "status", "no-alternative", "no-reason", "unused")}
     for key, n in quantities(parts, rows).items():
         p = parts[key]
+        if n is None:
+            continue
         if rows is not None and not n:
             lists["unused"].append(key)
             continue

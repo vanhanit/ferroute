@@ -73,6 +73,44 @@ def convex_gap(a, b):
     return best
 
 
+def _chain(segs):
+    """Joins the pieces that follow the first one end to end; returns (points, unused pieces)."""
+    chain, segs = list(segs[0]), segs[1:]
+    while segs and math.dist(chain[0], chain[-1]) > 0.01:
+        for i, s in enumerate(segs):
+            if min(math.dist(s[0], chain[-1]), math.dist(s[-1], chain[-1])) < 0.01:
+                chain += (s if math.dist(s[0], chain[-1]) < 0.01 else s[::-1])[1:]
+                segs = segs[:i] + segs[i + 1:]
+                break
+        else:
+            break
+    return chain, segs
+
+
+def convex_pieces(loop):
+    """A simple polygon cut at the x of each corner into trapezoids; a convex one stays whole."""
+    whole = hull(loop)
+    if len(whole) < 3 or abs(_area2(whole) - _area2(loop)) < 1e-3:
+        return [whole]
+    out, xs = [], sorted({round(x, 6) for x, _ in loop})
+    for x0, x1 in zip(xs, xs[1:]):
+        if x1 - x0 < 1e-3:
+            continue
+        cuts = []
+        for (ax, ay), (bx, by) in zip(loop, loop[1:] + loop[:1]):
+            if min(ax, bx) < x0 + 1e-4 and max(ax, bx) > x1 - 1e-4:
+                at = [ay + (by - ay) * (x - ax) / (bx - ax) for x in (x0, x1)]
+                cuts.append((sum(at), at))
+        cuts.sort()
+        for (_, (a0, a1)), (_, (b0, b1)) in zip(cuts[::2], cuts[1::2]):
+            out.append(hull([(x0, a0), (x1, a1), (x1, b1), (x0, b0)]))
+    return out
+
+
+def _area2(poly):
+    return abs(sum(ax * by - bx * ay for (ax, ay), (bx, by) in zip(poly, poly[1:] + poly[:1])))
+
+
 def _graphic_points(g):
     pts = []
     for k in ("start", "mid", "end"):
@@ -115,6 +153,11 @@ class Pad:
         a = math.radians(self.angle)
         c, s = abs(math.cos(a)), abs(math.sin(a))
         return (self.w * c + self.h * s) / 2, (self.w * s + self.h * c) / 2
+
+    @property
+    def corners(self):
+        (x, y), (w, h) = self.at, self.box
+        return [(x - w, y - h), (x + w, y - h), (x + w, y + h), (x - w, y + h)]
 
     @property
     def drilled(self):
@@ -166,11 +209,25 @@ class Footprint:
         return hull(pts)
 
     def courtyard(self):
-        out = []
-        for x, y in self.local_courtyard():
-            dx, dy = rotate(x, y, self.rot)
-            out.append((self.x + dx, self.y + dy))
-        return hull(out)
+        """The convex hull of the courtyard, on the board."""
+        return hull(self._on_board(self.local_courtyard()))
+
+    def courtyard_pieces(self):
+        """The courtyard as convex polygons, on the board: modules with an antenna have stepped ones."""
+        loops, segs = [], []
+        for g in self.node:
+            if isinstance(g, list) and str(g[0]).startswith("fp_") and str(value(g, "layer", "")).endswith(".CrtYd"):
+                pts = _graphic_points(g)
+                loops.append(hull(pts)) if g[0] in ("fp_rect", "fp_circle") else loops.append(pts) if g[0] == "fp_poly" else segs.append(pts)
+        while segs:
+            loop, segs = _chain(segs)
+            if math.dist(loop[0], loop[-1]) > 0.01:
+                return [self.courtyard()]                       # not closed
+            loops.append(loop[:-1])
+        return [self._on_board(p) for loop in loops for p in convex_pieces(loop)] or [self.courtyard()]
+
+    def _on_board(self, pts):
+        return [(self.x + dx, self.y + dy) for dx, dy in (rotate(x, y, self.rot) for x, y in pts)]
 
     def move(self, x=None, y=None, rot=None, side=None):
         """Moves, turns and flips the part and everything that hangs on it."""
@@ -488,6 +545,12 @@ def _embed(lib_id, ref, root):
     return out
 
 
+def _pad_shapes(fp):
+    keys = ("size", "drill", "layers", "roundrect_rratio", "chamfer_ratio", "chamfer", "options", "primitives")
+    return sorted((p.number, p.kind, str(p.node[3]), round(p.at[0], 4), round(p.at[1], 4), round(p.angle % 180, 3),
+                   repr([find(p.node, k) for k in keys])) for p in fp.pads)
+
+
 def _set_props(node, ref, wanted):
     have = {str(p[1]): p for p in find_all(node, "property")}
     for k, v in wanted.items():
@@ -549,15 +612,19 @@ def sync(sch, pcb, cfg):
             log.append("%s has no footprint: left out" % ref)
             continue
         fp = by_path.get(info["path"]) or next((f for f in board.fps if f.ref == ref), None)
-        if fp and fp.lib_id != info["footprint"]:
+        fresh = None
+        if fp and (fp.lib_id != info["footprint"] or kicad.is_own("fp", fp.lib_id, pcb.parent)):
             fresh = Footprint(_embed(info["footprint"], ref, pcb.parent))
             fresh.move(fp.x, fp.y, fp.rot, fp.side)
+            if fp.lib_id == fresh.lib_id and _pad_shapes(fp) == _pad_shapes(fresh):
+                fresh = None                            # the project's own footprint has not been edited
+        if fresh:
             if fp.locked:
                 fresh.node.insert(2, ["locked", "yes"])
             i = next(i for i, n in enumerate(board.root) if n is fp.node)
             board.root[i] = fresh.node
             board.fps[board.fps.index(fp)] = fresh
-            log.append("%s: footprint %s -> %s" % (ref, fp.lib_id, fresh.lib_id))
+            log.append("%s: footprint %s" % (ref, "%s -> %s" % (fp.lib_id, fresh.lib_id) if fp.lib_id != fresh.lib_id else "read again from " + fp.lib_id))
             fp = fresh
         if fp is None:
             fp = Footprint(_embed(info["footprint"], ref, pcb.parent))
@@ -579,11 +646,13 @@ def sync(sch, pcb, cfg):
         set_value(n, "sheetname", Q(info["sheet"]))
         set_value(n, "sheetfile", Q(info["sheetfile"] or sch.name))
         attr = find(n, "attr")
-        want_dnp = "dnp" in info["attrs"]
-        if want_dnp and attr is None:
-            n.append(["attr", "dnp"])
-        elif attr is not None and want_dnp != ("dnp" in attr):
-            attr.append("dnp") if want_dnp else attr.remove("dnp")
+        for flag_ in ("dnp", "exclude_from_bom"):       # the schematic decides, as KiCad's parity check wants it
+            want = flag_ in info["attrs"]
+            if want and attr is None:
+                attr = ["attr", flag_]
+                n.append(attr)
+            elif attr is not None and want != (flag_ in attr):
+                attr.append(flag_) if want else attr.remove(flag_)
         for p in fp.pads:
             net = pin_net.get((ref, p.number))
             p.node[:] = [c for c in p.node if not (isinstance(c, list) and c[0] in ("net", "pinfunction", "pintype"))]
@@ -685,6 +754,40 @@ def _pad_axis(q):
     return "x" if w > 1.3 * h else "y" if h > 1.3 * w else "any"
 
 
+def _box_round(a, b, half):
+    """Four corners of a trace from a to b."""
+    n = math.dist(a, b) or 1.0
+    ux, uy = (b[0] - a[0]) / n * half, (b[1] - a[1]) / n * half
+    return [(a[0] - uy, a[1] + ux), (b[0] - uy, b[1] + ux), (b[0] + uy, b[1] - ux), (a[0] + uy, a[1] - ux)]
+
+
+class _Run:
+    """One hand-laid trace on one layer."""
+
+    def __init__(self, net, layer, width, pts=()):
+        self.net, self.layer, self.width, self.pts, self.fixed = net, layer, width, list(pts), set()
+
+    def chamfered(self, joints, free, most=1.0):
+        """The points with right angles cut off.
+
+        joints: points of the net's other traces, which must stay on copper. free(a, b): whether a trace fits there."""
+        out = self.pts[:1]
+        for a, p, b in zip(self.pts, self.pts[1:], self.pts[2:]):
+            u, v = (a[0] - p[0], a[1] - p[1]), (b[0] - p[0], b[1] - p[1])
+            lu, lv = math.hypot(*u), math.hypot(*v)
+            cut, new = min(lu / 2, lv / 2, most), [p]
+            square = lu and lv and abs(u[0] * v[0] + u[1] * v[1]) < 1e-6 * lu * lv
+            while square and p not in self.fixed and cut >= 0.05:
+                q, r = ((round(p[0] + w[0] / l * cut, 6), round(p[1] + w[1] / l * cut, 6)) for w, l in ((u, lu), (v, lv)))
+                lost = any(math.dist(j, p) + math.dist(j, e) < math.dist(p, e) + 1e-6 and math.dist(j, e) > 1e-6 for j in joints for e in (q, r))
+                if free(q, r) and not lost:
+                    new = [q, r]
+                    break
+                cut /= 2
+            out += new[1:] if math.dist(out[-1], new[0]) < 1e-5 else new
+        return out + self.pts[1:][-1:]
+
+
 def _octilinear(a, b, before=None, start=None, end=None):
     """The way from a to b in 0/45/90 degree legs that turns least sharply out of direction `before`.
 
@@ -757,12 +860,13 @@ def apply_routes(board, text, fab):
     router builds round it. A second run replaces the first.
     `pair NET+ NET- width gap layer U1.1 U1.2 x,y x,y ... J1.3 J1.2`: a coupled pair along the centre
     line x,y ...; the pads at both ends stand in the order of the nets.
+    Right angles between the points are cut to 45 degrees, unless another line of the net joins there.
     `drop GND +3V3`: a via beside the pads of these nets, see `routed.drops`.
     """
     ids = {str(uid("hand", i)) for i in range(4000)}
     board.root = [n for n in board.root if not (isinstance(n, list) and str(value(n, "uuid", "")) in ids)]
     ox, oy = board.origin
-    n, made, drops, todo = 0, [], [], []
+    n, made, drops, todo, runs = 0, [], [], [], []
     for i, line in enumerate(text.splitlines(), 1):
         t = line.split("#")[0].split()
         if not t:
@@ -783,6 +887,7 @@ def apply_routes(board, text, fab):
         if layer not in board.layers:
             raise BoardError("route line %d: no layer %s" % (i, layer))
         prev, before, axis = None, None, None
+        runs.append(_Run(net, layer, width))
         for tok in pts:
             m = re.match(r"^v(?:([\d.]+)/([\d.]+))?(?::(\S+))?$", tok)
             if m:
@@ -793,6 +898,7 @@ def apply_routes(board, text, fab):
                            ["locked", "yes"], ["net", Q(net)], ["uuid", uid("hand", n)]])
                 n += 1
                 layer = m.group(3) or layer
+                runs.append(_Run(net, layer, width, [prev]))
                 continue
             if re.match(r"^\+?-?[\d.]+,-?[\d.]+$", tok):
                 x, y = (float(v) for v in tok.lstrip("+").split(","))
@@ -811,10 +917,21 @@ def apply_routes(board, text, fab):
             if prev and p != prev:
                 path = _octilinear(prev, p, before, axis, here)
                 before = (path[-1][0] - path[-2][0], path[-1][1] - path[-2][1])
-                for a, b in zip(path, path[1:]):
-                    board.add(["segment", ["start", *a], ["end", *b], ["width", width], ["locked", "yes"], ["layer", Q(layer)],
-                               ["net", Q(net)], ["uuid", uid("hand", n)]])
-                    n += 1
+                runs[-1].pts += path[len(runs[-1].pts) > 0:]
+            if here:
+                runs[-1].fixed.add(p)
             prev, axis = p, here
         made.append(net)
+    space = max(fab.get("space", 0), 0.2)
+
+    def free(r, a, b):
+        bar = _box_round(a, b, r.width / 2)
+        return not any(convex_gap(bar, p.corners) < space for f in board.fps for p in f.pads if p.net != r.net and p.copper in ("*", r.layer[0])) and \
+            not any(convex_gap(bar, _box_round(c, d, o.width / 2)) < space for o in runs if o.net != r.net and o.layer == r.layer for c, d in zip(o.pts, o.pts[1:]))
+    for r in runs:
+        path = r.chamfered([p for o in runs if o is not r and o.net == r.net for p in o.pts], lambda a, b: free(r, a, b))
+        for a, b in zip(path, path[1:]):
+            board.add(["segment", ["start", *a], ["end", *b], ["width", r.width], ["locked", "yes"], ["layer", Q(r.layer)],
+                       ["net", Q(r.net)], ["uuid", uid("hand", n)]])
+            n += 1
     return n, drops
