@@ -37,7 +37,7 @@ After the review:
 python3 "${CLAUDE_PLUGIN_ROOT}/tools/pcb.py" release hw/NAME --house jlcpcb
 ```
 
-This writes Gerbers and drills (zip), placement and BOM in the house's columns, the schematic PDF and a STEP model to
+This runs KiCad's DRC once more and stops at errors; else it writes Gerbers and drills (zip), placement and BOM in the house's columns, the schematic PDF and a STEP model to
 `hw/release/`. Then check, because a wrong file costs a week:
 
 - the picture of the Gerbers in the fab's preview: outline, holes, both masks, number of layers;

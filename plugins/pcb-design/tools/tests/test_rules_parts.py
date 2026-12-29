@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
+import contextlib
 import datetime
+import io
 import json
 import tomllib
 import unittest
+from unittest import mock
 
 import fixtures
-from pcbkit import parts, rules
+from pcbkit import cli, parts, rules
 
 
 class RealNames(unittest.TestCase):
@@ -147,6 +150,24 @@ class Parts(unittest.TestCase):
         path.write_text('oops = 1\n[r]\nmpn = "x"\n')
         with self.assertRaisesRegex(ValueError, "oops"):
             parts.load(path)
+
+
+class Release(unittest.TestCase):
+    def run_release(self, severity, *extra):
+        base = fixtures.make_board(self).path.with_suffix("")
+        result = [{"severity": severity, "type": "clearance", "description": "too near", "items": []}], [], []
+        out = io.StringIO()
+        with mock.patch("pcbkit.routed.drc", return_value=result), mock.patch("pcbkit.release.release", return_value=[]) as write, \
+                contextlib.redirect_stdout(out):
+            code = cli.main(["release", str(base), *extra])
+        return code, write.called, out.getvalue()
+
+    def test_errors_stop_the_files(self):
+        code, written, text = self.run_release("error")
+        self.assertEqual((code, written), (1, False))
+        self.assertIn("ERROR clearance x1", text)
+        self.assertEqual(self.run_release("warning")[:2], (0, True))
+        self.assertEqual(self.run_release("error", "--force")[:2], (0, True))
 
 
 if __name__ == "__main__":
