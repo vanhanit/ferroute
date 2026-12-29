@@ -75,6 +75,7 @@ layout engineer accept this result without touching it?"
 | `crates/ferroute-gpu` | `ClearanceBackend`: rayon CPU + wgpu WGSL GPU (feature `gpu`) with proven error bounds |
 | `crates/ferroute-render` | Deterministic SVG renderer (visual diffs) |
 | `crates/ferroute-cli` | `ferroute` binary: `route`, `check`, `drc`, `render`, `gen`, `bench`, `ipc {probe,route,export-svg}`, `info` |
+| `plugins/pcb-design` | Claude plugin (marketplace file in `.claude-plugin/`): eight skills for whole boards, stdlib-only Python tools in `tools/pcbkit`, example project; test with `make skills-test` |
 | `testdata/boards` | KiCad 10 and KiCad 9 fixtures (+ `.kicad_pro`) |
 | `testdata/rules` | Per-net electrical rules for fixtures (`<board>.toml`, used by e2e/CI with `--strict-rules`) |
 | `bench/baseline.json` | Committed benchmark baseline (regression gate) |
