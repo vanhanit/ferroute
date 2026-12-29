@@ -1,0 +1,27 @@
+# USB from the connector: both rows of contacts joined on the top layer, no via
+/USBC_D- 0.25 F.Cu  J1.B7 D1.1
+/USBC_D- 0.2  F.Cu  J1.A7 6.8,15.25 6.8,14.25 J1.B7
+/USBC_D+ 0.25 F.Cu  J1.A6 9.0,14.75 9.3,15.05 9.3,15.75 9.5,15.95 D1.3
+/USBC_D+ 0.2  F.Cu  J1.B6 9.3,15.75
+/USB_5V  0.5  F.Cu  J1.A4 F1.1
+/USB_5V  0.4  F.Cu  J1.A9 7.05,17.35 5.6,15.9 5.6,14.1 7.05,12.65 J1.A4
+# supply: large capacitor, small capacitor, pin
+VBUS   0.4  F.Cu  F1.2 12.2,12.4 12.2,15 D1.5
+VBUS   0.4  F.Cu  12.2,15 12.2,18.3 9.47,21.03 9.47,22.88 C1.1 8,24.6 8,26.2 C2.1 U2.3
++3V3   0.5  F.Cu  U2.2 C4.1 20,24.2 20,22.5 C3.1
++3V3   0.4  F.Cu  C3.1 18.3,20.65 18.3,17.2 C7.1
++3V3   0.3  F.Cu  C7.1 U1.36
++3V3   0.4  F.Cu  C3.1 21,22.05 v:B.Cu 26.9,22.05 26.9,19.1 v:F.Cu C8.1
++3V3   0.3  F.Cu  C8.1 U1.48
++3V3   0.4  B.Cu  21,22.05 21.5,21.55 21.5,6 20.2,4.7 17.4,4.7 v:F.Cu 17.4,6.5 C5.1 C6.1
++3V3   0.3  F.Cu  C6.1 U1.24
+# crystal
+Net-(U1-PD0) 0.2 F.Cu U1.5 Y1.1 C10.1
+Net-(U1-PD1) 0.2 F.Cu U1.6 28,13.45 28.35,13.1 30.75,13.1 Y1.3 C11.1
+# sensor and analog supply
++3V3   0.3  F.Cu  C12.1 U3.3
++3V3   0.3  F.Cu  C13.1 28.9,11 28.35,11.55 28.35,11.6 28,11.95 U1.9
++3V3   0.4  B.Cu  26.9,19.1 26.9,10.58 29.7,10.58 v:F.Cu C13.1
+pair /USB_D- /USB_D+ 0.25 0.15 F.Cu  D1.6 D1.4  14.8,15 15.6,14.2 17.8,14.2  U1.32 U1.33
+/USB_D+ 0.2 F.Cu  D1.4 R7.2
+drop GND

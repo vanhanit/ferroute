@@ -1,0 +1,89 @@
+# One table per chosen part. The drawing takes symbol, footprint, value and order numbers from here,
+# `pcb.py parts` checks price and stock. The key is what the drawing script writes.
+# price: one piece at the planned quantity; checked: the day price and stock were read.
+# This example names real parts but gives no prices: look them up on the day.
+
+[usb_c]
+symbol = "Connector:USB_C_Receptacle_USB2.0_16P"
+footprint = "Connector_USB:USB_C_Receptacle_HRO_TYPE-C-31-M-12"
+value = "USB-C 2.0"
+mpn = "TYPE-C-31-M-12"
+
+[esd]
+symbol = "Power_Protection:USBLC6-2SC6"
+footprint = "Package_TO_SOT_SMD:SOT-23-6"
+mpn = "USBLC6-2SC6"
+
+[fuse]
+symbol = "Device:Polyfuse_Small"
+footprint = "Fuse:Fuse_0805_2012Metric"
+value = "500mA"
+mpn = "0805L050"
+
+[ldo]
+symbol = "Regulator_Linear:AMS1117-3.3"
+mpn = "AMS1117-3.3"
+
+[mcu]
+symbol = "MCU_ST_STM32F1:STM32F103C8Tx"
+mpn = "STM32F103C8T6"
+why = "USB device and enough pins; no pull-up on D+ inside, so R7 is needed"
+
+[sensor]
+symbol = "Sensor_Humidity:SHT4x"
+value = "SHT40"
+mpn = "SHT40-AD1B-R2"
+
+[xtal]
+symbol = "Device:Crystal_GND24"
+footprint = "Crystal:Crystal_SMD_3225-4Pin_3.2x2.5mm"
+value = "8MHz 18pF"
+mpn = "X322508MSB4SI"
+
+[button]
+symbol = "Switch:SW_Push"
+footprint = "Button_Switch_SMD:SW_SPST_B3U-1000P"
+value = "RESET"
+mpn = "B3U-1000P"
+
+[swd]
+symbol = "Connector_Generic:Conn_01x05"
+footprint = "Connector_PinHeader_2.54mm:PinHeader_1x05_P2.54mm_Vertical"
+value = "SWD"
+mpn = "PZ254V-11-05P"
+
+[green]
+footprint = "LED_SMD:LED_0603_1608Metric"
+mpn = "19-217/GHC-YR1S2/3T"
+
+["100n"]
+footprint = "Capacitor_SMD:C_0402_1005Metric"
+mpn = "CL05B104KO5NNNC"
+["27p"]
+footprint = "Capacitor_SMD:C_0402_1005Metric"
+mpn = "CL05C270JB5NNNC"
+["4u7"]
+footprint = "Capacitor_SMD:C_0603_1608Metric"
+mpn = "CL10A475KP8NNNC"
+["10u"]
+footprint = "Capacitor_SMD:C_0805_2012Metric"
+mpn = "CL21A106KAYNNNE"
+["22u"]
+footprint = "Capacitor_SMD:C_0805_2012Metric"
+mpn = "CL21A226MAQNNNE"
+
+["1k"]
+footprint = "Resistor_SMD:R_0402_1005Metric"
+mpn = "RC0402FR-071KL"
+["1k5"]
+footprint = "Resistor_SMD:R_0402_1005Metric"
+mpn = "RC0402FR-071K5L"
+["4k7"]
+footprint = "Resistor_SMD:R_0402_1005Metric"
+mpn = "RC0402FR-074K7L"
+["5k1"]
+footprint = "Resistor_SMD:R_0402_1005Metric"
+mpn = "RC0402FR-075K1L"
+["10k"]
+footprint = "Resistor_SMD:R_0402_1005Metric"
+mpn = "RC0402FR-0710KL"

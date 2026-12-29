@@ -1,0 +1,99 @@
+# Manufacturing limits and stack-ups, in mm. A snapshot for planning: before an order, compare with
+# the fab's current capability page and its impedance calculator, then correct the numbers here.
+# track/space: smallest used by default (relaxed where that costs nothing), not the fab's absolute limit.
+
+[fab.standard]          # what every fab makes at its lowest price
+note = "0.15 mm track/space, 0.3 mm drill, 0.6 mm via: pooled price class at nearly every fab"
+track = 0.15
+space = 0.15
+via = 0.6
+drill = 0.3
+annular = 0.13
+edge = 0.3
+hole_to_hole = 0.5
+hole_clearance = 0.25
+silk_height = 1.0
+silk_width = 0.15
+mask_bridge = 0.1
+
+[fab.jlcpcb]
+note = "0.45/0.3 mm vias are free, smaller drills cost extra; 0.127 mm track/space on 2 layers, finer on 4 and more"
+track = 0.127
+space = 0.127
+via = 0.45
+drill = 0.3
+annular = 0.075
+edge = 0.3
+hole_to_hole = 0.5
+hole_clearance = 0.25
+silk_height = 1.0
+silk_width = 0.15
+mask_bridge = 0.1
+
+[fab.pcbway]
+note = "standard service: 0.15 mm track/space and 0.3 mm drill without extra cost"
+track = 0.15
+space = 0.15
+via = 0.6
+drill = 0.3
+annular = 0.13
+edge = 0.3
+hole_to_hole = 0.5
+hole_clearance = 0.25
+silk_height = 0.8
+silk_width = 0.15
+mask_bridge = 0.1
+
+[fab.eurocircuits]
+note = "class 6C, the default pooling class: 0.15 mm track/space, 0.25 mm finished drill, 0.125 mm ring"
+track = 0.15
+space = 0.15
+via = 0.6
+drill = 0.25
+annular = 0.15
+edge = 0.3
+hole_to_hole = 0.5
+hole_clearance = 0.25
+silk_height = 1.0
+silk_width = 0.17
+mask_bridge = 0.1
+
+[fab.aisler]
+note = "pooled HASL/ENIG services: check their current design rules, tighter ones exist per service"
+track = 0.15
+space = 0.15
+via = 0.6
+drill = 0.3
+annular = 0.15
+edge = 0.3
+hole_to_hole = 0.5
+hole_clearance = 0.25
+silk_height = 1.0
+silk_width = 0.15
+mask_bridge = 0.1
+
+# Stack-ups from the top: copper thickness, dielectric (kind, thickness, er), copper, ...
+[stackup."2l-1.6"]
+layers = 2
+copper = [0.035, 0.035]
+dielectric = [["core", 1.51, 4.5]]
+
+[stackup."2l-0.8"]
+layers = 2
+copper = [0.035, 0.035]
+dielectric = [["core", 0.71, 4.5]]
+
+[stackup.4l-7628]       # JLC04161H-7628: the free default; 0.21 mm to the plane
+layers = 4
+copper = [0.035, 0.0152, 0.0152, 0.035]
+dielectric = [["prepreg", 0.2104, 4.4], ["core", 1.065, 4.6], ["prepreg", 0.2104, 4.4]]
+
+[stackup.4l-3313]       # JLC04161H-3313: 0.1 mm to the plane, narrow controlled-impedance traces
+layers = 4
+copper = [0.035, 0.0152, 0.0152, 0.035]
+dielectric = [["prepreg", 0.0994, 4.1], ["core", 1.265, 4.6], ["prepreg", 0.0994, 4.1]]
+
+[stackup.6l-3313]       # JLC06161H-3313
+layers = 6
+copper = [0.035, 0.0152, 0.0152, 0.0152, 0.0152, 0.035]
+dielectric = [["prepreg", 0.0994, 4.1], ["core", 0.55, 4.6], ["prepreg", 0.1088, 4.16], ["core", 0.55, 4.6], ["prepreg", 0.0994, 4.1]]
