@@ -37,7 +37,7 @@ endif
 # Cargo target dir as seen by commands executed through RUN (shell-expanded there).
 TGT := $${CARGO_TARGET_DIR:-target}
 
-.PHONY: help dev-image shell build test test-gpu fmt fmt-check lint bench drc-bench audit coverage dist \
+.PHONY: help dev-image shell build test test-gpu fmt fmt-check lint bench drc-bench skills-test audit coverage dist \
         sonar sonar-up sonar-down e2e kicad10-drc docker-build release changelog hooks clean
 
 help: ## Show this help
@@ -75,6 +75,9 @@ bench: ## Criterion benchmarks
 
 drc-bench: ## Routing/DRC regression suite against bench/baseline.json
 	$(call RUN,mkdir -p out/bench && cargo run --release --locked -p ferroute-cli -- bench --suite ci --baseline bench/baseline.json --out out/bench)
+
+skills-test: ## Unit tests of the Claude plugin's tools (host Python >= 3.11; KiCad optional)
+	cd plugins/pcb-design/tools && python3 -m unittest discover -s tests
 
 audit: ## Licenses/bans/sources/advisories (cargo-deny) + RustSec (cargo-audit)
 	$(call RUN,cargo deny check && cargo audit)
