@@ -83,6 +83,11 @@ pub struct Ctx<'a> {
     pub hist_scale: f32,
     /// The net may not change layers at all (`max_vias = 0` on an uncoupled pair half).
     pub no_via: bool,
+    /// Nodes in use by other nets are out of bounds instead of dear.
+    pub free_only: bool,
+    /// What the rest of the way costs at least, per column of `region` ([`ahead`]); without
+    /// it, the way to the box round the targets.
+    pub ahead: Option<&'a [f32]>,
 }
 
 impl Ctx<'_> {
@@ -200,6 +205,157 @@ fn octile(i: u32, j: u32, t: IBox) -> f32 {
     #[allow(clippy::cast_precision_loss)]
     let h = (hi - lo) as f32 + std::f32::consts::SQRT_2 * lo as f32;
     h
+}
+
+/// Per column of `region`, the way over open lattice to the nearest of `to` (columns).
+#[must_use]
+pub fn ahead(region: IBox, to: impl Iterator<Item = (u32, u32)>) -> Vec<f32> {
+    let (i0, j0, i1, j1) = region;
+    let (w, h) = ((i1 - i0 + 1) as usize, (j1 - j0 + 1) as usize);
+    let mut t = vec![f32::INFINITY; w * h];
+    for (i, j) in to.filter(|&(i, j)| (i0..=i1).contains(&i) && (j0..=j1).contains(&j)) {
+        t[(j - j0) as usize * w + (i - i0) as usize] = 0.0;
+    }
+    let (side, slant) = (1.0, std::f32::consts::SQRT_2);
+    // Two sweeps over the half of the neighbours already seen are exact in open space.
+    for y in 0..h {
+        for x in 0..w {
+            let mut b = t[y * w + x];
+            if x > 0 {
+                b = b.min(t[y * w + x - 1] + side);
+            }
+            if y > 0 {
+                b = b.min(t[(y - 1) * w + x] + side);
+                if x > 0 {
+                    b = b.min(t[(y - 1) * w + x - 1] + slant);
+                }
+                if x + 1 < w {
+                    b = b.min(t[(y - 1) * w + x + 1] + slant);
+                }
+            }
+            t[y * w + x] = b;
+        }
+    }
+    for y in (0..h).rev() {
+        for x in (0..w).rev() {
+            let mut b = t[y * w + x];
+            if x + 1 < w {
+                b = b.min(t[y * w + x + 1] + side);
+            }
+            if y + 1 < h {
+                b = b.min(t[(y + 1) * w + x] + side);
+                if x > 0 {
+                    b = b.min(t[(y + 1) * w + x - 1] + slant);
+                }
+                if x + 1 < w {
+                    b = b.min(t[(y + 1) * w + x + 1] + slant);
+                }
+            }
+            t[y * w + x] = b;
+        }
+    }
+    t
+}
+
+/// Whether no way over free nodes leads from `sources` to any of `targets`, as far as a look
+/// round the targets tells: from there every free step is taken backwards, and `true` means
+/// that they ran out before a source was met. `false` where that takes more than `most`
+/// nodes. Of the headings only those into the targets count, so `true` is certain. For
+/// [`Ctx::free_only`] and boards with through vias only.
+#[must_use]
+pub fn boxed_in(
+    ctx: &Ctx<'_>,
+    sources: &[Endpoint],
+    targets: impl Iterator<Item = (NodeIdx, Option<Dir8>)>,
+    most: usize,
+) -> bool {
+    if ctx.vm.spans_enabled() {
+        return false;
+    }
+    let g = ctx.grid;
+    let (i0, j0, i1, j1) = ctx.region;
+    let from: rustc_hash::FxHashSet<NodeIdx> = sources.iter().map(|s| s.node).collect();
+    let k_offs = Offs::new(ctx.k_offs, g.nx);
+    let rv_offs = Offs::new(ctx.rv_offs, g.nx);
+    let rh_offs = Offs::new(ctx.rh_offs, g.nx);
+    let apart: Vec<(Offs<'_>, Offs<'_>)> =
+        ctx.apart.iter().map(|a| (Offs::new(a.k_offs, g.nx), Offs::new(a.rv_offs, g.nx))).collect();
+    let rings = || ctx.apart.iter().zip(&apart);
+    let used =
+        |n: NodeIdx| ctx.occ[n as usize] > 0 || ctx.apart.iter().any(|a| a.occ[n as usize] > 0);
+    let mut seen: rustc_hash::FxHashSet<NodeIdx> = rustc_hash::FxHashSet::default();
+    let mut open: Vec<NodeIdx> = Vec::new();
+    // The targets go first. One that lies on the way to another comes up again without its
+    // heading, so it does not count as seen.
+    let mut ends: Vec<(NodeIdx, Option<Dir8>)> = targets
+        .filter(|&(t, _)| {
+            let (i, j, _) = g.coords(t);
+            (i0..=i1).contains(&i) && (j0..=j1).contains(&j)
+        })
+        .collect();
+    let mut next = 0;
+    loop {
+        let (m, heading) = if let Some(end) = ends.pop() {
+            end
+        } else if let Some(&m) = open.get(next) {
+            next += 1;
+            (m, None)
+        } else {
+            return true;
+        };
+        if from.contains(&m) || next > most {
+            return false;
+        }
+        if !allows(ctx.leg.node[m as usize], ctx.net) || ctx.own_nodes.contains(&m) {
+            continue;
+        }
+        let (i, j, l) = g.coords(m);
+        let taken = ctx.sum_occ_fast(&k_offs, i, j, l)
+            + ctx.sum_apart(i, j, l, rings().map(|(a, (k, _))| (a, k)));
+        if taken <= 0.0 && ctx.layer_factor(l).is_finite() {
+            for d in Dir8::ALL {
+                if heading.is_some_and(|h| turn_cost(&ctx.costs, Some(d), h).is_none()) {
+                    continue;
+                }
+                let (di, dj) = d.delta();
+                // One step back.
+                let (Some(x), Some(y)) = (i.checked_add_signed(-di), j.checked_add_signed(-dj))
+                else {
+                    continue;
+                };
+                if x < i0 || x > i1 || y < j0 || y > j1 {
+                    continue;
+                }
+                let n = g.idx(x, y, l);
+                if seen.contains(&n)
+                    || !ctx.edge_ok(n, m, d)
+                    || ctx.own_edges.contains(&(n.min(m), n.max(m)))
+                    || d.is_diagonal() && (used(g.idx(i, y, l)) || used(g.idx(x, j, l)))
+                {
+                    continue;
+                }
+                seen.insert(n);
+                open.push(n);
+            }
+        }
+        if ctx.no_via
+            || !ctx.vm.policy.through
+            || !allows(ctx.leg.via[g.planar(m) as usize], ctx.net)
+            || (0..g.nl()).all(|x| x == l || seen.contains(&g.idx(i, j, x)))
+        {
+            continue;
+        }
+        let taken = ctx.sum_hole_fast(&rh_offs, i, j)
+            + (0..g.nl())
+                .map(|x| {
+                    ctx.sum_occ_fast(&rv_offs, i, j, x)
+                        + ctx.sum_apart(i, j, x, rings().map(|(a, (_, rv))| (a, rv)))
+                })
+                .sum::<f32>();
+        if taken <= 0.0 {
+            open.extend((0..g.nl()).map(|x| g.idx(i, j, x)).filter(|&n| seen.insert(n)));
+        }
+    }
 }
 
 /// A search endpoint: a lattice node and the heading the route has there, if fixed
@@ -569,6 +725,10 @@ fn astar_in(
             + ctx.sum_apart(i, j, l, rings().map(|(a, (_, rv))| (a, rv)))
     };
     let has_own = !ctx.own_nodes.is_empty() || !ctx.own_edges.is_empty();
+    let rest = |i: u32, j: u32| match ctx.ahead {
+        Some(t) => t[((j - j0) * w + (i - i0)) as usize],
+        None => octile(i, j, target_box),
+    };
     while let Some(packed) = heap.pop() {
         let sx = (packed & 0xffff_ffff) as usize;
         if recs[sx].closed {
@@ -633,7 +793,7 @@ fn astar_in(
                 recs[lm].cost = c;
                 recs[lm].parent = u32::try_from(sx).unwrap_or(u32::MAX);
                 recs[lm].arrive = next;
-                heap.push(key(c + octile(mi, mj, target_box), lm));
+                heap.push(key(c + rest(mi, mj), lm));
             }
         };
         let lmul = ctx.layer_factor(l);
@@ -687,6 +847,9 @@ fn astar_in(
             } else {
                 1.0
             };
+            if ctx.free_only && cong > 0.0 {
+                continue;
+            }
             let pen = ctx.pour.map_or(0.0, |p| p.track_pen(m, l, mi, mj))
                 + ctx.near.map_or(0.0, |v| v[(mj * g.nx + mi) as usize]);
             let step = len
@@ -725,6 +888,9 @@ fn astar_in(
                 for x in lo..=hi {
                     cong += via_cong(i, j, x);
                 }
+                if ctx.free_only && cong > 0.0 {
+                    continue;
+                }
                 let lm = ((ll * h + (j - j0)) * w + (i - i0)) as usize * gap + (gap - 1);
                 touch(recs, lm);
                 if recs[lm].closed {
@@ -758,7 +924,7 @@ fn astar_in(
                 vcong[col] = cong;
             }
             let cong = vcong[col];
-            for ll in (0..nl).filter(|&x| x != l) {
+            for ll in (0..nl).filter(|&x| x != l && !(ctx.free_only && cong > 0.0)) {
                 let m = g.idx(i, j, ll);
                 if !allows(ctx.leg.node[m as usize], ctx.net) || ctx.own_nodes.contains(&m) {
                     continue;
@@ -792,6 +958,21 @@ mod tests {
 
     fn base() -> Costs {
         Costs { via: 8.0, bend45: 0.3, bend90: 1.0, via_turn: 2.0, kink: 20.0, pad_via: 3.0 }
+    }
+
+    #[test]
+    fn the_way_ahead_is_the_distance_to_the_nearest_target() {
+        let region = (3, 2, 21, 14);
+        let to = [(5, 13), (18, 4), (40, 40)]; // the last one lies outside
+        let t = ahead(region, to.into_iter());
+        for j in 2..=14 {
+            for i in 3..=21 {
+                let near = to[..2].iter().map(|&(x, y)| octile(i, j, (x, y, x, y)));
+                let want = near.fold(f32::INFINITY, f32::min);
+                let got = t[((j - 2) * 19 + (i - 3)) as usize];
+                assert!((got - want).abs() < 1e-3, "({i}, {j}): {got}, not {want}");
+            }
+        }
     }
 
     #[test]
@@ -899,6 +1080,8 @@ mod tests {
             layer_mul: &[],
             hist_scale: 1.0,
             no_via: false,
+            free_only: false,
+            ahead: None,
         };
         let (a, b) = (grid.idx(2, 3, 0), grid.idx(20, 11, 1));
         let src = [Endpoint { node: a, heading: None, forbid: 0, cost: 0.0 }];

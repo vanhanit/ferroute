@@ -110,7 +110,7 @@ of other routers take the pours off first, so they do not compare directly.
 | Board | Connections | Open, v0.53.0 | Open now | New KiCad errors |
 |---|---|---|---|---|
 | stm32h7-hdmi-sodimm | 567 | 382 | 16 | none |
-| scalenode-cm4 | 454 | 80 | 67 | none found (10 left, 22 in the original) |
+| scalenode-cm4 | 454 | 80 | 64 | none found (10 left, 22 in the original) |
 | seven | 240 | 26 | 10 | none |
 | discretesim-hwtest | 582 | 34 | 30 | none |
 | xerxes | 314 | 9 | 3 | none |
@@ -133,6 +133,56 @@ What it took:
 
 Tried on rp2350-pico2-bb48 without gain (600 s): tracks of 0.127 mm (62 open), signals allowed on the
 ground layer (66), both (62). Its 80-pin chip has pins 0.4 mm apart, and vias must be 0.7 mm wide.
+
+## Swaps: more connections when time is short
+
+Once a negotiation stalls, connections can be swapped one move at a time (ejection chains, RFC
+§4.3a). Six random boards with one layer go from 188 to 66 open connections that way. On finished
+boards that helps only where time is short. Open connections (ferroute's own count), seed 1, two
+threads, the same limit without and with swaps; KiCad finds no errors on the first three rows:
+
+| Board | Limit | Without | With |
+|---|---|---|---|
+| video | 600 s | 555 | 200 |
+| discretesim-hwtest, seeds 1, 2, 3 | 300 s | 93, 75, 79 | 66, 59, 67 |
+| kit-dev-coldfire-xilinx_5213 | 600 s | 14 | 14 |
+| video | 1200 s | 87 | 160 |
+| discretesim-hwtest | 1200 s | 30 | 40 |
+| scalenode-cm4 | 1200 s | 64 | 73 |
+| xerxes | 1200 s | 3 | 9 |
+| stm32h7-hdmi-sodimm | 1200 s | 16 | 7 |
+
+The windows that follow need room to move, and a fuller routing has less: on discretesim-hwtest
+their first stage starts from about 60 open connections either way, and closes 35 without swaps but
+15 with. The fuller layers also cut the pours into more pieces (scalenode-cm4: 75 instead of 120
+open after the routing, 97 instead of 72 after the pours). So swaps come in only where a time limit leaves less than
+six times what the negotiation took; the 1200 s rows are measurements with swaps switched on for
+every run. seven and rp2350-pico2-bb48 route their first way too quickly for that at 300 s.
+
+* **No re-routes for matched lengths while a tenth of a large board is open.** They took minutes and
+  their copper changed again anyway: scalenode-cm4 (1200 s, seeds 1, 2, 3) 67, 76, 90 → 64, 59, 73
+  open, xerxes 3, 9, 6 → 3, 8, 8.
+
+## Tried on the public benchmark boards without gain
+
+Open connections, seed 1, two threads.
+
+* Windows that see the pours as they really are: cut again after each gain, which counts only if
+  fewer connections are open then. discretesim-hwtest 30 → 39 open, scalenode-cm4 64 → 64 (1200 s).
+  The stitching after the windows closes most of what they open, so refusing it only costs moves.
+* Around the swaps, whose own plateau is about 20–27 open on seven, 66–70 on
+  rp2350-pico2-bb48 and 73 on discretesim-hwtest. It stays there whatever they start from (6, 12 or
+  50 rounds of negotiation) and with a price of 2 to 100, wider search windows, a lattice of 0.17 to
+  0.5 mm, one more layer, moves that only tidy nets, length as a second goal, and traces that hug
+  others. Searches with a weighted estimate (×1.4) take more steps and end no better (77 instead of
+  73 open).
+* A quarter to a half of what stays open on finished boards are pads that need a via to their pour.
+  Asking for those vias from the start leaves 27 instead of 44 open after the first routing on seven,
+  but the pours are cut again afterwards, into other pieces: finished boards after 300 s end between
+  6 better and 8 worse. So does routing every net again after the first cut.
+* One more stitching round without rip-up, no windows until only a fortieth of the board is open, and
+  matched lengths as the last stage (1200 s): seeds 1, 2, 3 of xerxes 3, 8, 8 → 9, 8, 13 and of
+  discretesim-hwtest 30, 42, 33 → 34, 37, 37.
 
 ## Tried without gain
 

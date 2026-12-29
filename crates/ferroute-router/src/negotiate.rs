@@ -25,6 +25,8 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod swap;
+
 /// One net to route.
 #[derive(Clone, Debug)]
 pub struct NetJob {
@@ -217,6 +219,8 @@ pub struct NegotiationConfig {
     pub keep_branches: bool,
     /// See [`crate::RouterConfig::fewest_give_way`].
     pub fewest_give_way: bool,
+    /// See [`crate::RouterConfig::swaps`].
+    pub swaps: crate::Swaps,
     /// Stops the negotiation before its next iteration once expired.
     pub deadline: crate::deadline::Deadline,
 }
@@ -243,6 +247,7 @@ pub struct NegotiationStats {
     pub batch: Option<crate::batch::BatchStats>,
 }
 
+#[derive(Clone)]
 struct State {
     /// Routes currently using each stub (0/1).
     stub_used: Vec<u16>,
@@ -536,6 +541,10 @@ fn hole_sites<'a>(
     })
 }
 
+/// A run is in haste where less time is left than this many times what the negotiation took
+/// ([`crate::Swaps::InHaste`]).
+const HASTE: u32 = 6;
+
 /// Rounds without progress after which a negotiation counts as stalled, the share of the nets
 /// in conflict (in percent) that counts as progress, and the fewest nets for it to matter.
 const STALL_ROUNDS: usize = 12;
@@ -747,6 +756,7 @@ fn route_one(
     near: Option<&[f32]>,
     lean: &[crate::lean::DirCosts],
     own_prev: Option<&NetRoute>,
+    kept: Option<(&NetRoute, usize)>,
 ) -> (NetRoute, u64, crate::batch::BatchStats) {
     // Batched mode (`own_prev` = the net's route in the frozen snapshot): search against
     // the snapshot without the net's own previous copper.
@@ -794,7 +804,7 @@ fn route_one(
         hole_occ: snap.as_ref().map_or(&st.hole_occ, |s| &s.hole_occ),
         apart: &apart,
         hist: &st.hist,
-        pres_fac: pres_fac * job.cong_scale.max(0.0),
+        pres_fac: if pres_fac.is_infinite() { 1.0 } else { pres_fac * job.cong_scale.max(0.0) },
         costs: job.costs,
         net: job.net,
         region: inflate(job.tbox, margin, grid),
@@ -809,6 +819,8 @@ fn route_one(
         layer_mul: &job.layer_mul,
         hist_scale: job.cong_scale.max(0.0),
         no_via: job.no_via,
+        free_only: pres_fac.is_infinite(),
+        ahead: None,
     };
     // node → (island, stub, heading into the stub) for every terminal.
     let mut term_of: FxHashMap<NodeIdx, Vec<TerminalRef>> = FxHashMap::default();
@@ -834,6 +846,17 @@ fn route_one(
     let mut used_stubs: Vec<u32> = Vec::new();
     // Stub headings at terminals whose stub is part of the route (copper leaves there).
     let mut stub_heads: Vec<(NodeIdx, Dir8)> = Vec::new();
+    let mut vias_used = 0u32;
+    let most = kept.map_or(usize::MAX, |(_, most)| most);
+    if let Some((r, _)) = kept.filter(|(r, _)| !r.paths.is_empty()) {
+        connected.fill(false);
+        job.plane.iter().for_each(|&i| connected[i] = true);
+        joined_islands(job, r).into_iter().for_each(|i| connected[i] = true);
+        used_stubs.clone_from(&r.stubs);
+        stub_heads = used_stub_heads(job, r);
+        route.paths.clone_from(&r.paths);
+        vias_used = r.paths.iter().map(|p| path_vias(grid, p)).sum();
+    }
     // Attaches the terminals at lattice node `n` whose islands satisfy `want`: a stub
     // becomes copper only if it does not duplicate a break-out in use and meets every copper
     // direction already at `n` (`mask`) at ≥ 90° (no acid trap). Returns the islands
@@ -878,8 +901,8 @@ fn route_one(
         }
         got
     };
-    let mut vias_used = 0u32;
-    while connected.iter().any(|c| !c) {
+    let before = route.paths.len();
+    while connected.iter().any(|c| !c) && route.paths.len() - before < most {
         let remaining: Vec<usize> = (0..job.islands.len()).filter(|&i| !connected[i]).collect();
         let tbox = remaining
             .iter()
@@ -946,6 +969,24 @@ fn route_one(
         let tmap: FxHashMap<NodeIdx, TargetInfo> =
             term_of.keys().filter_map(|&n| target(n).map(|t| (n, t))).collect();
         let target_now = |n: NodeIdx| tmap.get(&n).copied();
+        let ahead = kept.is_some().then(|| {
+            let at = tmap.keys().map(|&n| {
+                let (i, j, _) = grid.coords(n);
+                (i, j)
+            });
+            crate::search::ahead(ctx.region, at)
+        });
+        let ctx = Ctx { ahead: ahead.as_deref(), ..ctx };
+        if ctx.free_only
+            && crate::search::boxed_in(
+                &ctx,
+                &sources,
+                tmap.iter().map(|(&n, t)| (n, t.heading)),
+                swap::LOOK,
+            )
+        {
+            break;
+        }
         let found = if batched {
             let tlist: Vec<(NodeIdx, TargetInfo)> = tmap.iter().map(|(&n, &t)| (n, t)).collect();
             let o = crate::batch::search(&ctx, &sources, &tlist, tbox, &mut tables);
@@ -1010,6 +1051,13 @@ fn route_one(
     (route, searches, bstats)
 }
 
+/// Islands of `job` that the paths of `r` end at.
+fn joined_islands(job: &NetJob, r: &NetRoute) -> Vec<usize> {
+    let at =
+        |t: &Terminal| t.stub.map_or_else(|| ends_at(&r.paths, t.node), |s| r.stubs.contains(&s));
+    (0..job.islands.len()).filter(|&i| job.islands[i].iter().any(at)).collect()
+}
+
 /// Does a path of `paths` start or end at `node`?
 fn ends_at(paths: &[Vec<NodeIdx>], node: NodeIdx) -> bool {
     paths.iter().any(|p| p[0] == node || p[p.len() - 1] == node)
@@ -1055,6 +1103,7 @@ pub fn negotiate(
     cfg: &NegotiationConfig,
     order: &[usize],
 ) -> (Vec<NetRoute>, NegotiationStats) {
+    let began = std::time::Instant::now();
     let mut st = State {
         stub_used: vec![0; stubs.len()],
         sextra: vec![0; grid.len()],
@@ -1198,6 +1247,7 @@ pub fn negotiate(
                         near.as_deref(),
                         &cfg.lean,
                         cfg.batch.map(|_| &routes[j]),
+                        None,
                     )
                 })
                 .collect();
@@ -1308,6 +1358,15 @@ pub fn negotiate(
             stats.trimmed_for_legality += 1;
             routes[j] = left;
         }
+    }
+    let swaps = match cfg.swaps {
+        crate::Swaps::Off => false,
+        crate::Swaps::InHaste => cfg.deadline.short_of(began.elapsed() * HASTE),
+        crate::Swaps::Always => true,
+    };
+    if swaps {
+        let problem = swap::Problem { grid, legal, plan, jobs, stubs, cfg };
+        st = swap::improve(&problem, &margins, order, st, &mut routes);
     }
     // Smoothing: straighten each route on the lattice; keep only conflict-free results.
     for _pass in 0..2 {

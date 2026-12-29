@@ -179,6 +179,8 @@ fn ctx<'a>(x: &'a Instance, o: &'a Offsets) -> Ctx<'a> {
         layer_mul: &x.layer_mul,
         hist_scale: 1.0,
         no_via: x.no_via,
+        free_only: false,
+        ahead: None,
     }
 }
 
@@ -252,6 +254,32 @@ proptest! {
             assert_walk(&x, &p);
         }
     }
+}
+
+/// A goal that a look round it finds boxed in has no way at all, and the look finds most of
+/// those that have none.
+#[test]
+fn a_boxed_in_goal_has_no_way() {
+    let o = offsets();
+    let (mut found, mut missed) = (0, 0);
+    for seed in 0..3000 {
+        let mut x = instance(seed);
+        // Mostly free, or hardly anything has a way over free nodes.
+        let mut r = Rng::new(seed);
+        for v in [&mut x.occ, &mut x.hole] {
+            v.iter_mut().for_each(|n| *n *= u16::from(r.below(8) == 0));
+        }
+        let c = Ctx { free_only: true, ..ctx(&x, &o) };
+        let goal = |n: NodeIdx| x.targets.iter().find(|t| t.0 == n).map(|t| t.1);
+        let goals = || x.targets.iter().map(|&(n, _)| (n, goal(n).and_then(|t| t.heading)));
+        let way = crate::search::astar(&c, &x.sources, &goal, x.region);
+        let boxed = crate::search::boxed_in(&c, &x.sources, goals(), 10_000);
+        assert!(!boxed || way.is_none(), "seed {seed}: {way:?}");
+        assert!(!crate::search::boxed_in(&c, &x.sources, goals(), 0) || boxed);
+        found += u32::from(boxed);
+        missed += u32::from(!boxed && way.is_none());
+    }
+    assert!(found > 500 && missed * 2 < found, "{found} found, {missed} missed");
 }
 
 #[test]

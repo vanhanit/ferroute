@@ -230,6 +230,29 @@ through the centre:
 * After negotiation, any residual conflict is resolved by dropping the lowest-priority
   conflicting nets (completion < 100 %, never a violation).
 
+### 4.3a Swaps (`negotiate::swap`)
+On a board without room for everything PathFinder stalls: at 90 % of the nets in conflict the
+present factor has outgrown the history, and what then gives way takes many connections along.
+When the whole board is routed under a time limit, and less is left than six times what the
+negotiation took (`Swaps::InHaste`), ejection chains go on from the legal routing (rip-up and
+re-route with the growing prices of the breakout method):
+
+* An open net adds one connection, through other nets at a fixed price. Those lose only the
+  connections in its way and look for a way over free nodes. The move stays if no more
+  connections are open than before (those of critical nets count 1000 times); equal moves
+  stay too and lead on to other routings.
+* Nodes that nets fought about get dearer, whether the move stayed or not.
+* It ends after 15 moves per open net without a gain, or after half of the time that is left.
+* Eight moves are tried side by side on copies of one state; those that stay are the first in
+  order whose surroundings are apart. The result does not depend on the threads (INV-DET-1).
+* Most of the effort went into nets that turn out to have no way. A flood backwards from the
+  goals over free nodes (`search::boxed_in`, at most 3000 nodes) settles most of them, without
+  changing any result.
+
+Given time, the windows that follow get further without swaps: a fuller routing leaves them less
+room to move, and cuts the pours into more pieces (`docs/HANDROUTED.md`). So runs without a time
+limit have none, and neither do re-routes of some nets.
+
 ### 4.3b Lattice-preserving smoothing
 After negotiation, each route (in priority order, two passes) is straightened: a
 sub-path between two of its nodes is replaced by a straight or two-segment octilinear
@@ -726,6 +749,10 @@ DevOps/CI scaffolding, KiCad reader/writer, IPC client, GPU backend, SVG rendere
 * P. Shaw. *Using Constraint Programming and Local Search Methods to Solve Vehicle Routing Problems.* CP 1998 (LNS).
 * R. H. Swendsen, J.-S. Wang (1986); D. J. Earl, M. W. Deem (2005) — parallel tempering.
 * F. Glover. *Tabu Search — Part I.* ORSA J. Computing 1989.
+* F. Glover. *Ejection Chains, Reference Structures and Alternating Path Methods for Traveling
+  Salesman Problems.* Discrete Applied Mathematics 1996 — swaps (§4.3a).
+* P. Morris. *The Breakout Method for Escaping from Local Minima.* AAAI 1993 — swaps.
+* W. A. Dees, P. G. Karger. *Automated Rip-up and Reroute Techniques.* DAC 1982.
 * W. W.-M. Dai, T. Dayan, D. Staepelaere. *Topological Routing in SURF.* DAC 1991.
 * D. Blackman, S. Vigna. *Scrambled Linear Pseudorandom Number Generators.* ACM TOMS 2021 (xoshiro256\*\*).
 * KiCad IPC API developer docs — <https://dev-docs.kicad.org/en/apis-and-binding/ipc-api/>

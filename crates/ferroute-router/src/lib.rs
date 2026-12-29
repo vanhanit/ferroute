@@ -116,6 +116,20 @@ impl Core {
     }
 }
 
+/// When a negotiation is followed by swaps (`negotiate::swap`).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum Swaps {
+    /// Never: for re-routes of a few nets, which have little to swap and run many times.
+    Off,
+    /// Where the whole board is routed and a time limit leaves little time next to what the
+    /// negotiation took. Swaps close connections much faster than the windows that come later. Given the time, those get
+    /// further from a routing that is not as full.
+    #[default]
+    InHaste,
+    /// Always.
+    Always,
+}
+
 /// Router configuration.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RouterConfig {
@@ -179,6 +193,10 @@ pub struct RouterConfig {
     /// boards; on small ones the windows that follow end worse from it.
     #[serde(skip)]
     pub fewest_give_way: bool,
+    /// Whether the connections a negotiation leaves open are swapped for others until fewer
+    /// are open (`negotiate::swap`).
+    #[serde(skip)]
+    pub swaps: Swaps,
     /// Route only inside this area (default: the whole board): the lattice covers nothing
     /// else, and pads outside do not count. Set by local window re-routes.
     #[serde(skip)]
@@ -390,6 +408,7 @@ impl Default for RouterConfig {
             nets: None,
             keep_branches: false,
             fewest_give_way: false,
+            swaps: Swaps::default(),
             area: None,
             first: Vec::new(),
             lean: None,
@@ -1628,6 +1647,12 @@ pub(crate) fn route_prepared_if(
     let ncfg = NegotiationConfig {
         keep_branches: cfg.keep_branches,
         fewest_give_way: cfg.fewest_give_way,
+        // Late in a run with a limit time is always short, but re-routes of some nets are not
+        // what the finishing depends on.
+        swaps: match cfg.swaps {
+            Swaps::InHaste if cfg.nets.is_some() => Swaps::Off,
+            swaps => swaps,
+        },
         deadline: cfg.deadline.clone(),
         max_iterations: cfg.max_iterations,
         pres_fac_first: cfg.pres_fac_first,

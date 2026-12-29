@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 use super::*;
+use crate::deadline::Deadline;
 use crate::lns::LnsConfig;
 use ferroute_board::NetId;
 use ferroute_board::builder::{BoardBuilder, mm, pt10};
@@ -1153,6 +1154,88 @@ fn one_net_across_three_gives_way_to_them() {
     let out = route_once(&b.build(), &cfg).expect("route");
     assert_eq!(out.stats.negotiation.ripped_for_legality, 1);
     assert_eq!(out.failed, [across]);
+}
+
+// ---- swaps (`negotiate::swap`) ------------------------------------------------------
+
+/// One negotiation of a board with one layer for its traces, with and without swaps.
+fn on_one_layer(board: &Board, swaps: Swaps, deadline: Deadline) -> RouteOutcome {
+    let cfg = RouterConfig {
+        swaps,
+        deadline,
+        layers: Some(ferroute_board::LayerSet::single(ferroute_board::LayerId(0))),
+        ..no_lns()
+    };
+    route_once(board, &cfg).expect("route")
+}
+
+#[test]
+fn swaps_close_connections_a_negotiation_leaves_open() {
+    let (mut with, mut without) = (0, 0);
+    for seed in 1..=6 {
+        let board = random_board(seed, 26);
+        let run = |swaps| on_one_layer(&board, swaps, Deadline::never());
+        let (a, b) = (run(Swaps::Always), run(Swaps::Off));
+        assert_clean_and_complete(&board, &a, false);
+        assert_eq!(a.stats.drc_gate_rips, 0);
+        let (a, b) = (missing(&board, &a.edit), missing(&board, &b.edit));
+        with += a;
+        without += b;
+    }
+    assert!(without > 6 && with * 5 <= without * 4, "{with} open with swaps, {without} without");
+}
+
+#[test]
+fn swaps_do_not_depend_on_the_number_of_threads() {
+    let board = random_board(2, 26);
+    let run = |threads: usize| {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().expect("pool");
+        pool.install(|| on_one_layer(&board, Swaps::Always, Deadline::never()))
+    };
+    assert_eq!(run(1).edit, run(4).edit);
+}
+
+/// Swaps come in where time is short next to what the negotiation took, and only where the
+/// whole board is routed.
+#[test]
+fn swaps_are_for_runs_in_haste() {
+    let board = random_board(2, 26);
+    let left = |t: std::time::Duration| Deadline::timed(move || t, std::time::Duration::ZERO);
+    let (short, long) = (std::time::Duration::from_micros(2), std::time::Duration::from_secs(3600));
+    let run = |swaps, deadline| on_one_layer(&board, swaps, deadline).edit;
+    let (with, without) =
+        (run(Swaps::Always, Deadline::never()), run(Swaps::Off, Deadline::never()));
+    assert_ne!(with, without);
+    assert_eq!(run(Swaps::InHaste, left(short)), with);
+    assert_eq!(run(Swaps::InHaste, left(long)), without);
+    assert_eq!(run(Swaps::InHaste, Deadline::never()), without);
+    let some = |swaps, deadline| {
+        let nets = Some((0..board.nets.len()).map(|n| NetId(n as u32)).collect());
+        let cfg = RouterConfig { swaps, nets, deadline, ..no_lns() };
+        route_once(&board, &cfg).expect("route").edit
+    };
+    assert_eq!(some(Swaps::InHaste, left(short)), some(Swaps::Off, Deadline::never()));
+}
+
+/// A critical net across three others, on one layer: it keeps its way, the others give up one
+/// connection each, and no swap takes it back.
+#[test]
+fn swaps_never_give_up_a_critical_net() {
+    let mut b = BoardBuilder::new(mm(14), mm(30), 1);
+    for (k, x) in [4, 7, 10].into_iter().enumerate() {
+        let n = b.net(&format!("LONG{k}"));
+        b.header(&format!("A{k}"), Point::new(mm(x), mm(1)), 0.0, &[n]);
+        b.header(&format!("B{k}"), Point::new(mm(x), mm(29)), 0.0, &[n]);
+    }
+    let across = b.net("CLK");
+    b.header("C1", Point::new(mm(1), mm(15)), 0.0, &[across]);
+    b.header("C2", Point::new(mm(13), mm(15)), 0.0, &[across]);
+    let mut board = b.build();
+    board.nets[across.idx()].constraints.priority = Some(1);
+    let cfg = RouterConfig { swaps: Swaps::Always, ..no_lns() };
+    let out = route_once(&board, &cfg).expect("route");
+    assert_eq!(out.failed.len(), 3, "{:?}", out.failed);
+    assert!(!out.failed.contains(&across));
 }
 
 // ---- region-window re-route of open connections -------------------------------------

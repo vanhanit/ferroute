@@ -91,6 +91,7 @@ fn wish(bare: &Board, cfg: &RouterConfig, net: NetId) -> Result<Option<Wish>, Ro
         area: Rect::from_points(&pads).map(|r| r.inflate(ROOM)),
         order_rounds: 0,
         lns: LnsConfig { rounds: 0, ..cfg.lns },
+        swaps: crate::Swaps::Off,
         batch: None,
         ..cfg.clone()
     };
