@@ -6,6 +6,7 @@ from collections import defaultdict
 
 from .board import convex_gap, rotate
 from .calc import parse_value
+from .sexpr import value
 
 GND = re.compile(r"^/?(.*GND.*|VSS\w*|EARTH|CHASSIS)$", re.I)
 
@@ -260,6 +261,27 @@ def decoupling(board):
     return out
 
 
+def bare_supply_pins(board, most=5.0):
+    """[(chip, pad, mm to the nearest capacitor of its net)] for supply inputs that no capacitor serves."""
+    caps = defaultdict(list)
+    for c in board.fps:
+        if is_cap(c) and not off_board(board, c) and any(GND.match(p.net) for p in c.pads):
+            for p in c.pads:
+                caps[p.net].append(p)
+    out = []
+    for f in board.fps:
+        if not re.match(r"^(U|IC)\d", f.ref) or off_board(board, f):
+            continue
+        for net in sorted({p.net for p in f.pads}):
+            if not net or GND.match(net):
+                continue
+            for p in (p for p in f.pads if p.net == net and str(value(p.node, "pintype", "")).startswith("power_in")):
+                d = min((pad_gap(p, q) for q in caps[net]), default=1e9)
+                if d > most:
+                    out.append((f, p, d))
+    return out
+
+
 def check(board, cfg=None):
     """Findings [(severity, rule, text)] and figures of merit for the present placement."""
     cfg = cfg or {}
@@ -303,9 +325,13 @@ def check(board, cfg=None):
         for d, v, c, p, stated in caps:
             if c.side != p.fp.side and not p.drilled and stated:
                 add("W", "HR-1 side", "%s sits on the other side of %s: two vias lie in its loop" % (c.ref, ref))
-            most = 2.0 if v and v <= 1.1e-6 else 5.0 if v and v <= 1.1e-5 else 12.0
+            behind = v and v > 1.1e-7 and any(0 < w < v and e < d for e, w, *_ in caps)     # a smaller one sits at the pin
+            most = 2.0 if v and v <= 1.1e-6 and not behind else 5.0 if v and v <= 1.1e-5 else 12.0
             if stated and d > most:
                 add("W", "HR-1 distance", "%s (%s) is %.1f mm from %s.%s, keep it under %g mm" % (c.ref, c.val, d, ref, pin, most))
+    for f, p, d in bare_supply_pins(board):
+        near_ = "the nearest capacitor on %s is %.1f mm away" % (p.net, d) if d < 1e9 else "%s has no capacitor" % p.net
+        add("W", "HR-1 no capacitor", "%s.%s (%s): %s" % (f.ref, p.number, str(value(p.node, "pinfunction", "supply")), near_))
     # HR-3 crystals
     for f in placed:
         if not is_crystal(f):

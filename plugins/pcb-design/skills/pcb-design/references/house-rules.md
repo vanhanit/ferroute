@@ -9,7 +9,8 @@ reaches the pin last. Capacitor and pin are on the same side of the board, joine
 through a via; the ground via sits at the capacitor's ground pad.
 *Why:* the loop capacitor - pin - ground is an inductance, and the smallest capacitor works at the highest
 frequency, where a millimetre counts. *Checked by* `place check` (order, side, distance) and
-`route check` (path of the copper). Tell the tool which pin a capacitor serves with `decouples="U1.24"`.
+`route check` (path of the copper). Tell the tool which pin a capacitor serves with `decouples="U1.24"`;
+`place check` also names supply pins that have no capacitor within 5 mm.
 
 **HR-2 Fast signals.** Clocks and other fast edges are placed so that source and load are neighbours, and
 are routed first, short, on one layer, over an unbroken ground plane. No via if it can be avoided; if

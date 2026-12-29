@@ -531,9 +531,9 @@ def sync(sch, pcb, cfg):
     apply_config(board, cfg)
     pin_net, pin_info = {}, {}
     for name, nodes in nets.items():
-        for ref, pin, fn in nodes:
+        for ref, pin, fn, kind in nodes:
             pin_net[(ref, pin)] = name
-            pin_info[(ref, pin)] = fn
+            pin_info[(ref, pin)] = fn, kind
     infos = {r: _comp_info(c) for r, c in comps.items()}
     by_path = {str(value(f.node, "path", "")): f for f in board.fps}
     out = board.outline
@@ -589,8 +589,9 @@ def sync(sch, pcb, cfg):
             p.node[:] = [c for c in p.node if not (isinstance(c, list) and c[0] in ("net", "pinfunction", "pintype"))]
             if net:
                 p.node.append(["net", Q(net)])
-                if pin_info.get((ref, p.number)):
-                    p.node.append(["pinfunction", Q(pin_info[(ref, p.number)])])
+                for key, text in zip(("pinfunction", "pintype"), pin_info[(ref, p.number)]):
+                    if text:
+                        p.node.append([key, Q(text)])
         order = {"model": 2, "embedded_fonts": 1}
         n[2:] = sorted(n[2:], key=lambda c: order.get(c[0], 0) if isinstance(c, list) else 0)
     for f in list(board.fps):

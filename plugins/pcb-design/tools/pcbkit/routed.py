@@ -358,6 +358,42 @@ def corners(board):
     return out
 
 
+def net_table(board, globs=(), most=60):
+    """One line per routed net: length by layer, widths, vias. The longest first."""
+    length, width, vias = defaultdict(lambda: defaultdict(float)), defaultdict(set), defaultdict(int)
+    for n in board.root:
+        if not isinstance(n, list) or n[0] not in ("segment", "arc", "via"):
+            continue
+        net = str((find(n, "net") or ["", ""])[-1])
+        if n[0] == "via":
+            vias[net] += 1
+            continue
+        a, b = _xy(n, "start"), _xy(n, "end")
+        length[net][str(value(n, "layer"))] += _arc_length(a, _xy(n, "mid"), b) if n[0] == "arc" else math.dist(a, b)
+        width[net].add(float(value(n, "width", 0.2)))
+    rows = []
+    for net in set(length) | set(vias):
+        if globs and not any(place._glob(g, net) for g in globs):
+            continue
+        by, ws = length[net], sorted(width[net])
+        rows.append((-sum(by.values()), "%-20s %6.1f mm  %-26s width %s  %d via(s)" % (
+            net, sum(by.values()), " ".join("%s %.1f" % (l, by[l]) for l in board.layers if l in by) or "-",
+            "/".join("%g" % w for w in ws) or "-", vias[net])))
+    rows = [r for _, r in sorted(rows)]
+    return rows[:most] + (["... %d more nets" % (len(rows) - most)] if len(rows) > most else [])
+
+
+def _arc_length(a, m, b):
+    (ax, ay), (bx, by), (cx, cy) = a, m, b
+    d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by))
+    if abs(d) < 1e-12:
+        return math.dist(a, b)
+    ux = ((ax * ax + ay * ay) * (by - cy) + (bx * bx + by * by) * (cy - ay) + (cx * cx + cy * cy) * (ay - by)) / d
+    uy = ((ax * ax + ay * ay) * (cx - bx) + (bx * bx + by * by) * (ax - cx) + (cx * cx + cy * cy) * (bx - ax)) / d
+    r = math.dist((ux, uy), a)
+    return sum(2 * r * math.asin(min(1.0, math.dist(p, q) / (2 * r))) for p, q in ((a, m), (m, b)))
+
+
 def fast_nets(board, cfg):
     out = []
     for c in cfg.get("class", []):

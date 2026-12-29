@@ -28,7 +28,7 @@ def _pdf_to_png(pdf, stem, dpi, crop_mm):
         shutil.copy(pdf, out)
         print("no PDF rasteriser (install poppler-utils for pdftoppm); wrote the PDF")
         return [out]
-    return sorted(Path(stem).parent.glob(Path(stem).name + "-*.png"))
+    return sorted(p for p in Path(stem).parent.glob(Path(stem).name + "-*.png") if p.stem[len(Path(stem).name) + 1:].isdigit())
 
 
 def schematic(path, out=None, dpi=None, zoom=None):
@@ -37,7 +37,8 @@ def schematic(path, out=None, dpi=None, zoom=None):
     out = Path(out or path.with_suffix(""))
     dpi = dpi or (200 if zoom else 130)
     for old in out.parent.glob(out.name + "-*.png"):
-        old.unlink()
+        if old.stem[len(out.name) + 1:].isdigit():      # sheets of the last run, not the board's pictures
+            old.unlink()
     with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
         rel = Path(tmp).name + "/s.pdf"
         kicad.run_cli(["sch", "export", "pdf", "-o", rel, path.name], cwd=path.parent)

@@ -15,7 +15,8 @@ wrong: look them up, and write down the day.
    voltage, current, speed, accuracy, temperature, package limits.
 2. **Search** for two to four candidates each (`references/sourcing.md` says where and how). Prefer parts
    the assembler keeps in stock (JLCPCB "basic" or "preferred"), then common ones with several distributors.
-3. **Sort out:** absolute maximum ratings with margin, stock at least three times the need, status
+3. **Sort out:** recommended range covers the normal range, absolute maximum survives the surges (a 28 V part on a
+   28 V supply does not), temperature grade of the exact ordering code, stock at least three times the need, status
    active, a package the user can handle (hand soldering: no BGA or bottom-pad-only parts), a second source or
    a pin-compatible alternative for everything that is not a commodity.
 4. **Read the datasheet pages** that bite: pin table, absolute maximum, typical application, layout,
@@ -57,6 +58,9 @@ footprint = "Capacitor_SMD:C_0402_1005Metric"
 mpn = "CL05B104KO5NNNC"
 voltage = "16V"
 ```
+
+Leave out a key you could not find out (`stock`, `price`, `class`, `status`); the check then asks for it. Never write a guess.
+Fixed-voltage versions save the divider; adjustable ones let several rails share one line of the BOM.
 
 Check symbol and footprint against the datasheet's pin table and land pattern (`pcb.py sym LIB:NAME`,
 `pcb.py fp LIB:NAME`): a wrong footprint costs a board revision. KiCad's libraries have most parts; if not,

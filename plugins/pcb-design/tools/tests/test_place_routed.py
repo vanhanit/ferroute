@@ -49,6 +49,24 @@ class Place(unittest.TestCase):
                            cap("C2", 17, 14.5, "VCC", "100n", props={"Decouples": "U1.1"}))
         self.assertNotIn("HR-1 order", right)
 
+    def test_supply_pin_without_a_capacitor(self):
+        def u(kind="power_in"):
+            typed = pad("1", 0, 0, "VCC")[:-1] + ' (pinfunction "VDDA") (pintype "%s"))' % kind
+            return footprint("U1", 10, 15, [typed, pad("2", 0, 2, "GND"), pad("3", 2, 2, "S")])
+        text = "U1.1 (VDDA): the nearest capacitor on VCC is %s mm away"
+        far = self.rules(u(), cap("C1", 20, 15, "VCC"))
+        self.assertEqual(far["HR-1 no capacitor"], [text % "8.9"])      # 9.5 centre to centre, 0.3 mm per pad
+        self.assertEqual(self.rules(u())["HR-1 no capacitor"], ["U1.1 (VDDA): VCC has no capacitor"])
+        self.assertEqual(self.rules(u(), cap("C1", 20, 15, "VCC", gnd="S"))["HR-1 no capacitor"], ["U1.1 (VDDA): VCC has no capacitor"])
+        self.assertNotIn("HR-1 no capacitor", self.rules(u(), cap("C1", 13, 15, "VCC")))
+        self.assertNotIn("HR-1 no capacitor", self.rules(u("input")))
+
+    def test_one_microfarad_may_stand_behind_a_small_one(self):
+        far = cap("C1", 14, 14.5, "VCC", "1u", props={"Decouples": "U1.1"})
+        near = cap("C2", 17, 14.5, "VCC", "100n", props={"Decouples": "U1.1"})
+        self.assertNotIn("HR-1 distance", self.rules(chip(20, 15), far, near))
+        self.assertIn("HR-1 distance", self.rules(chip(20, 15), far))
+
     def test_overlap_and_outside(self):
         found = self.rules(cap("C1", 10, 10, "VCC"), cap("C2", 11, 10, "VCC"), cap("C3", 45, 10, "VCC"), cap("C4", 1.1, 20, "VCC"))
         self.assertEqual(found["courtyard-overlap"], ["C1 and C2 by 1.00 mm"])
@@ -125,6 +143,13 @@ class SupplyPaths(unittest.TestCase):
                        segment((15, 10), (20, 10), "VCC"), segment((20, 10), (25, 10), "VCC"))
         got = [t for _, r, t in routed.supply_paths(b) if r == "HR-1 order"]
         self.assertEqual(got, ["U1.1: the trace meets C1 (10u) before C2 (100n)"])
+
+    def test_table_of_nets(self):
+        arc = '(arc (start 110 70) (mid 117.071068 72.928932) (end 120 80) (width 0.3) (layer "B.Cu") (net "A"))'     # a quarter, r = 10
+        b = make_board(self, segment((0, 0), (10, 0), "A"), segment((0, 0), (0, 5), "B", width=0.5), arc, via((3, 3), "A"))
+        self.assertEqual([" ".join(r.split()) for r in routed.net_table(b)],
+                         ["A 25.7 mm F.Cu 10.0 B.Cu 15.7 width 0.2/0.3 1 via(s)", "B 5.0 mm F.Cu 5.0 width 0.5 0 via(s)"])
+        self.assertEqual(len(routed.net_table(b, ["B*"])), 1)
 
     def test_corners(self):
         b = make_board(self, segment((5, 5), (10, 5), "A"), segment((10, 5), (10, 10), "A"),
