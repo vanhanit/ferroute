@@ -77,6 +77,13 @@ jobs:
             cargo test -p ferroute-gpu --features gpu --locked
           }
 
+  skills:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: make skills-test
+
   audit:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
