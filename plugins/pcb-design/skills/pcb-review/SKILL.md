@@ -11,8 +11,8 @@ report. `pcb.py` stands for `python3 "${CLAUDE_PLUGIN_ROOT}/tools/pcb.py"`.
 
 ## Steps
 
-1. Read `design/requirements.md` and `design/status.md` if present. A foreign project may have neither: ask what the board
-   shall do, or derive it and say so.
+1. Read `design/requirements.md` and `design/status.md` if present. A foreign project may have neither: take what came with
+   the task, ask what the board shall do, or derive it and say so.
 2. Copy the KiCad files to a temporary folder and work there: `route check` refills the pours in the file. Run the tools:
 
 ```bash
@@ -20,12 +20,14 @@ pcb.py sch check hw/NAME.kicad_sch        # ERC, netlist, readability
 pcb.py bom hw/NAME.kicad_sch
 pcb.py place check hw/NAME                # house rules on placement
 pcb.py route check hw/NAME                # KiCad DRC, supply paths, ferroute's electrical report
+pcb.py route nets hw/NAME VCC USB_*       # length by layer, widths, vias of a net
 ```
 
 3. Look at the pictures: `sch view`, `board view`, `board view --bottom`, `--zoom` on the critical places.
 4. Go through the checklists: `references/schematic-checklist.md` for the drawing, `references/layout-checklist.md` for the board.
    Take the sections that apply. For each chip compare the netlist with the datasheet's pin table; that is
-   where the costly mistakes are.
+   where the costly mistakes are. The link is in the symbol's Datasheet field; search the part number otherwise. Without a
+   datasheet, compare with the pin names of the symbol and what you know of the part, and mark those findings as such.
 5. Load the references of `pcb-electrical` for the fields of the board and check their "layout" points.
 
 `sch check` works on any KiCad schematic. `place check` and `route check` work on any `.kicad_pcb`, too; without

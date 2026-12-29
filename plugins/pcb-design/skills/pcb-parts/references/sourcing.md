@@ -1,7 +1,9 @@
 # Where to look up parts
 
-Use what the session has, in this order. Every number needs its date and source; if nothing can be
-reached, say so and leave `price` and `stock` out rather than estimating.
+Use what the session has, in this order; if a host is refused, go on to the next and do not try its other pages.
+Every number needs its date and source. A price in a search result's excerpt has no date: use it to compare
+candidates, call it unverified, and leave `price`, `stock` and `checked` out of the parts file. If nothing can be
+reached, choose by data and ask the user to look up the last few.
 
 1. **A connected distributor tool or API** (Digi-Key, Mouser, Nexar/Octopart, Farnell) if the session has
    one. Keys belong in the environment, never in the project or the chat.

@@ -11,7 +11,7 @@ where to look). Do not decide and do not edit files; the caller does.
 Search the distributors, open the datasheets' first pages where a value decides, and drop everything that misses a hard
 requirement, is not active, or has less than three times the needed stock.
 
-Return at most 15 lines:
+Return this instead of the skill's table for the user, in at most 15 lines:
 
 - a table of two to four candidates: MPN, maker, supplier number, package, deciding values, price at the quantity, stock,
   class (basic/preferred/extended), date and source of price and stock;

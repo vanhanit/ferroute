@@ -377,7 +377,7 @@ def erc(path):
 
 
 def netlist(path):
-    """{net: [(ref, pin, pin name)]} and {ref: component node} from KiCad's netlist export."""
+    """{net: [(ref, pin, pin name, pin type)]} and {ref: component node} from KiCad's netlist export."""
     path = Path(path)
     with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
         rel = Path(tmp).name + "/n.net"
@@ -385,7 +385,7 @@ def netlist(path):
         root = sexpr.parse((path.parent / rel).read_text(encoding="utf-8"))
     nets = {}
     for n in find_all(find(root, "nets") or [], "net"):
-        nodes = [(str(value(d, "ref")), str(value(d, "pin")), str(value(d, "pinfunction", ""))) for d in find_all(n, "node")]
+        nodes = [(str(value(d, "ref")), str(value(d, "pin")), str(value(d, "pinfunction", "")), str(value(d, "pintype", ""))) for d in find_all(n, "node")]
         nets[str(value(n, "name", ""))] = nodes
     comps = {str(value(c, "ref")): c for c in find_all(find(root, "components") or [], "comp")}
     return nets, comps

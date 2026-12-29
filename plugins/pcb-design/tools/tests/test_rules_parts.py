@@ -34,6 +34,13 @@ class Classes(unittest.TestCase):
         self.assertEqual(classes[1]["track"], 0.5)
         self.assertGreater(classes[2]["clearance"], classes[0]["clearance"])
 
+    def test_a_class_narrower_than_default_is_named(self):
+        cfg = {"fab": "standard", "stackup": "2l-1.6", "track": 0.2, "class": [{"name": "P", "nets": ["VCC"], "track": 0.15},
+                                                                               {"name": "W", "nets": ["VDD"], "track": 0.4}]}
+        _, p, w = rules.resolve(cfg)[0]
+        self.assertIn("narrower than Default", " ".join(p["why"]))
+        self.assertNotIn("narrower", " ".join(w["why"]))
+
     def test_below_the_fab_is_refused(self):
         with self.assertRaisesRegex(rules.BoardError, "below the fab"):
             rules.resolve({"class": [{"name": "thin", "track": 0.1}]})

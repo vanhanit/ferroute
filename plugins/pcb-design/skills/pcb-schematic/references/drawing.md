@@ -58,7 +58,8 @@ prj.done()
 
 ```python
 mot = s.sheet("Motor", "motor.kicad_sch", P(230, 60), (30, 20), left=("PWM_A:in", "PWM_B:in"), right=("FAULT_N:out",))
-mot.label("PWM_A", u5["INA"], kind="hier", shape="input")
+mot.label("PWM_A", u5["INA"], kind="hier", shape="input")        # inside: the same name
+s.label("M1_PWM_A", mot.ports["PWM_A"], stub=5)                  # outside: the pin of the box, wire it or name it
 ```
 Supplies and grounds are global. A function used twice gets two sheets with their own references.
 

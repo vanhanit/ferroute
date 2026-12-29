@@ -27,7 +27,8 @@ A controller without its own D+ pull-up (STM32F103) needs 1.5 k from D+ to 3.3 V
 sink chip; check its default when the source offers less.
 
 **Linear regulator.** Input and output capacitors of the type and ESR the datasheet asks for: old parts
-(AMS1117) want ESR or 22 µF, new ones are stable with 1 µF ceramic. Dropout at full current and lowest input.
+(AMS1117, LM1117) want ESR at the output, a tantalum or a resistor in series; with ceramics alone they may oscillate. Newer
+ones are made for ceramics (LDL1117 has the same pins). Dropout at full current and lowest input.
 Heat: `calc ldo`. Reverse current when the output stays charged.
 
 **Buck converter.** Copy the maker's circuit for this output voltage: inductor from `calc buck`, input ceramic

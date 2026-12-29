@@ -34,6 +34,7 @@ HELP = """pcb.py commands (coordinates: schematic in 1.27 mm steps, board in mm)
                                    NAME.routes, locks them, and checks them at once
   route auto HW/NAME [ferroute options...]   routes the rest with ferroute, in place
   route stitch HW/NAME [GND [5]]   ties the pours of a net together with a via every so many mm
+  route nets HW/NAME [NET ...]     length by layer, widths and vias of each net
   route check HW/NAME              KiCad DRC, ferroute check, supply paths, fast nets, corners
   release HW/NAME [--house jlcpcb] gerbers, drills, placement, BOM, PDF, STEP into HW/release
 
@@ -233,8 +234,8 @@ def _place(args):
 
 
 def _route(args):
-    if len(args) < 2 or args[0] not in ("pre", "auto", "stitch", "check"):
-        raise ValueError("usage: route pre|auto|stitch|check HW/NAME [ferroute options]")
+    if len(args) < 2 or args[0] not in ("pre", "auto", "stitch", "nets", "check"):
+        raise ValueError("usage: route pre|auto|stitch|nets|check HW/NAME [ferroute options]")
     action, name, extra = args[0], args[1], args[2:]
     base, cfg = _paths(name)
     from . import board, routed
@@ -251,6 +252,9 @@ def _route(args):
         e, w = _findings(rows)
         print("laid and locked %d tracks and vias, and %d vias beside pads; RESULT: %s" % (n, vias, "FAIL" if e else "OK"))
         return 1 if e else 0
+    if action == "nets":
+        print("\n".join(routed.net_table(board.Board(pcb), extra)) or "no tracks")
+        return 0
     if action == "stitch":
         routed.drc(pcb)                                 # fills the pours, vias go where they overlap
         b = board.Board(pcb)
@@ -287,9 +291,17 @@ def _route(args):
     _, w = _findings(rows)
     try:
         _, text = routed.ferroute_check(pcb, rules_file if rules_file.exists() else None)
-        # KiCad has reported clearances and open connections already
-        told = [l[:200] for l in text.splitlines() if not l.strip().startswith(("- [drc]", "- [unrouted]", "quality:"))]
+        told, twice = [], 0
+        for l in text.splitlines():
+            if l.strip().startswith(("- [drc]", "- [unrouted]")):
+                twice += 1                              # KiCad has reported these already
+            elif not l.startswith("quality:"):
+                if told and told[-1].endswith("):") and not l.startswith(" "):
+                    told.pop()                          # a heading with nothing left below it
+                told.append(l[:200])
         print("FERROUTE CHECK\n" + "\n".join(told[:60]))
+        if twice:
+            print("  (%d more on clearances and open connections, as in KiCad's list above)" % twice)
     except kicad.KicadError as e:
         print("FERROUTE CHECK skipped: %s" % e)
     print("RESULT: %s (KiCad errors %d, house rule warnings %d)" % ("FAIL" if errors else "OK", errors, w))

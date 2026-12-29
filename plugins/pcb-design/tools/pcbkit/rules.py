@@ -81,6 +81,8 @@ def resolve(cfg):
             s = calc.spacing(v=c["voltage"])
             r["clearance"] = max(r["clearance"], s["b4_mm"])
             why.append("%g V needs %.2f mm under solder mask, %.2f mm bare" % (c["voltage"], s["b4_mm"], s["b2_mm"]))
+        if out and r["track"] < out[0]["track"] - 1e-9 and not any(c.get(k) for k in ("zdiff_ohm", "z0_ohm", "pairs", "gap")):
+            why.append("WARNING: narrower than Default (%.2f mm); state current_a or leave out track" % out[0]["track"])
         if r["track"] < fab["track"] - 1e-9:
             raise BoardError("class %s comes out at %.3f mm, below the fab's %.3f mm: choose a thicker dielectric, a wider gap or another fab"
                              % (c["name"], r["track"], fab["track"]))
