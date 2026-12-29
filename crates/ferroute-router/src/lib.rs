@@ -53,6 +53,7 @@ pub mod shorten;
 pub mod smooth;
 pub mod spread;
 pub mod straighten;
+pub mod supply;
 pub mod topo;
 pub mod topology;
 pub mod transition;
@@ -1917,6 +1918,7 @@ fn assemble(
             .chain(per_net.iter().flat_map(|e| e.2.iter().cloned()))
             .collect(),
         zone_fills: Vec::new(),
+        new_zones: Vec::new(),
     }
 }
 

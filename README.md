@@ -53,6 +53,9 @@ when moving one resistor half a millimetre would open a channel. ferroute combin
   **via-in-pad** (`--allow-via-in-pad`, filled and capped) and `--micro-in-pad` are opt-in,
   except in exposed pads (a QFN's centre pad boxed in by its pin rows), whose only
   break-out is a via inside them (`--no-via-in-exposed-pads` turns that off).
+* **Copper areas for supplies** (`--supply-areas`, opt-in): small pours along the traces of
+  supply nets wherever the finished board has room; with `--finish` also on a board that is
+  routed already.
 * **Teardrops** (`--teardrops`, KiCad-native) and **DFM checks** (annular ring, aspect
   ratio, minimum drill, NPTH clearance).
 * **Deterministic:** `--seed` replays a run bit-for-bit across thread counts and

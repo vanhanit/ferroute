@@ -521,6 +521,7 @@ fn splice(
         new_arcs: cur.edit.new_arcs.iter().filter(|t| out_hood(t.net)).cloned().collect(),
         new_vias: cur.edit.new_vias.iter().filter(|t| out_hood(t.net)).cloned().collect(),
         zone_fills: Vec::new(),
+        new_zones: Vec::new(),
     };
     out.new_tracks.extend(edit.new_tracks.iter().cloned());
     out.new_arcs.extend(edit.new_arcs.iter().cloned());
@@ -680,6 +681,7 @@ fn graft_once(
         new_arcs: donor.edit.new_arcs.iter().filter(|t| in_hood(t.net)).cloned().collect(),
         new_vias: donor.edit.new_vias.iter().filter(|t| in_hood(t.net)).cloned().collect(),
         zone_fills: Vec::new(),
+        new_zones: Vec::new(),
     };
     let part_failed: Vec<NetId> = donor.failed.iter().copied().filter(|&n| in_hood(n)).collect();
     let (edit, failed) = splice(cur, &hood, &part, &part_failed);
@@ -1375,6 +1377,7 @@ pub fn cross_toward(
             new_arcs: donor.edit.new_arcs.iter().filter(|t| in_hood(t.net)).cloned().collect(),
             new_vias: donor.edit.new_vias.iter().filter(|t| in_hood(t.net)).cloned().collect(),
             zone_fills: Vec::new(),
+            new_zones: Vec::new(),
         };
         let failed: Vec<NetId> = donor.failed.iter().copied().filter(|&n| in_hood(n)).collect();
         splice(&out, hood, &part, &failed)

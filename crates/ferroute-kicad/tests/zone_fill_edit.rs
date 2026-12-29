@@ -3,7 +3,7 @@
 mod common;
 
 use common::mm;
-use ferroute_board::{BoardEdit, LayerId, ZoneFill};
+use ferroute_board::{BoardEdit, LayerId, PadConnection, ZoneFill};
 use ferroute_geom::{Point, Polygon};
 use ferroute_kicad::{KicadBoard, ReadOptions, read_board};
 
@@ -78,4 +78,28 @@ fn an_emptied_zone_loses_its_fills_and_bad_indices_are_rejected() {
     let bad = BoardEdit { zone_fills: vec![(7, vec![])], ..BoardEdit::default() };
     assert!(kb.doc.apply_edit(&kb.board, &bad, 1).is_err());
     assert_eq!(kb.doc.to_kicad_string(), after, "failed edits leave the document unchanged");
+}
+
+#[test]
+fn new_areas_are_read_back_as_written() {
+    let mut kb = read(TWO_ZONES);
+    let mut z = kb.board.zones[0].clone();
+    (z.priority, z.clearance, z.pad_connection) = (3, 150_000, PadConnection::None);
+    z.fills[0].polys = vec![tri(2.0)];
+    // A later refill of the new zone, which follows the board's own two, is what counts.
+    let fresh = vec![ZoneFill { layer: LayerId(0), polys: vec![tri(5.0)] }];
+    let edit = BoardEdit {
+        new_zones: vec![z.clone()],
+        zone_fills: vec![(2, fresh.clone())],
+        ..BoardEdit::default()
+    };
+    kb.doc.apply_edit(&kb.board, &edit, 1).unwrap();
+    let again = read_board(&kb.doc.to_kicad_string(), &ReadOptions::default()).unwrap().board;
+    assert_eq!(again.zones.len(), 3);
+    z.fills = fresh;
+    assert!(again.zones.contains(&z), "{:?}", again.zones);
+    // Copper of no net is no supply area.
+    z.net = ferroute_board::NetId::NONE;
+    let edit = BoardEdit { new_zones: vec![z], ..BoardEdit::default() };
+    assert!(kb.doc.apply_edit(&kb.board, &edit, 1).is_err());
 }

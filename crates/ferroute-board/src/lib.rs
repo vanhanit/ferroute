@@ -1224,6 +1224,7 @@ impl Board {
         self.tracks.extend(edit.new_tracks.iter().cloned());
         self.arcs.extend(edit.new_arcs.iter().cloned());
         self.vias.extend(edit.new_vias.iter().cloned());
+        self.zones.extend(edit.new_zones.iter().cloned());
         for (zi, fills) in &edit.zone_fills {
             if let Some(z) = self.zones.get_mut(*zi as usize) {
                 z.fills.clone_from(fills);
@@ -1255,9 +1256,13 @@ pub struct BoardEdit {
     #[serde(default)]
     pub new_arcs: Vec<ArcTrack>,
     pub new_vias: Vec<Via>,
-    /// Recomputed fills `(index into Board::zones, all fills of that zone)`.
+    /// Recomputed fills `(index into Board::zones, all fills of that zone)`; the new zones
+    /// follow the board's own.
     #[serde(default)]
     pub zone_fills: Vec<(u32, Vec<ZoneFill>)>,
+    /// New copper areas with their fills (`ferroute_router::supply`).
+    #[serde(default)]
+    pub new_zones: Vec<Zone>,
 }
 
 impl BoardEdit {
@@ -1286,8 +1291,12 @@ impl BoardEdit {
                 _ => return Err(format!("{} is not movable but was moved", fp.reference)),
             }
         }
-        if self.zone_fills.iter().any(|(zi, _)| *zi as usize >= board.zones.len()) {
+        let zones = board.zones.len() + self.new_zones.len();
+        if self.zone_fills.iter().any(|(zi, _)| *zi as usize >= zones) {
             return Err("fill edit of an unknown zone".into());
+        }
+        if self.new_zones.iter().any(|z| z.fixed || z.net == NetId::NONE) {
+            return Err("new copper areas must belong to a net".into());
         }
         if self.new_tracks.iter().any(|t| t.origin != Origin::Routed)
             || self.new_arcs.iter().any(|a| a.origin != Origin::Routed)

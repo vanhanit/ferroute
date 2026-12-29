@@ -6,7 +6,7 @@ use crate::KicadError;
 use crate::read::NetDialect;
 use crate::sexpr::SExpr;
 use crate::util::{float, format_angle, kq, kv, node, norm180, same_angle, uuid_for, xy_node};
-use crate::write::KICAD10_VERSION;
+use crate::write::{KICAD10_VERSION, new_zone_node};
 use ferroute_board::{
     ArcTrack, Board, BoardEdit, Placement, RemovedItems, RipupScope, Track, Via, ViaKind,
 };
@@ -17,6 +17,7 @@ use std::collections::BTreeSet;
 pub(crate) const KIND_TRACK: u64 = 1;
 pub(crate) const KIND_VIA: u64 = 2;
 pub(crate) const KIND_ARC: u64 = 3;
+pub(crate) const KIND_ZONE: u64 = 4;
 
 /// A parsed `.kicad_pcb` that can be edited in place and written back.
 #[derive(Clone, Debug)]
@@ -37,6 +38,7 @@ pub struct KicadDocument {
     pub(crate) added_tracks: u64,
     pub(crate) added_arcs: u64,
     pub(crate) added_vias: u64,
+    pub(crate) added_zones: u64,
 }
 
 fn at_number(at: &SExpr, i: usize) -> Result<f64, KicadError> {
@@ -160,7 +162,20 @@ pub(crate) fn net_node(
     })
 }
 
-fn layer_name(board: &Board, l: ferroute_board::LayerId) -> Result<String, KicadError> {
+/// Net nodes of a zone: older files name the net beside its number.
+pub(crate) fn zone_net_nodes(
+    dialect: &NetDialect,
+    board: &Board,
+    net: ferroute_board::NetId,
+) -> Result<Vec<SExpr>, KicadError> {
+    let mut v = vec![net_node(dialect, board, net)?];
+    if let (NetDialect::Codes(_), Some(n)) = (dialect, board.nets.get(net.idx())) {
+        v.push(kq("net_name", n.name.as_str()));
+    }
+    Ok(v)
+}
+
+pub(crate) fn layer_name(board: &Board, l: ferroute_board::LayerId) -> Result<String, KicadError> {
     board
         .copper_layers
         .get(l.0 as usize)
@@ -279,7 +294,8 @@ fn apply_zone_fills(root: &mut SExpr, board: &Board, edit: &BoardEdit) -> Result
             "board does not match this document (copper zone count differs)".into(),
         ));
     }
-    for (zi, fills) in &edit.zone_fills {
+    let of_board = |(zi, _): &&(u32, _)| (*zi as usize) < board.zones.len();
+    for (zi, fills) in edit.zone_fills.iter().filter(of_board) {
         let at_node = *nodes
             .get(*zi as usize)
             .ok_or_else(|| KicadError::Format("fill edit of an unknown zone".into()))?;
@@ -338,6 +354,7 @@ impl KicadDocument {
             added_tracks: 0,
             added_arcs: 0,
             added_vias: 0,
+            added_zones: 0,
         }
     }
 
@@ -518,6 +535,13 @@ impl KicadDocument {
             let idx = self.added_vias + i as u64;
             new_nodes.push(via_node(&self.dialect, after, v, seed, idx, self.version)?);
         }
+        for (i, z) in edit.new_zones.iter().enumerate() {
+            let at = board_before.zones.len() + i;
+            let fresh = edit.zone_fills.iter().find(|(zi, _)| *zi as usize == at);
+            let fills = fresh.map_or(&z.fills, |f| &f.1);
+            let uuid = uuid_for(seed, KIND_ZONE, self.added_zones + i as u64);
+            new_nodes.push(new_zone_node(&self.dialect, board_before, z, fills, uuid)?);
+        }
         let mut edited = self.root.clone();
         for m in &edit.moves {
             let idx = *self
@@ -563,6 +587,7 @@ impl KicadDocument {
         self.added_tracks += edit.new_tracks.len() as u64;
         self.added_arcs += edit.new_arcs.len() as u64;
         self.added_vias += edit.new_vias.len() as u64;
+        self.added_zones += edit.new_zones.len() as u64;
         Ok(())
     }
 }

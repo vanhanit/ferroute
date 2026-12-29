@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Complete KiCad 10 `.kicad_pcb` generation from a [`Board`].
 
-use crate::doc::{arc_node, track_node, via_node};
+use crate::doc::{arc_node, layer_name, track_node, via_node, zone_net_nodes};
+use crate::error::KicadError;
 use crate::layers::kicad_cu_id;
 use crate::read::NetDialect;
 use crate::sexpr::SExpr;
 use crate::util::{format_angle, kq, kv, node, norm180, uuid_for, xy_node};
-use ferroute_board::{Board, Footprint, LayerSet, Pad, PadShape, Side};
+use ferroute_board::{Board, Footprint, LayerSet, Pad, PadConnection, PadShape, Side};
 use ferroute_geom::units::format_mm;
 use ferroute_geom::{Coord, Point, Polygon, Rect};
 
@@ -318,6 +319,58 @@ fn keepout_node(board: &Board, k: &ferroute_board::Keepout, i: usize, ids: &mut 
             node("polygon", vec![polygon_pts(&k.area)]),
         ],
     )
+}
+
+/// Node of a copper area this run adds, with its own relief and priority.
+pub(crate) fn new_zone_node(
+    dialect: &NetDialect,
+    board: &Board,
+    z: &ferroute_board::Zone,
+    fills: &[ferroute_board::ZoneFill],
+    uuid: String,
+) -> Result<SExpr, KicadError> {
+    let mut v = zone_net_nodes(dialect, board, z.net)?;
+    let mut fill_nodes = Vec::new();
+    let mut names = Vec::new();
+    for l in z.layers.iter() {
+        names.push(SExpr::quoted(layer_name(board, l)?));
+    }
+    for f in fills {
+        for p in &f.polys {
+            let on = kq("layer", layer_name(board, f.layer)?);
+            fill_nodes.push(node("filled_polygon", vec![on, polygon_pts(p)]));
+        }
+    }
+    v.push(if names.len() == 1 { node("layer", names) } else { node("layers", names) });
+    v.push(kq("uuid", uuid));
+    v.push(node("hatch", vec![SExpr::sym("edge"), SExpr::sym("0.5")]));
+    v.push(kv("priority", z.priority.to_string()));
+    let mut connect = vec![kv("clearance", format_mm(z.clearance))];
+    let joins = match z.pad_connection {
+        PadConnection::Solid => Some("yes"),
+        PadConnection::None => Some("no"),
+        PadConnection::ThruHoleOnly => Some("thru_hole_only"),
+        PadConnection::ThermalRelief => None,
+    };
+    if let Some(j) = joins {
+        connect.insert(0, SExpr::sym(j));
+    }
+    v.push(node("connect_pads", connect));
+    v.push(kv("min_thickness", format_mm(z.min_thickness)));
+    v.push(kv("filled_areas_thickness", "no"));
+    v.push(node(
+        "fill",
+        vec![
+            SExpr::sym("yes"),
+            kv("thermal_gap", format_mm(z.thermal_gap)),
+            kv("thermal_bridge_width", format_mm(z.thermal_bridge_width)),
+            kv("island_removal_mode", "0"),
+        ],
+    ));
+    v.push(node("polygon", vec![polygon_pts(&z.outline)]));
+    v.extend(z.cutouts.iter().map(|c| node("polygon", vec![polygon_pts(c)])));
+    v.extend(fill_nodes);
+    Ok(node("zone", v))
 }
 
 fn copper_zone_node(board: &Board, z: &ferroute_board::Zone, ids: &mut Ids) -> SExpr {

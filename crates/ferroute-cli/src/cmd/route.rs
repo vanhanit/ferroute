@@ -191,6 +191,10 @@ pub struct RouteArgs {
     /// the next one is more than 1.5 mm from the pad).
     #[arg(long)]
     pub no_capacitor_vias: bool,
+    /// Lay copper areas along the unlocked traces of supply nets (named like +5V, VCC, VDD), where
+    /// there is room on the finished board.
+    #[arg(long)]
+    pub supply_areas: bool,
     /// Do not move fast traces that run side by side apart (default: they spread into free
     /// room at the same length and via count, for less crosstalk).
     #[arg(long)]
@@ -582,6 +586,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
         refill_zones: !a.no_refill_zones,
         return_vias: !a.no_return_vias,
         capacitor_vias: !a.no_capacitor_vias,
+        supply_areas: a.supply_areas,
         spread: !a.no_spread,
         shorten: !a.no_shorten,
         shorten_old: a.shorten,

@@ -62,6 +62,8 @@ pub struct PipelineConfig {
     /// of its own (`ferroute_router::capdrop`).
     #[serde(default = "default_true")]
     pub capacitor_vias: bool,
+    /// Lay copper areas along the unlocked traces of supply nets ([`ferroute_router::supply`]).
+    pub supply_areas: bool,
     /// Move fast traces that run side by side apart where there is room, at the same length
     /// and via count (`ferroute_router::spread`).
     #[serde(default = "default_true")]
@@ -136,6 +138,7 @@ impl Default for PipelineConfig {
             fill: FillMode::Refill,
             return_vias: true,
             capacitor_vias: true,
+            supply_areas: false,
             spread: true,
             shorten: true,
             shorten_old: false,
@@ -485,6 +488,9 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
     if cfg.capacitor_vias && !cfg.only_open && !deadline.expired() {
         add_capacitor_vias(&mut res, &deadline);
     }
+    if cfg.supply_areas && !deadline.expired() {
+        add_supply_areas(&mut res, &deadline);
+    }
     if let Some(radius) = cfg.curves.filter(|&r| r > 0 && !deadline.expired()) {
         curve_bends(&mut res, radius, &deadline);
     }
@@ -548,6 +554,113 @@ fn add_capacitor_vias(res: &mut PipelineResult, deadline: &Deadline) {
         res.rule_notes
             .push(format!("{kept} via(s) added beside capacitors far from the way to their plane"));
     }
+}
+
+/// Lays copper areas along the unlocked supply traces ([`ferroute_router::supply`]): all of them,
+/// or else those the oracle accepts with the pours below cut again.
+fn add_supply_areas(res: &mut PipelineResult, deadline: &Deadline) {
+    let areas = ferroute_router::supply::areas(&res.board_after, &refilled_zones(res));
+    let first = res.board_after.zones.len();
+    lay_areas(res, &areas, deadline);
+    let laid = &res.board_after.zones[first..];
+    if laid.is_empty() {
+        return;
+    }
+    let worth = |z| ferroute_router::supply::worth(&res.board_after, z);
+    #[allow(clippy::cast_precision_loss)]
+    let mm2 = laid.iter().filter_map(worth).sum::<i128>() as f64 / 1e12;
+    let note = format!("{} copper area(s) along supply traces, {mm2:.0} mm²", laid.len());
+    res.rule_notes.push(note);
+}
+
+/// Adds the areas the finished board accepts: all but those a violation names, or else by
+/// halves.
+fn lay_areas(res: &mut PipelineResult, areas: &[ferroute_board::Zone], deadline: &Deadline) {
+    if areas.is_empty() || deadline.expired() {
+        return;
+    }
+    let Err(bad) = try_areas(res, areas) else { return };
+    tracing::debug!(areas = areas.len(), bad = bad.len(), "copper areas refused");
+    if !bad.is_empty() {
+        let rest: Vec<_> = areas.iter().filter(|a| !bad.contains(a)).cloned().collect();
+        return lay_areas(res, &rest, deadline);
+    }
+    if areas.len() == 1 {
+        return;
+    }
+    let (a, b) = areas.split_at(areas.len() / 2);
+    lay_areas(res, a, deadline);
+    lay_areas(res, b, deadline);
+}
+
+/// Adds those of `areas` that hold enough copper, if the board stays as legal and as
+/// connected as it is. Pours of lower priority are cut again on the layers they share.
+///
+/// # Errors
+/// The areas that new violations name (none if only connections were lost).
+fn try_areas(
+    res: &mut PipelineResult,
+    areas: &[ferroute_board::Zone],
+) -> Result<(), Vec<ferroute_board::Zone>> {
+    let refilled = refilled_zones(res);
+    let first = refilled.len();
+    let filled = |areas: &[ferroute_board::Zone]| {
+        let mut b = res.board_after.clone();
+        b.zones.extend_from_slice(areas);
+        let mut fills = ferroute_drc::fill::fill_zones(&b).fills;
+        fills.retain(|(zi, _)| refilled.get(*zi as usize).copied().unwrap_or(true));
+        for (zi, zone) in &mut fills {
+            let old = &b.zones[*zi as usize];
+            for f in zone.iter_mut().filter(|_| (*zi as usize) < first) {
+                let below = areas.iter().any(|a| {
+                    a.layers.contains(f.layer)
+                        && (a.outline.bbox().zip(old.outline.bbox()))
+                            .is_some_and(|(a, o)| a.intersects(o))
+                });
+                if let Some(was) = old.fills.iter().find(|o| o.layer == f.layer && !below) {
+                    f.polys.clone_from(&was.polys);
+                }
+            }
+        }
+        b.apply(&BoardEdit { zone_fills: fills.clone(), ..BoardEdit::default() });
+        (b, fills)
+    };
+    let (mut b, mut fills) = filled(areas);
+    let good: Vec<ferroute_board::Zone> = (areas.iter().zip(&b.zones[first..]))
+        .filter(|(_, z)| ferroute_router::supply::worth(&b, z).is_some())
+        .map(|(a, _)| a.clone())
+        .collect();
+    if good.is_empty() {
+        return Ok(());
+    }
+    if good.len() < areas.len() {
+        (b, fills) = filled(&good);
+    }
+    let drc = ferroute_drc::check(&b, &DrcConfig::default());
+    let issues = ferroute_drc::rules::check_constraints(&b);
+    if drc.introduced().count() > res.metrics.introduced_violations
+        || drc.violations.len() > res.metrics.total_violations
+        || drc.connectivity.connections_missing > res.metrics.connections_missing
+        || issues.len() > res.constraint_issues.len()
+    {
+        let named: BTreeSet<usize> = (drc.violations.iter())
+            .flat_map(|v| [Some(v.a), v.b])
+            .filter_map(|i| match i {
+                Some(ItemRef::Zone(z)) => (z as usize).checked_sub(first),
+                _ => None,
+            })
+            .collect();
+        return Err(good
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| named.contains(i))
+            .map(|(_, z)| z)
+            .collect());
+    }
+    res.edit.new_zones.extend_from_slice(&good);
+    merge_fills(&mut res.edit.zone_fills, &fills);
+    (res.board_after, res.drc, res.constraint_issues) = (b, drc, issues);
+    Ok(())
 }
 
 /// Rounds of tighter curves before those still in the way are given up.
@@ -2154,6 +2267,7 @@ fn finish(staged: Staged) -> Result<PipelineResult, RouteError> {
             new_tracks: out.edit.new_tracks.clone(),
             new_vias: out.edit.new_vias.clone(),
             zone_fills: Vec::new(),
+            new_zones: Vec::new(),
         };
         let notes =
             ferroute_router::tune::tune_lengths_until(&policy_board, &mut edit, &router.deadline);

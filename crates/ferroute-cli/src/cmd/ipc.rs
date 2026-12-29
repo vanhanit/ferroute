@@ -187,6 +187,7 @@ pub fn run(c: &IpcCommand) -> Result<ExitCode> {
                 no_refill_zones: false,
                 no_return_vias: false,
                 no_capacitor_vias: false,
+                supply_areas: false,
                 no_spread: false,
                 no_shorten: false,
                 shorten: false,
