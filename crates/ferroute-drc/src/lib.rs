@@ -209,6 +209,18 @@ impl CopperItem {
     }
 }
 
+impl CopperItem {
+    /// The layers on which other copper of the net joins the item. A plated pad drawn on some
+    /// layers only is in the way on all of them ([`Board::ring_layers`]).
+    #[must_use]
+    pub fn joining_layers(&self, board: &Board) -> LayerSet {
+        match self.item {
+            ItemRef::Pad(p) => LayerSet(self.layers.0 & board.pad(p).layers.0),
+            _ => self.layers,
+        }
+    }
+}
+
 /// Collects every copper item of the board (pads with copper, tracks, vias).
 #[must_use]
 pub fn copper_items(board: &Board) -> Vec<CopperItem> {
@@ -226,7 +238,7 @@ pub fn copper_items(board: &Board) -> Vec<CopperItem> {
             item: ItemRef::Pad(id),
             bbox: hull.bbox(),
             hull,
-            layers: pad.layers,
+            layers: board.ring_layers(id),
             net: pad.net,
             footprint: Some(pad.footprint),
             introduced: moved[pad.footprint.idx()],

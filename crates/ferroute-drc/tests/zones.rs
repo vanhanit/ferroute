@@ -3,8 +3,8 @@
 
 use ferroute_board::builder::{BoardBuilder, mm, pt10};
 use ferroute_board::{
-    Board, LayerId, LayerSet, NetId, Origin, PadConnection, Rings, Track, Via, ViaKind, Zone,
-    ZoneFill,
+    Board, Drill, LayerId, LayerSet, NetId, Origin, PadConnection, PadShape, Rings, Track, Via,
+    ViaKind, Zone, ZoneFill,
 };
 use ferroute_drc::{DrcConfig, ItemRef, ViolationKind, check};
 use ferroute_geom::{Hull, Point, Polygon};
@@ -290,4 +290,32 @@ fn bare_npth_holes_use_the_rules_not_the_zone_local_clearance() {
         r.violations.iter().find(|v| v.kind == ViolationKind::Clearance).unwrap().required,
         200_000
     );
+}
+
+/// KiCad's DRC counts a plated pad on every layer its hole passes, also those it is not drawn
+/// on; a track of its own net there still does not join it.
+#[test]
+fn a_plated_pad_is_in_the_way_on_every_layer() {
+    let mut b = BoardBuilder::new(mm(30), mm(20), 2);
+    let (a, c) = (b.net("A"), b.net("C"));
+    b.smd2("H1", pt10(150, 100), 0.0, a, a);
+    let mut board = b.build();
+    board.pads.truncate(1);
+    let pad = &mut board.pads[0];
+    (pad.local_pos, pad.shape) = (Point::ORIGIN, PadShape::Circle { diameter: mm(4) });
+    (pad.layers, pad.drill) = (LayerSet::single(LayerId(1)), Some(Drill::round(mm(1), true)));
+    let over = |net, y| track(pt10(50, y), pt10(250, y), net, 0, Origin::Routed);
+    let clash = |b: &Board| check(b, &DrcConfig::default()).introduced().count();
+    board.tracks = vec![over(c, 111)];
+    assert_eq!(clash(&board), 1, "over the pad, 0.5 mm from its hole");
+    board.pads[0].rings = Rings::Used { keep: LayerSet::EMPTY };
+    assert_eq!(clash(&board), 0, "only the hole is left there");
+    board.pads[0].rings = Rings::Every;
+    board.pads[0].drill = Some(Drill::round(mm(1), false));
+    assert_eq!(clash(&board), 0, "an unplated hole");
+    board.pads[0].drill = Some(Drill::round(mm(1), true));
+    board.tracks = vec![over(a, 100)];
+    assert_eq!(clash(&board), 0);
+    let loose = ferroute_drc::connectivity::loose_copper(&board);
+    assert_eq!(loose.len(), 1, "no ring joins the track to the pad");
 }

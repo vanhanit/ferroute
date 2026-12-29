@@ -95,7 +95,10 @@ fn joined(board: &Board, items: &[CopperItem]) -> UnionFind {
     let mut uf = UnionFind::new(items.len() + crate::zones::fill_count(board));
     for (i, j) in grid.pairs(&boxes) {
         let (a, b) = (&items[i as usize], &items[j as usize]);
-        if a.net != b.net || a.net == NetId::NONE || !a.layers.intersects(b.layers) {
+        if a.net != b.net
+            || a.net == NetId::NONE
+            || !a.joining_layers(board).intersects(b.joining_layers(board))
+        {
             continue;
         }
         if a.hull.clearance_violated(&b.hull, CONTACT_TOLERANCE) {

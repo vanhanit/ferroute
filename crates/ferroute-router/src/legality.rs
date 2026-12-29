@@ -405,7 +405,7 @@ impl Obstacles {
             if !pad.layers.is_empty() {
                 items.push(Obstacle {
                     hull: board.pad_hull(id),
-                    layers: pad.layers,
+                    layers: board.ring_layers(id),
                     net: pad.net,
                     kind: ObsKind::Copper {
                         class: class_of(pad.net),

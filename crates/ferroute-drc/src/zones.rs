@@ -247,7 +247,7 @@ pub fn fill_links(board: &Board, items: &[CopperItem]) -> Vec<(u32, u32)> {
         let zone = &board.zones[f.zone as usize];
         for i in grid.query(f.bbox.inflate(CONTACT_TOLERANCE), &boxes) {
             let it = &items[i as usize];
-            if it.net != f.net || !it.layers.contains(f.layer) {
+            if it.net != f.net || !it.joining_layers(board).contains(f.layer) {
                 continue;
             }
             if let ItemRef::Pad(p) = it.item

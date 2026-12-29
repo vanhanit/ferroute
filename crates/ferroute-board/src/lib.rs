@@ -979,6 +979,20 @@ impl Board {
         LayerSet::all(self.layer_count())
     }
 
+    /// The copper layers on which a pad is in the way of other nets: KiCad's DRC counts a
+    /// plated pad on every layer its hole passes, also those it is not drawn on, unless its
+    /// unused rings are removed. It joins copper only on [`Pad::layers`].
+    #[must_use]
+    pub fn ring_layers(&self, id: PadId) -> LayerSet {
+        let pad = self.pad(id);
+        match pad.drill {
+            Some(d) if d.plated && pad.rings == Rings::Every && !pad.layers.is_empty() => {
+                self.all_layers()
+            }
+            _ => pad.layers,
+        }
+    }
+
     #[must_use]
     pub fn footprint(&self, id: FootprintId) -> &Footprint {
         &self.footprints[id.idx()]
