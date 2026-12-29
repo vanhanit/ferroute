@@ -102,6 +102,10 @@ windows after it end worse, so it applies above 300 connections only.
 
 ## Tried without gain
 
+* Supply areas laid before the signals (hulls round groups of nearby pads of a supply, as small pours
+  the routing may cut): on a six-layer board of 1130 connections 4 instead of 1 stay open, with 15 to 33 %
+  more vias and 6 to 10 % more track. Areas laid along the finished traces (`--supply-areas`) cost
+  nothing, but shorten nothing either.
 * Coupling more of StickHub's USB pairs: from the pads of its 45°-turned hub (2 instead of 1
   pair coupled) and also with a trunk that changes layers through one pair of vias (3 pairs). The
   coupled pairs wall off power and ground on the two layers: 28 connections were open after 693 s
