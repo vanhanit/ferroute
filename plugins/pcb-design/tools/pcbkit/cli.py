@@ -36,7 +36,7 @@ HELP = """pcb.py commands (coordinates: schematic in 1.27 mm steps, board in mm)
   route stitch HW/NAME [GND [5]]   ties the pours of a net together with a via every so many mm
   route nets HW/NAME [NET ...]     length by layer, widths and vias of each net
   route check HW/NAME              KiCad DRC, ferroute check, supply paths, fast nets, corners
-  release HW/NAME [--house jlcpcb] gerbers, drills, placement, BOM, PDF, STEP into HW/release
+  release HW/NAME [--house jlcpcb] gerbers, drills, placement, BOM, PDF, STEP into HW/release, if the DRC passes
 
   calc TOPIC ...                   track, via, impedance, crystal, buck, ... (calc --help)
 """
@@ -341,9 +341,18 @@ def _release(args):
     ap.add_argument("name")
     ap.add_argument("--house", choices=["jlcpcb"])
     ap.add_argument("-o", "--out")
+    ap.add_argument("--force", action="store_true", help="write the files although KiCad's DRC finds errors")
     a = ap.parse_args(args)
     base, _ = _paths(a.name)
-    from . import release
+    from . import board, release, routed
+    pcb = base.with_suffix(".kicad_pcb")
+    lines, errors = routed.drc_lines(routed.drc(pcb), board.Board(pcb).origin)      # also fills the pours afresh
+    if errors:
+        print("\n".join(l for l in lines if l.startswith("ERROR")))
+        print("RESULT: KiCad finds %d errors%s" % (errors, ", files written all the same" if a.force else
+                                                  ", nothing written; repair them, see `route check` (--force writes the files anyway)"))
+        if not a.force:
+            return 1
     for f in release.release(base.with_suffix(".kicad_pcb"), a.out or base.parent / "release", a.house):
         print("%s  %d kB" % (f, f.stat().st_size // 1024))
     return 0
