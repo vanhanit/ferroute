@@ -79,6 +79,16 @@ All images are produced by the commands shown (`--svg`), seed 1.
 
 Read the design in [`docs/ARCHITECTURE_RFC.md`](docs/ARCHITECTURE_RFC.md).
 
+## Claude skills for whole boards
+
+[`plugins/pcb-design`](plugins/pcb-design) is a Claude Code plugin that takes a board from an idea to production files:
+requirements, parts, a readable schematic, placement by house rules, critical traces by plan, the rest by ferroute, and a
+check by KiCad's ERC and DRC after every step.
+
+```
+/plugin install pcb-design --marketplace vanhanit/ferroute
+```
+
 ## Install (release archives)
 
 | Archive | GPU | Notes |
