@@ -775,12 +775,16 @@ fn other_ways(
     .map(|p| RouterConfig { pitch: Some(p), ..cfg.clone() });
     let other = raster.as_ref().map(|c| prepare(board, c)).transpose()?;
     let sets = std::iter::once((&prep, cfg)).chain(other.as_ref().zip(raster.as_ref()));
-    let ways: Vec<(&Prepared, RouterConfig)> = sets
+    let mut ways: Vec<(&Prepared, RouterConfig)> = sets
         .flat_map(|(p, c)| {
             [lean::Lean::Horizontal, lean::Lean::Vertical]
                 .map(|l| (p, RouterConfig { lean: Some(l), ..c.clone() }))
         })
         .collect();
+    let on_raster = ways.len() - 2;
+    if !cfg.fewest_give_way {
+        ways.push((&prep, RouterConfig { fewest_give_way: true, ..cfg.clone() }));
+    }
     let mut best = first;
     // What a routing is worth shows once the connections that still fit are in.
     let fill = |c: &RouterConfig, out: RouteOutcome| -> Result<_, RouteError> {
@@ -800,7 +804,7 @@ fn other_ways(
         }
     }
     let settings = won.map_or_else(|| cfg.clone(), |k| ways[k].1.clone());
-    let on_raster = won.is_some_and(|k| k >= 2);
+    let on_raster = won.is_some_and(|k| (2..2 + on_raster).contains(&k));
     let prep = other.filter(|_| on_raster).unwrap_or(prep);
     Ok((prep, best, settings))
 }
