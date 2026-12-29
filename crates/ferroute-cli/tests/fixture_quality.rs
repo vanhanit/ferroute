@@ -135,15 +135,14 @@ fn synthetic_ci_suite_is_clean_of_slivers_and_right_angles() {
 }
 
 /// Every fixture, both placement modes: connections never circle their pad or double
-/// back across its edge line, except for the one recorded here (demo_2layer with
-/// nudging: a wrap at a junction of the pad's own net).
+/// back across its edge line.
 #[test]
-fn fixtures_have_no_pad_wraps_beyond_the_known_dips() {
+fn fixtures_have_no_pad_wraps() {
     let cases: [(&str, &[&str], usize); 12] = [
         ("bga_planes", &[], 0),
         ("bga_planes", &["--allow-move"], 0),
         ("demo_2layer", &[], 0),
-        ("demo_2layer", &["--allow-move"], 1),
+        ("demo_2layer", &["--allow-move"], 0),
         ("demo_dru", &[], 0),
         ("demo_dru", &["--allow-move"], 0),
         ("bus_match", &[], 0),

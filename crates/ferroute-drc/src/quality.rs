@@ -224,7 +224,8 @@ fn turn_units(u: Point, v: Point) -> i32 {
 
 /// Connections that wrap around their target pad instead of entering it directly. Starting
 /// at every pad centre, the same-net chain of straight tracks is followed (through
-/// degree-2 joints, stopping at junctions, arcs and vias) while it stays within
+/// degree-2 joints, stopping at junctions, arcs and vias, also in the middle of a track:
+/// what lies beyond a branch is not the pad's own connection) while it stays within
 /// `2 × (pad size + clearance)` of the pad centre (the first vertex beyond that radius is
 /// still examined). It is a wrap when
 ///
@@ -266,6 +267,17 @@ pub fn pad_wraps(board: &Board) -> Vec<PadWrap> {
                 loop {
                     let s = pieces[piece].seg;
                     let next = if s.a == cur { s.b } else { s.a };
+                    // A via or another track on the way is a junction: the chain ends there.
+                    let vias = board.vias.iter().filter(|v| v.net == pad.net).map(|v| v.pos);
+                    let ends = pieces.iter().flat_map(|p| [p.seg.a, p.seg.b]);
+                    if let Some(at) = vias
+                        .chain(ends)
+                        .filter(|&p| inside_segment(s, p))
+                        .min_by_key(|&p| (p - cur).dot(p - cur))
+                    {
+                        pts.push(at);
+                        break;
+                    }
                     pts.push(next);
                     if !within(next, c, radius) {
                         break;
@@ -288,6 +300,11 @@ pub fn pad_wraps(board: &Board) -> Vec<PadWrap> {
         }
     }
     out
+}
+
+/// Whether `p` lies on `s` between its ends.
+fn inside_segment(s: Segment, p: Point) -> bool {
+    orient(s.a, s.b, p) == 0 && (p - s.a).dot(p - s.b) < 0
 }
 
 /// Distance from a pad centre within which a connection is examined for wrapping.
@@ -924,6 +941,36 @@ mod tests {
         // The same dip whose return lies beyond the examined radius is not reported.
         let far = pad_board(&[(92, 100), (92, 106), (96, 110), (140, 110), (146, 104), (170, 104)]);
         assert!(pad_wraps(&far).is_empty());
+    }
+
+    #[test]
+    fn the_chain_ends_at_a_junction_in_the_middle_of_a_track() {
+        // The dip of the test above, but the net branches where it runs along below the pad:
+        // the pad's own way is the part up to there, the rest leads on from the branch.
+        let dip = [(92, 100), (92, 106), (96, 110), (106, 110), (112, 104), (140, 104)];
+        let mut via = pad_board(&dip);
+        let net = via.tracks[0].net;
+        via.vias.push(ferroute_board::Via { pos: pt10(100, 110), ..via_of(net) });
+        assert!(pad_wraps(&via).is_empty(), "{:?}", pad_wraps(&via));
+        let mut tee = pad_board(&dip);
+        let leg = ferroute_board::Track {
+            start: pt10(100, 110),
+            end: pt10(100, 160),
+            ..tee.tracks[0].clone()
+        };
+        tee.tracks.push(leg);
+        assert!(pad_wraps(&tee).is_empty(), "{:?}", pad_wraps(&tee));
+        // A branch only after the return leaves the wrap a wrap.
+        let mut late = pad_board(&dip);
+        late.vias.push(ferroute_board::Via { pos: pt10(130, 104), ..via_of(net) });
+        assert_eq!(pad_wraps(&late).len(), 1);
+    }
+
+    fn via_of(net: ferroute_board::NetId) -> ferroute_board::Via {
+        let mut b = BoardBuilder::new(mm(30), mm(20), 2);
+        b.net("N");
+        b.via(pt10(0, 0), mm(1) / 2, mm(1) / 4, net, Origin::Routed);
+        b.build().vias[0].clone()
     }
 
     #[test]
