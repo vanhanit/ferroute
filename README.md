@@ -111,9 +111,10 @@ is left unrouted; the partial board is still written. `--allow-incomplete` resto
 the best result (complete, fewer open connections, fewer DRC issues, lower wire+via cost,
 lowest seed); `--threads` is the total budget and the result does not depend on it.
 
-`--time-limit 60s` stops every optional stage when the time is up. The current step still
-finishes, then the pours are refilled and the result is checked, so expect some more seconds
-on a large board.
+`--time-limit 60s` stops every optional stage when the time is up. Searches stop a little earlier:
+the last tenth of the limit (at most two minutes) is for joining what the cut pours take apart.
+The current step still finishes, then the pours are refilled and the result is checked, so
+expect some more seconds on a large board.
 
 Ctrl-C and `kill` (so also `timeout 30m ferroute route …`) do the same: the run stops and
 writes the best board so far. A second one quits at once and writes nothing. Give `timeout` no

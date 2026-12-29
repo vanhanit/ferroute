@@ -100,6 +100,40 @@ Tiny Tapeout 48–51 → 47 (seed 2: 51 → 64), mixer 0 → 0, StickHub 16 → 
 16 → 20), RoyalBlue 45 → 52. The first routing is better on all of them, but on the small boards the
 windows after it end worse, so it applies above 300 connections only.
 
+## Public benchmark boards
+
+Six open boards that other autorouters are compared on, fetched for the measurement and never
+committed. All their tracks and vias are ripped up (`--ripup-all`); the pours and the boards' own
+rules stay. Seed 1, `--time-limit 20m`, two threads, KiCad 10 with refilled zones. Published results
+of other routers take the pours off first, so they do not compare directly.
+
+| Board | Connections | Open, v0.53.0 | Open now | New KiCad errors |
+|---|---|---|---|---|
+| stm32h7-hdmi-sodimm | 567 | 382 | 16 | none |
+| scalenode-cm4 | 454 | 80 | 67 | none found (10 left, 22 in the original) |
+| seven | 240 | 26 | 10 | none |
+| discretesim-hwtest | 582 | 34 | 30 | none |
+| xerxes | 314 | 9 | 3 | none |
+| rp2350-pico2-bb48 | 269 | 53 | 49 | none |
+
+(For xerxes only open pads count; KiCad also lists its loose locked vias: 49 and 42 items.)
+
+What it took:
+
+* Widths per layer: one board's rules ask for 0.18 mm outside and 0.102 mm inside. One width for all
+  layers met neither, and 382 connections stayed open.
+* Two pairs of back-to-back capacitors side by side each planned a via midway between them. The gate
+  took the whole ground or supply net off for the two holes: 143 connections at once.
+* A plated pad drawn on one side is in the way on every layer in KiCad; traces ran over two spacers.
+* Below 300 connections, letting the fewest nets give way is one more way to negotiate that competes
+  with the others.
+* Under a time limit, one search ran to the end of it and the pours cut afterwards took 20
+  connections apart. The searches now run in stages, each half of the time left, with the pours cut
+  in between. Keeping time for the finishing alone did not help (67 open on rp2350-pico2-bb48).
+
+Tried on rp2350-pico2-bb48 without gain (600 s): tracks of 0.127 mm (62 open), signals allowed on the
+ground layer (66), both (62). Its 80-pin chip has pins 0.4 mm apart, and vias must be 0.7 mm wide.
+
 ## Tried without gain
 
 * Supply areas laid before the signals (hulls round groups of nearby pads of a supply, as small pours
