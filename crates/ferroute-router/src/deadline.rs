@@ -78,6 +78,18 @@ impl Deadline {
         self.expired() || self.left.as_ref().is_some_and(|(left, _)| left() < time)
     }
 
+    /// Half of the time left before finishing, for one of several stages: the pours are cut
+    /// after each, and the next one sees what that took apart. Unchanged without a clock.
+    #[must_use]
+    pub fn half(&self) -> Self {
+        let mut half = self.clone();
+        if let Some((left, reserve)) = &self.left {
+            let (left, later) = (left.clone(), left().saturating_sub(*reserve) / 2);
+            half.left = Some((Arc::new(move || left().saturating_sub(later)), *reserve));
+        }
+        half
+    }
+
     /// `true` when a check is installed (it may still never fire).
     #[must_use]
     pub const fn is_set(&self) -> bool {
@@ -125,6 +137,15 @@ mod tests {
         assert!(!Deadline::never().short_of(secs(1 << 40)) && !Deadline::never().wraps_up());
         let stopped = at(30).or(Deadline::new(|| true));
         assert!(stopped.expired() && stopped.wraps_up() && stopped.short_of(secs(1)));
+        // A stage gets half of what is left before finishing.
+        let clock = Arc::new(std::sync::atomic::AtomicU64::new(30));
+        let c = Arc::clone(&clock);
+        let all = Deadline::timed(move || secs(c.load(Ordering::Relaxed)), secs(10));
+        let stage = all.half();
+        assert!(!stage.wraps_up());
+        clock.store(20, Ordering::Relaxed);
+        assert_eq!((state(&stage), state(&all)), ((true, false), (false, false)));
+        assert!(!Deadline::never().half().is_set());
         // The nearer of two clocks counts.
         assert_eq!(state(&at(30).or(at(5))), (true, false));
     }

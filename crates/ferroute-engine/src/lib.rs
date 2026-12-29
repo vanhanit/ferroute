@@ -469,7 +469,13 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
             open::pours_first(board, own)?
         } else {
             let res = run_passes(board, own)?;
-            if res.windows_wait() { open::windows_after(board, own, res)? } else { res }
+            let large = || connections(board) > LARGE_BOARD_CONNECTIONS;
+            let open = cfg.router.lns.window_rounds > 0 && res.metrics.connections_missing > 0;
+            if res.windows_wait() || (open && large()) {
+                open::windows_after(board, own, res)?
+            } else {
+                res
+            }
         };
         if cfg.shorten && connections(board) > LARGE_BOARD_CONNECTIONS {
             open::shorter(board, own, res)?

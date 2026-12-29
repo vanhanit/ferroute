@@ -156,7 +156,8 @@ pub(super) fn shorter(
     windows_again(board, cfg, res, MAX_WINDOW_STAGES)
 }
 
-/// The window stages of an ordinary run whose routing left them for after the pours.
+/// The window stages of an ordinary run whose routing left them for after the pours, or whose
+/// pours leave connections open.
 pub(super) fn windows_after(
     board: &Board,
     cfg: &PipelineConfig,
@@ -359,6 +360,7 @@ fn rework(
     let mut router = RouterConfig { seed: cfg.seed, ..cfg.router.clone() };
     if let Work::Open(patience) = work {
         router.lns.window_patience = router.lns.window_patience.max(patience.of(n));
+        router.deadline = router.deadline.half();
     }
     router.lns.window_rounds = router.lns.window_rounds.max(n.saturating_mul(4));
     let out = match work {
