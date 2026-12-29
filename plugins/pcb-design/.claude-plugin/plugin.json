@@ -1,6 +1,6 @@
 {
   "name": "pcb-design",
-  "version": "0.55.0",
+  "version": "0.56.0",
   "description": "Professional circuit board design with KiCad: requirements, part selection, readable schematics, placement and routing by house rules, electrical calculators, manufacturing cost, independent review.",
   "author": { "name": "vanhanit", "url": "https://github.com/vanhanit" },
   "homepage": "https://github.com/vanhanit/ferroute/tree/main/plugins/pcb-design",
