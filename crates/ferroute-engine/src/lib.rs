@@ -1276,10 +1276,11 @@ fn run_repaired(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, R
     if !best.refill_disconnects || best.windows_wait() {
         return Ok(best);
     }
+    // A pass that cannot end in time would only take it from closing what is open.
+    let one_pass = best.pass_time();
+    let no_time = || cfg.router.deadline.short_of(one_pass);
     let mut base = cfg.clone();
-    if let Some(plain) =
-        without_lead_ins(cfg, &best.route).filter(|_| !cfg.router.deadline.expired())
-    {
+    if let Some(plain) = without_lead_ins(cfg, &best.route).filter(|_| !no_time()) {
         let next = run_once(board, &plain)?;
         tracing::info!(
             disconnects = next.refill_disconnects,
@@ -1299,7 +1300,7 @@ fn run_repaired(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, R
     let mut splits = best.pour_splits.clone();
     let mut avoid: Vec<ferroute_router::pour::PourAvoid> = Vec::new();
     for attempt in 0..POUR_REPAIR_ATTEMPTS {
-        if cfg.router.deadline.expired() {
+        if no_time() {
             break;
         }
         let mut c = cfg.clone();
@@ -1365,7 +1366,8 @@ fn finish_refill(
     if !first.refill_disconnects || first.windows_wait() {
         return Ok(first);
     }
-    if cfg.router.deadline.expired() {
+    let one_pass = first.pass_time();
+    if cfg.router.deadline.short_of(one_pass) {
         return Ok(with_open_pours_note(board, first, None));
     }
     let mut poured: Vec<NetId> =
@@ -1390,7 +1392,7 @@ fn finish_refill(
             }
         }
     }
-    if cfg.router.deadline.expired() {
+    if cfg.router.deadline.short_of(one_pass) {
         return Ok(with_open_pours_note(board, best, None));
     }
     let mut res = run_once(board, &PipelineConfig { refill_zones: false, ..cfg.clone() })?;
@@ -1891,6 +1893,11 @@ impl PipelineResult {
     /// The window re-routes of its open connections are still to come ([`windows_wait`]).
     fn windows_wait(&self) -> bool {
         self.staged.as_ref().is_some_and(|s| s.windows_wait)
+    }
+
+    /// How long the pass that made this result took.
+    fn pass_time(&self) -> std::time::Duration {
+        std::time::Duration::from_secs_f64(self.metrics.runtime_ms.max(0.0) / 1e3)
     }
 
     /// Appends a note that stays the last one when the result is finished again.

@@ -285,10 +285,17 @@ fn parse_duration(s: &str) -> Result<std::time::Duration, String> {
 
 /// Expires after `limit`, or as soon as `stop` is set.
 fn stop_when(limit: Option<Duration>, stop: Arc<AtomicBool>) -> Deadline {
+    let stopped = Deadline::new(move || stop.load(Ordering::Relaxed));
+    limit.map_or_else(|| stopped.clone(), |d| stopped.clone().or(time_from_now(d)))
+}
+
+/// Finishing gets the last tenth of a time limit, but no more than this.
+const MAX_FINISHING: Duration = Duration::from_secs(120);
+
+/// Expires `limit` from now.
+fn time_from_now(limit: Duration) -> Deadline {
     let start = Instant::now();
-    Deadline::new(move || {
-        stop.load(Ordering::Relaxed) || limit.is_some_and(|d| start.elapsed() >= d)
-    })
+    Deadline::timed(move || limit.saturating_sub(start.elapsed()), (limit / 10).min(MAX_FINISHING))
 }
 
 fn parse_seeds_spec(s: &str) -> Result<SeedsSpec, String> {
@@ -596,12 +603,9 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
             FillArg::Refill => ferroute_engine::FillMode::Refill,
             FillArg::Generate => ferroute_engine::FillMode::Generate,
         },
-        run_deadline: a.seed_timeout.map_or_else(RunDeadline::default, |d| {
-            RunDeadline::new(move || {
-                let start = Instant::now();
-                Deadline::new(move || start.elapsed() >= d)
-            })
-        }),
+        run_deadline: a
+            .seed_timeout
+            .map_or_else(RunDeadline::default, |d| RunDeadline::new(move || time_from_now(d))),
         ..PipelineConfig::default()
     };
     let seeds = a.seeds.resolve(a.seed);

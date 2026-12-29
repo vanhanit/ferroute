@@ -294,7 +294,7 @@ struct Search<'a> {
 impl Search<'_> {
     fn over_time(&self) -> bool {
         let cap = self.cfg.lns.window_time_ms;
-        self.cfg.deadline.expired() || (cap > 0 && self.start.elapsed().as_millis() as u64 >= cap)
+        self.cfg.deadline.wraps_up() || (cap > 0 && self.start.elapsed().as_millis() as u64 >= cap)
     }
 
     /// Windows from `cur` on until none gains any more. Connections that fit only as a last

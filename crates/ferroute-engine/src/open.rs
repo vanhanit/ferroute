@@ -145,7 +145,7 @@ pub(super) fn shorter(
     cfg: &PipelineConfig,
     res: PipelineResult,
 ) -> Result<PipelineResult, RouteError> {
-    if cfg.router.deadline.expired() {
+    if cfg.router.deadline.wraps_up() {
         return Ok(res);
     }
     let before = res.route.quality_cost_um();
@@ -179,7 +179,7 @@ fn windows_again(
     let mut patient = 0;
     while patient < stages {
         let open = res.metrics.connections_missing;
-        if open == 0 || cfg.router.deadline.expired() {
+        if open == 0 || cfg.router.deadline.wraps_up() {
             break;
         }
         patient += usize::from(patience == Patience::Full);
@@ -210,7 +210,7 @@ pub(super) fn detours(
     cfg.router.lns.window_detours = DETOURS;
     for _ in 0..MAX_WINDOW_STAGES {
         let open = res.metrics.connections_missing;
-        if open == 0 || open > DETOUR_CONNECTIONS || cfg.router.deadline.expired() {
+        if open == 0 || open > DETOUR_CONNECTIONS || cfg.router.deadline.wraps_up() {
             break;
         }
         res = reroute_open(board, &cfg, old, res, Patience::Full)?;

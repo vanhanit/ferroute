@@ -9,46 +9,79 @@
 //! `timed_out`).
 
 use std::sync::Arc;
+use std::time::Duration;
 
 type Check = Arc<dyn Fn() -> bool + Send + Sync>;
+type Left = Arc<dyn Fn() -> Duration + Send + Sync>;
 
-/// A cooperative deadline: `expired()` asks the injected check (never expires by default).
+/// A cooperative deadline: `expired()` asks the injected checks (never expires by default).
 #[derive(Clone, Default)]
-pub struct Deadline(Option<Check>);
+pub struct Deadline {
+    check: Option<Check>,
+    /// Time left, and how much of it the finishing stages need.
+    left: Option<(Left, Duration)>,
+}
 
 impl Deadline {
     /// A deadline that never expires.
     #[must_use]
     pub const fn never() -> Self {
-        Self(None)
+        Self { check: None, left: None }
     }
 
     /// A deadline that has expired once `check` returns `true`.
     #[must_use]
     pub fn new(check: impl Fn() -> bool + Send + Sync + 'static) -> Self {
-        Self(Some(Arc::new(check)))
+        Self { check: Some(Arc::new(check)), left: None }
+    }
+
+    /// A deadline that has expired once `left` returns zero. The last `reserve` of it is for
+    /// finishing what there is ([`Deadline::wraps_up`]).
+    #[must_use]
+    pub fn timed(left: impl Fn() -> Duration + Send + Sync + 'static, reserve: Duration) -> Self {
+        Self { check: None, left: Some((Arc::new(left), reserve)) }
     }
 
     /// Expired when either `self` or `other` is.
     #[must_use]
     pub fn or(self, other: Self) -> Self {
-        match (self.0, other.0) {
-            (None, o) => Self(o),
-            (s, None) => Self(s),
-            (Some(a), Some(b)) => Self::new(move || a() || b()),
-        }
+        let check: Option<Check> = match (self.check, other.check) {
+            (None, o) => o,
+            (s, None) => s,
+            (Some(a), Some(b)) => Some(Arc::new(move || a() || b())),
+        };
+        let left: Option<(Left, Duration)> = match (self.left, other.left) {
+            (None, o) => o,
+            (s, None) => s,
+            (Some((a, ra)), Some((b, rb))) => Some((Arc::new(move || a().min(b())), ra.max(rb))),
+        };
+        Self { check, left }
     }
 
     /// `true` once the run should stop at its next checkpoint.
     #[must_use]
     pub fn expired(&self) -> bool {
-        self.0.as_ref().is_some_and(|f| f())
+        self.check.as_ref().is_some_and(|f| f())
+            || self.left.as_ref().is_some_and(|(left, _)| left().is_zero())
+    }
+
+    /// `true` once open-ended searches should stop, so that there is time to cut the pours
+    /// round what they found and to join again what that takes apart.
+    #[must_use]
+    pub fn wraps_up(&self) -> bool {
+        self.expired() || self.left.as_ref().is_some_and(|(left, reserve)| left() <= *reserve)
+    }
+
+    /// `true` if work that takes `time` would not end before the deadline.
+    #[must_use]
+    pub fn short_of(&self, time: Duration) -> bool {
+        self.expired() || self.left.as_ref().is_some_and(|(left, _)| left() < time)
     }
 
     /// `true` when a check is installed (it may still never fire).
     #[must_use]
     pub const fn is_set(&self) -> bool {
-        self.0.is_some()
+        self.check.is_some() || self.left.is_some()
     }
 }
 
@@ -77,5 +110,22 @@ mod tests {
         assert!(d.expired() && both.expired());
         assert!(Deadline::never().or(d).expired());
         assert_eq!(format!("{:?}", Deadline::never()), "Deadline(never)");
+    }
+
+    #[test]
+    fn a_timed_deadline_keeps_time_for_finishing() {
+        let secs = Duration::from_secs;
+        let at = |left: u64| Deadline::timed(move || secs(left), secs(10));
+        let state = |d: &Deadline| (d.wraps_up(), d.expired());
+        assert_eq!(state(&at(11)), (false, false));
+        assert_eq!(state(&at(10)), (true, false));
+        assert_eq!(state(&at(0)), (true, true));
+        assert!(at(30).short_of(secs(31)) && !at(30).short_of(secs(30)));
+        // Without a clock there is always time, until the check fires.
+        assert!(!Deadline::never().short_of(secs(1 << 40)) && !Deadline::never().wraps_up());
+        let stopped = at(30).or(Deadline::new(|| true));
+        assert!(stopped.expired() && stopped.wraps_up() && stopped.short_of(secs(1)));
+        // The nearer of two clocks counts.
+        assert_eq!(state(&at(30).or(at(5))), (true, false));
     }
 }
