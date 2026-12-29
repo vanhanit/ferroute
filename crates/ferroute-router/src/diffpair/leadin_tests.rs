@@ -225,6 +225,8 @@ fn a_lead_reaches_a_goal_off_its_lattice_in_octilinear_steps() {
     let b = BoardBuilder::new(mm(20), mm(20), 1).build();
     let obs = Obstacles::from_board(&b);
     let cg = ClassGeom {
+        on: ferroute_board::LayerSet(u64::MAX),
+        narrower: Default::default(),
         track_width: 150_000,
         track_radius: 75_000,
         clearance: 200_000,

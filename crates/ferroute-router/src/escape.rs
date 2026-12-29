@@ -265,10 +265,13 @@ impl Planner<'_> {
     fn legal(&mut self, c: &Cand, net: NetId) -> bool {
         let cg = self.geom(net);
         let my = self.clearance(net);
-        let legs: Vec<(Hull, LayerId)> =
-            c.legs.iter().map(|l| (Hull::capsule(l.a, l.b, cg.track_radius), l.layer)).collect();
+        let legs: Vec<(Hull, LayerId)> = c
+            .legs
+            .iter()
+            .map(|l| (Hull::capsule(l.a, l.b, cg.on(l.layer).track_radius), l.layer))
+            .collect();
         for (h, l) in &legs {
-            if !allows(self.obs.classify_track(h, *l, &cg), net) {
+            if !allows(self.obs.classify_track(h, *l, &cg.on(*l)), net) {
                 return false;
             }
         }
@@ -471,7 +474,7 @@ pub fn plan(
             let track = |l: &Leg| Track {
                 start: l.a,
                 end: l.b,
-                width: cg.track_width,
+                width: cg.on(l.layer).track_width,
                 layer: l.layer,
                 net,
                 locked: false,

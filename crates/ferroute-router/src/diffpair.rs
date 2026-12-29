@@ -1328,6 +1328,8 @@ fn route_pair(
     let via_ok = via_budget(work, pair) > 0 && work.layer_count() >= 2;
     let mut g = Geom {
         cg: ClassGeom {
+            on: ferroute_board::LayerSet(u64::MAX),
+            narrower: Default::default(),
             track_width: 2 * fat_r,
             track_radius: fat_r,
             clearance,

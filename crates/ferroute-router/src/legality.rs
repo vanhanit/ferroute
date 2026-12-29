@@ -326,6 +326,29 @@ pub struct ClassGeom {
     pub micro_drill: Coord,
     /// Index into `DesignRules::classes` (which `disallow` rules apply).
     pub class: u16,
+    /// The layers this geometry is for.
+    pub on: LayerSet,
+    /// Layers with a narrower trace ([`ferroute_board::NetClass::narrower`]); unused entries
+    /// have no layer.
+    pub narrower: [(LayerSet, Coord); 4],
+}
+
+impl ClassGeom {
+    /// The geometry on `layer`, with the trace width there.
+    #[must_use]
+    pub fn on(&self, layer: LayerId) -> Self {
+        let own = self.narrower.iter().find(|(on, _)| on.contains(layer));
+        own.map_or(*self, |&(on, w)| Self { track_width: w, track_radius: w / 2, on, ..*self })
+    }
+
+    /// One geometry per trace width, each with its layers.
+    pub fn by_width(&self) -> impl Iterator<Item = Self> + use<> {
+        let own = self.narrower.into_iter().filter(|n| !n.0.is_empty());
+        let rest = own.clone().fold(self.on.0, |on, n| on & !n.0.0);
+        let wide = Self { on: LayerSet(rest), ..*self };
+        let of = move |(on, w)| Self { track_width: w, track_radius: w / 2, on, ..wide };
+        std::iter::once(wide).chain(own.map(of))
+    }
 }
 
 /// [`DesignRules::closer`] as a table over both classes (`Coord::MAX`: not closer); empty
@@ -1014,6 +1037,7 @@ pub fn compute_with(
         let row = u32::try_from(row).unwrap_or(u32::MAX);
         let (j, l) = (row % grid.ny, row / grid.ny);
         let layer = grid.layers[l as usize];
+        let cg = &cg.on(layer);
         for (i, s) in out.iter_mut().enumerate() {
             let i = u32::try_from(i).unwrap_or(u32::MAX);
             let p = grid.pos_ij(i, j);
@@ -1047,6 +1071,7 @@ pub fn compute_with(
         let row = u32::try_from(row).unwrap_or(u32::MAX);
         let (j, l) = (row % grid.ny, row / grid.ny);
         let layer = grid.layers[l as usize];
+        let cg = &cg.on(layer);
         for i in 0..grid.nx {
             let a = grid.idx(i, j, l);
             if node[a as usize] == BLOCKED {
@@ -1164,6 +1189,8 @@ mod tests {
         plain.places.as_mut().expect("rules about places").memo = None;
         assert!(obs.places.as_ref().is_some_and(|p| p.memo.is_some()));
         let cg = ClassGeom {
+            on: ferroute_board::LayerSet(u64::MAX),
+            narrower: Default::default(),
             track_width: 200_000,
             track_radius: 100_000,
             clearance: 200_000,

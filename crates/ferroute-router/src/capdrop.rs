@@ -66,7 +66,7 @@ pub fn capacitor_drops(board: &Board, refilled: &[bool], cfg: &AuditConfig) -> V
         let track = |start: Point, end: Point| Track {
             start,
             end,
-            width: class.track_width,
+            width: class.width_on(layer),
             layer,
             net,
             locked: false,
@@ -114,7 +114,7 @@ pub fn capacitor_drops(board: &Board, refilled: &[bool], cfg: &AuditConfig) -> V
                 .filter(|&o| o != (0, 0))
                 .flat_map(|(i, j)| octilinear_paths(at, at + Point::new(i * STEP, j * STEP)))
                 .filter(|path| {
-                    let bend = Hull::disk(path[1], class.track_width / 2);
+                    let bend = Hull::disk(path[1], class.width_on(layer) / 2);
                     path.len() == 2
                         || (!bend.clearance_violated(&hull, 1) && (path[2] - path[1]).norm2() >= r2)
                 })
@@ -126,9 +126,9 @@ pub fn capacitor_drops(board: &Board, refilled: &[bool], cfg: &AuditConfig) -> V
             paths.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
             let legal = |path: &[Point]| {
                 fits(&statics, path[path.len() - 1])
-                    && path
-                        .windows(2)
-                        .all(|s| statics.stub_legal(net, layer, (s[0], s[1]), class.track_width))
+                    && path.windows(2).all(|s| {
+                        statics.stub_legal(net, layer, (s[0], s[1]), class.width_on(layer))
+                    })
             };
             best = paths.into_iter().find(|p| legal(&p.1)).map(|(len, path)| {
                 let stub = path.windows(2).map(|s| track(s[0], s[1])).collect();

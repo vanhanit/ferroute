@@ -12,7 +12,7 @@ use crate::grid::{Grid, NodeIdx};
 use crate::legality::{ClassGeom, ClassLegality, Obstacles, allows};
 use crate::plan::{ClassPlan, Plan};
 use ferroute_board::constraints::{is_beside_pad, neck_width};
-use ferroute_board::{Board, LayerId, NetId, PadId};
+use ferroute_board::{Board, LayerId, LayerSet, NetId, PadId};
 use ferroute_drc::quality::is_sliver;
 use ferroute_geom::{Coord, Dir8, Hull, Point, Rect, Segment, point_segment_dist_lt};
 
@@ -157,8 +157,7 @@ pub fn pad_terminals(
     let hull = board.pad_hull(pad);
     let c = board.pad_position(pad);
     let r = cp.geom.track_radius;
-    let layers: Vec<u32> =
-        (0..grid.nl()).filter(|&g| p.layers.contains(grid.layers[g as usize])).collect();
+    let layers: Vec<u32> = on_layers(grid, cp, p.layers).collect();
     let dirs = entry_dirs(board, pad);
     let inside = |q: Point| hull.clearance_violated(&Hull::disk(q, 0), 0);
     let bb = hull.bbox();
@@ -318,6 +317,16 @@ pub fn pad_terminals(
     out
 }
 
+/// Indices of the lattice layers in `layers` on which the trace has the width of `cp`.
+fn on_layers<'a>(
+    grid: &'a Grid,
+    cp: &ClassPlan,
+    layers: LayerSet,
+) -> impl Iterator<Item = u32> + use<'a> {
+    let on = LayerSet(layers.0 & cp.geom.on.0);
+    (0..grid.nl()).filter(move |&g| on.contains(grid.layers[g as usize]))
+}
+
 /// Whether not even the spot at the centre of `pad` is legal for a trace as wide as its net's.
 fn is_too_tight(
     board: &Board,
@@ -328,7 +337,7 @@ fn is_too_tight(
     pad: PadId,
 ) -> bool {
     let dot = Hull::disk(board.pad_position(pad), cp.geom.track_radius);
-    let on = board.pad(pad).layers;
+    let on = LayerSet(board.pad(pad).layers.0 & cp.geom.on.0);
     grid.layers
         .iter()
         .filter(|&&l| on.contains(l))
@@ -376,7 +385,9 @@ pub fn neck_terminals(
 ) -> Vec<Terminal> {
     /// Widths are multiples of this (nm).
     const STEP: Coord = 10_000;
-    let Some(least) = neck_width(board, net) else { return Vec::new() };
+    let Some(least) = neck_width(board, net).filter(|&w| w < cp.geom.track_width) else {
+        return Vec::new();
+    };
     let of_width = |w: Coord| {
         let geom = ClassGeom { track_width: w, track_radius: (w + 1) / 2, ..cp.geom };
         ClassPlan { geom, ..*cp }
@@ -484,7 +495,7 @@ fn beside_the_middle(
         }
     }
     let mut cands: Vec<(u128, u64, NodeIdx, u32, Dir8, Vec<Point>)> = Vec::new();
-    for l in (0..grid.nl()).filter(|&g| p.layers.contains(grid.layers[g as usize])) {
+    for l in on_layers(grid, cp, p.layers) {
         let layer = grid.layers[l as usize];
         for &(off, m, exit) in &turns {
             if !legal(&[if to_centre { c } else { m }, m], layer) {
@@ -604,10 +615,9 @@ pub fn trace_terminals(
     let Some(&pad) = pads.first() else { return Vec::new() };
     let net = board.pad(pad).net;
     let r = cp.geom.track_radius;
-    let copper: Vec<(Option<usize>, ferroute_board::LayerSet, Hull)> = {
+    let copper: Vec<(Option<usize>, LayerSet, Hull)> = {
         let traces = board.tracks.iter().enumerate().filter(|(_, t)| t.net == net);
-        let traces =
-            traces.map(|(k, t)| (Some(k), ferroute_board::LayerSet::single(t.layer), t.hull()));
+        let traces = traces.map(|(k, t)| (Some(k), LayerSet::single(t.layer), t.hull()));
         let vias = board.vias.iter().filter(|v| v.net == net).map(|v| (None, v.layers, v.hull()));
         let own = board.pad_ids().filter(|&p| board.pad(p).net == net);
         let pads = own.map(|p| (None, board.pad(p).layers, board.pad_hull(p)));
@@ -617,6 +627,9 @@ pub fn trace_terminals(
     let mut cands: Vec<(u128, NodeIdx, Vec<Point>, u32, Dir8)> = Vec::new();
     for &k in tracks {
         let t = &board.tracks[k];
+        if !cp.geom.on.contains(t.layer) {
+            continue;
+        }
         let Some(l) = grid.layers.iter().position(|&x| x == t.layer) else { continue };
         let Some(along) = Dir8::from_vector(t.end - t.start) else { continue };
         #[allow(clippy::cast_possible_truncation)]
@@ -697,7 +710,8 @@ pub fn trace_terminals(
             }
         }
         axes.iter_mut().for_each(|ways| ways.sort_unstable());
-        for (l, &layer) in (0u32..).zip(&grid.layers).filter(|(_, l)| v.layers.contains(**l)) {
+        let on = LayerSet(v.layers.0 & cp.geom.on.0);
+        for (l, &layer) in (0u32..).zip(&grid.layers).filter(|(_, l)| on.contains(**l)) {
             for d in Dir8::ALL {
                 let square = |t: &ferroute_board::Track| {
                     let away = match v.pos {
@@ -810,7 +824,7 @@ pub fn via_terminals(
     };
     // (kink, length, bend, node, grid layer, polyline)
     let mut cands: Vec<(bool, u64, u8, NodeIdx, u32, Vec<Point>)> = Vec::new();
-    for l in (0..grid.nl()).filter(|&g| !p.layers.contains(grid.layers[g as usize])) {
+    for l in on_layers(grid, cp, LayerSet(!p.layers.0)) {
         let layer = grid.layers[l as usize];
         for j in j0..=j1 {
             for i in i0..=i1 {

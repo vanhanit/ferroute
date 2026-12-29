@@ -85,8 +85,9 @@ pub fn direct_links(
                 if exposure.as_ref().is_some_and(|x| x.bare(net, layer, &[ca, cb]) > 0.0) {
                     continue;
                 }
+                let cg = cg.on(layer);
                 let hull = Hull::capsule(ca, cb, cg.track_radius);
-                if allows(obs.classify_track(&hull, layer, cg), net) {
+                if allows(obs.classify_track(&hull, layer, &cg), net) {
                     cands.push((v.norm2(), ia, ib, layer, d));
                 }
             }
@@ -106,7 +107,8 @@ pub fn direct_links(
             let (a, b) = (pads[ia], pads[ib]);
             // Links of different nets must never conflict with each other (each was only
             // checked against fixed obstacles): conservative per-net clearance bound.
-            let hull = Hull::capsule(board.pad_position(a), board.pad_position(b), cg.track_radius);
+            let radius = cg.on(layer).track_radius;
+            let hull = Hull::capsule(board.pad_position(a), board.pad_position(b), radius);
             let conflicts = out.iter().any(|o: &Link| {
                 o.track.net != net
                     && o.track.layer == layer
@@ -127,7 +129,7 @@ pub fn direct_links(
                 track: Track {
                     start: board.pad_position(a),
                     end: board.pad_position(b),
-                    width: cg.track_width,
+                    width: cg.on(layer).track_width,
                     layer,
                     net,
                     locked: false,

@@ -2,7 +2,7 @@
 //! Design rules (net classes + board-level constraints), mirroring the subset of KiCad's
 //! board setup / net-class settings that routing and DRC depend on.
 
-use crate::{Board, NetId};
+use crate::{Board, LayerId, LayerSet, NetId};
 use ferroute_geom::Coord;
 use serde::{Deserialize, Serialize};
 
@@ -20,6 +20,19 @@ pub struct NetClass {
     /// Microvia drill (KiCad: net class `microvia_drill`, default 0.1 mm).
     #[serde(default = "default_microvia_drill")]
     pub microvia_drill: Coord,
+    /// Layers on which traces have another width than `track_width`, which is the widest of
+    /// all (KiCad custom rules for a layer; [`crate::constraints::resolve`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub narrower: Vec<(LayerSet, Coord)>,
+}
+
+impl NetClass {
+    /// Width of a trace on `layer`.
+    #[must_use]
+    pub fn width_on(&self, layer: LayerId) -> Coord {
+        let own = self.narrower.iter().find(|(on, _)| on.contains(layer));
+        own.map_or(self.track_width, |&(_, w)| w)
+    }
 }
 
 /// KiCad 10 net-class default microvia diameter (`DEFAULT_UVIA_DIAMETER`, 0.3 mm).
@@ -54,6 +67,7 @@ impl Default for NetClass {
             via_drill: 300_000,
             microvia_diameter: DEFAULT_MICROVIA_DIAMETER,
             microvia_drill: DEFAULT_MICROVIA_DRILL,
+            narrower: Vec::new(),
         }
     }
 }

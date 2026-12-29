@@ -809,8 +809,15 @@ fn other_ways(
     Ok((prep, best, settings))
 }
 
+/// Whether the traces of every net have one width on all layers, as the topological core
+/// takes for granted.
+#[must_use]
+pub fn one_width_each(board: &Board) -> bool {
+    board.rules.classes.iter().all(|c| c.narrower.is_empty())
+}
+
 fn route_passes(board: &Board, cfg: &RouterConfig) -> Result<RouteOutcome, RouteError> {
-    if cfg.core == Core::Topo {
+    if cfg.core == Core::Topo && one_width_each(board) {
         return topo::route(board, cfg);
     }
     // Lattice, links and legality do not depend on the net order: built once for all rounds.
@@ -1276,6 +1283,9 @@ pub(crate) fn route_prepared_if(
         let groups = &islands[net.idx()];
         let class = usize::from(board.nets[net.idx()].class).min(plan.classes.len() - 1);
         let cp = &plan.classes[class];
+        // One per trace width, where custom rules make it differ between layers.
+        let by_width: Vec<plan::ClassPlan> =
+            cp.geom.by_width().map(|geom| plan::ClassPlan { geom, ..*cp }).collect();
         let on_plane = &island_on_plane[net.idx()];
         let given = |k: &usize| board.tracks[*k].net == net;
         let old: Vec<&ferroute_board::Track> =
@@ -1291,21 +1301,9 @@ pub(crate) fn route_prepared_if(
                     continue;
                 }
                 let first = stubs.len();
-                ts.extend(pad_terminals(
-                    board,
-                    grid,
-                    obs,
-                    &legal[class],
-                    cp,
-                    plan,
-                    net,
-                    pad,
-                    (cfg.side_entries, cfg.off_centre_ends),
-                    stubs,
-                ));
-                if cfg.neck_down {
-                    let wide = stubs.len() > first;
-                    ts.extend(access::neck_terminals(
+                for cp in &by_width {
+                    let before = stubs.len();
+                    ts.extend(pad_terminals(
                         board,
                         grid,
                         obs,
@@ -1314,9 +1312,24 @@ pub(crate) fn route_prepared_if(
                         plan,
                         net,
                         pad,
-                        (wide, cfg.side_entries),
+                        (cfg.side_entries, cfg.off_centre_ends),
                         stubs,
                     ));
+                    if cfg.neck_down {
+                        let wide = stubs.len() > before;
+                        ts.extend(access::neck_terminals(
+                            board,
+                            grid,
+                            obs,
+                            &legal[class],
+                            cp,
+                            plan,
+                            net,
+                            pad,
+                            (wide, cfg.side_entries),
+                            stubs,
+                        ));
+                    }
                 }
                 // A direction already used by a direct link is not a break-out any more.
                 ts.retain(|t| {
@@ -1326,17 +1339,19 @@ pub(crate) fn route_prepared_if(
                 });
                 if via_in_pad_allowed(board, cfg, net, pad) {
                     let first = stubs.len();
-                    ts.extend(access::via_terminals(
-                        board,
-                        grid,
-                        obs,
-                        &legal[class],
-                        cp,
-                        plan,
-                        net,
-                        pad,
-                        stubs,
-                    ));
+                    for cp in &by_width {
+                        ts.extend(access::via_terminals(
+                            board,
+                            grid,
+                            obs,
+                            &legal[class],
+                            cp,
+                            plan,
+                            net,
+                            pad,
+                            stubs,
+                        ));
+                    }
                     let free = cfg.exposed_via_pad == Some(pad) || board.is_test_pad(pad);
                     stubs[first..].iter_mut().for_each(|s| s.capped = !free);
                 }
@@ -1352,19 +1367,21 @@ pub(crate) fn route_prepared_if(
                 let others = groups.iter().enumerate().filter(|&(o, _)| o != gi);
                 let goals: Vec<Point> =
                     others.flat_map(|(_, g)| g).map(|&p| board.pad_position(p)).collect();
-                ts.extend(access::trace_terminals(
-                    board,
-                    grid,
-                    obs,
-                    &legal[class],
-                    cp,
-                    plan,
-                    &mine,
-                    &my_vias,
-                    &groups[gi],
-                    &goals,
-                    stubs,
-                ));
+                for cp in &by_width {
+                    ts.extend(access::trace_terminals(
+                        board,
+                        grid,
+                        obs,
+                        &legal[class],
+                        cp,
+                        plan,
+                        &mine,
+                        &my_vias,
+                        &groups[gi],
+                        &goals,
+                        stubs,
+                    ));
+                }
             }
             // A break-out over a trace the net already has leads nowhere new; where there is
             // nothing else, it is still better than an open connection.

@@ -6,7 +6,7 @@ use crate::grid::Grid;
 use crate::legality::ClassGeom;
 use crate::negotiate::NetRoute;
 use crate::vspan::ViaSite;
-use ferroute_board::{Board, LayerSet, NetId, Origin, Track, Via, ViaKind};
+use ferroute_board::{Board, LayerId, LayerSet, NetId, Origin, Track, Via, ViaKind};
 use ferroute_geom::Point;
 
 /// Converts one net's lattice route into tracks and vias.
@@ -20,10 +20,10 @@ pub fn emit(
     r: &NetRoute,
 ) -> (Vec<Track>, Vec<Via>) {
     let mut tracks = Vec::new();
-    let track = |a: Point, b: Point, layer| Track {
+    let track = |a: Point, b: Point, layer: LayerId| Track {
         start: a,
         end: b,
-        width: cg.track_width,
+        width: cg.on(layer).track_width,
         layer,
         net,
         locked: false,
@@ -63,8 +63,8 @@ pub fn emit(
         let st = &stubs[s as usize];
         for w in st.path.windows(2) {
             if w[0] != w[1] {
-                let width = st.neck.unwrap_or(cg.track_width);
-                tracks.push(Track { width, ..track(w[0], w[1], st.layer) });
+                let t = track(w[0], w[1], st.layer);
+                tracks.push(Track { width: st.neck.unwrap_or(t.width), ..t });
             }
         }
     }
@@ -133,6 +133,8 @@ mod tests {
         let grid = Grid::covering(area, 500_000, layers);
         let (net, at) = (NetId(0), grid.pos_ij(5, 5));
         let cg = ClassGeom {
+            on: ferroute_board::LayerSet(u64::MAX),
+            narrower: Default::default(),
             track_width: 200_000,
             track_radius: 100_000,
             clearance: 200_000,

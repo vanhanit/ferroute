@@ -941,6 +941,37 @@ pub fn required_width(board: &Board, net: NetId) -> Coord {
     class_w.max(current_w).max(micro_w).max(strip_w).max(board.rules.min_width_for_net(board, net))
 }
 
+/// Widths of `net`'s traces by layer, where custom rules for single layers make them differ
+/// (0.18 mm outside, 0.102 mm inside); empty where one width does for all.
+fn widths_by_layer(board: &Board, net: NetId) -> Vec<Coord> {
+    if !board.rules.has_custom(ConstraintKind::TrackWidth) {
+        return Vec::new();
+    }
+    let class_w = board.rules.class_of(board, net).track_width;
+    let c = board.nets.get(net.idx()).map(|n| &n.constraints);
+    let z = c.and_then(|c| c.impedance_mohm).map(|z| f64::from(z) / 1000.0);
+    let (micro, strip) = z.map_or((0, 0), |z| impedance_widths(board, net, z));
+    let least = current_width(board, net)
+        .max(micro)
+        .max(strip)
+        .max(crate::pairs::pair_min_width(board, net));
+    let on = |l: u8| {
+        let track = any(net, ItemType::Track).on(LayerId(l));
+        let max = board.rules.sure_max(board, ConstraintKind::TrackWidth, &track);
+        let class_w = max.map_or(class_w, |m| class_w.min(m));
+        class_w.max(least).max(board.rules.min_track_width_for(board, &track))
+    };
+    let widths: Vec<Coord> = (0..board.layer_count()).map(on).collect();
+    if widths.windows(2).all(|w| w[0] == w[1]) { Vec::new() } else { widths }
+}
+
+/// [`required_width`] on one layer, where custom rules for single layers make a difference.
+#[must_use]
+pub fn required_width_on(board: &Board, net: NetId, layer: LayerId) -> Coord {
+    let widths = widths_by_layer(board, net);
+    widths.get(usize::from(layer.0)).copied().unwrap_or_else(|| required_width(board, net))
+}
+
 /// How far from its pad (nm) a trace may be narrower than its net's width
 /// ([`neck_width`]).
 pub const NECK_REACH: Coord = 2_000_000;
@@ -1119,7 +1150,7 @@ pub fn resolve(board: &mut Board) -> Vec<String> {
     }
     raise_to_board_minimums(board, &mut notes);
     // Derived classes by origin and sizes: nets that need the same share one.
-    let mut made: BTreeMap<(u16, [Coord; 4]), u16> = BTreeMap::new();
+    let mut made: BTreeMap<(u16, [Coord; 4], Vec<(u64, Coord)>), u16> = BTreeMap::new();
     for i in 1..board.nets.len() {
         let net = NetId(u32::try_from(i).unwrap_or(u32::MAX));
         if !board.rules.custom.is_empty() {
@@ -1133,6 +1164,15 @@ pub fn resolve(board: &mut Board) -> Vec<String> {
             .max(board.rules.min_width_for_net(board, net))
             .max(board.rules.min_track_width_for(board, &any(net, ItemType::Track)))
             .max(crate::pairs::pair_min_width(board, net));
+        let widths = widths_by_layer(board, net);
+        let need_w = widths.iter().copied().max().unwrap_or(need_w);
+        let mut narrower: Vec<(LayerSet, Coord)> = Vec::new();
+        for (l, &w) in (0..).zip(&widths).filter(|&(_, &w)| w < need_w) {
+            match narrower.iter_mut().find(|n| n.1 == w) {
+                Some(n) => n.0 = n.0.with(LayerId(l)),
+                None => narrower.push((LayerSet::single(LayerId(l)), w)),
+            }
+        }
         let need_c = board.rules.routing_clearance_for_net(board, net, &raised);
         let via = any(net, ItemType::Via);
         let need_drill =
@@ -1144,12 +1184,14 @@ pub fn resolve(board: &mut Board) -> Vec<String> {
                 .max(board.rules.min_via_diameter_for_net(board, net, need_drill))
                 .max(board.rules.min_via_diameter_for(board, &via));
         if !board.rules.custom.is_empty() {
-            report_unmet_max(board, net, [need_w, need_via, need_drill], &mut notes);
+            let widest = if narrower.is_empty() { need_w } else { 0 };
+            report_unmet_max(board, net, [widest, need_via, need_drill], &mut notes);
         }
         if need_w == base.track_width
             && need_c <= base.clearance
             && need_via == base.via_diameter
             && need_drill == base.via_drill
+            && narrower == base.narrower
         {
             continue;
         }
@@ -1160,6 +1202,7 @@ pub fn resolve(board: &mut Board) -> Vec<String> {
             clearance: need_c.max(base.clearance),
             via_diameter: need_via,
             via_drill: need_drill,
+            narrower: narrower.clone(),
             ..base
         };
         let old_w = base.track_width;
@@ -1185,10 +1228,12 @@ pub fn resolve(board: &mut Board) -> Vec<String> {
             ));
         }
         let from = board.nets[i].class;
+        let by_layer = narrower.iter().map(|n| (n.0.0, n.1)).collect();
         let sizes =
             [derived.track_width, derived.clearance, derived.via_diameter, derived.via_drill];
-        board.nets[i].class =
-            *made.entry((from, sizes)).or_insert_with(|| board.rules.derive_class(derived, from));
+        board.nets[i].class = *made
+            .entry((from, sizes, by_layer))
+            .or_insert_with(|| board.rules.derive_class(derived, from));
     }
     split_classes_by_keepouts(board);
     board.rules.closer = board.rules.closer_classes(board);

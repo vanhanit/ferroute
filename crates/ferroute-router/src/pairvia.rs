@@ -154,6 +154,8 @@ mod tests {
         let obs = Obstacles::from_board(&board);
         let class = board.rules.class_of(&board, p);
         let cg = ClassGeom {
+            on: ferroute_board::LayerSet(u64::MAX),
+            narrower: Default::default(),
             track_width: 150_000,
             track_radius: 75_000,
             clearance: class.clearance,

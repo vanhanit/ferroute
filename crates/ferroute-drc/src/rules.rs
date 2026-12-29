@@ -3,7 +3,9 @@
 //! required width (INV-RULE-1), routed length limits, length-matching skew within a group,
 //! and via-count limits. Unmet constraints are *reported*, never hidden.
 
-use ferroute_board::constraints::{MatchBy, match_groups, net_delays_fs, required_width};
+use ferroute_board::constraints::{
+    MatchBy, match_groups, net_delays_fs, required_width, required_width_on,
+};
 use ferroute_board::{Board, LayerId, NetId, Origin, Side};
 use ferroute_geom::units::format_mm;
 use ferroute_geom::{Coord, Point};
@@ -261,10 +263,19 @@ pub fn check_constraints(board: &Board) -> Vec<ConstraintIssue> {
             .iter()
             .filter(|t| t.net == id && t.origin == routed)
             .filter(|t| t.width >= need || !is_neck(board, t))
-            .map(|t| t.width)
-            .chain(board.arcs.iter().filter(|a| a.net == id && a.origin == routed).map(|a| a.width))
+            .map(|t| (t.width, t.layer))
+            .chain(
+                board
+                    .arcs
+                    .iter()
+                    .filter(|a| a.net == id && a.origin == routed)
+                    .map(|a| (a.width, a.layer)),
+            )
+            .filter(|t| t.0 < need)
+            .map(|(w, layer)| (w, required_width_on(board, id, layer)))
+            .filter(|(w, need)| w < need)
             .min();
-        if let Some(w) = narrowest.filter(|&w| w < need) {
+        if let Some((w, need)) = narrowest {
             out.push(ConstraintIssue {
                 net: id,
                 kind: IssueKind::Width { actual: w, required: need },

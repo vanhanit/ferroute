@@ -123,7 +123,7 @@ pub fn plan(
     let track = |s: Point, e: Point, layer: LayerId| Track {
         start: s,
         end: e,
-        width: cg.track_width,
+        width: cg.on(layer).track_width,
         layer,
         net,
         locked: false,
@@ -131,7 +131,8 @@ pub fn plan(
     };
     let legal_stub = |p: &[Point], layer: LayerId| {
         p.windows(2).all(|w| {
-            allows(obs.classify_track(&Hull::capsule(w[0], w[1], cg.track_radius), layer, cg), net)
+            let cg = cg.on(layer);
+            allows(obs.classify_track(&Hull::capsule(w[0], w[1], cg.track_radius), layer, &cg), net)
         })
     };
     // Candidate via centres: along every entry axis of either pad.

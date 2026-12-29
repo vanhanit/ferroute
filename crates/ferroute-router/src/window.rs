@@ -491,7 +491,8 @@ impl Search<'_> {
                     replan_with(board, wcfg, cur, &hood, &tries, Accept::Completion, side)?
                 }
             };
-            if acc.is_none() && cfg.topo.windows && !lc.window_local {
+            if acc.is_none() && cfg.topo.windows && !lc.window_local && crate::one_width_each(board)
+            {
                 acc =
                     replan_topo(board, wcfg, cur, &hood, conn.net, aside.map(|a| &mut a.results))?;
             }

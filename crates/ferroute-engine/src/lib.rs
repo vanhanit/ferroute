@@ -1941,6 +1941,7 @@ const LARGE_BOARD_WINDOWS: u32 = 8;
 fn guards(cfg: &PipelineConfig, board: &Board) -> bool {
     cfg.router.core == ferroute_router::Core::Topo
         && cfg.router.topo.best_of
+        && ferroute_router::one_width_each(board)
         && connections(board) <= LARGE_BOARD_CONNECTIONS
 }
 

@@ -168,6 +168,7 @@ pub fn read_project_rules(json: &str, board: &mut Board) -> Result<(), KicadErro
             microvia_diameter: mm_field(e, "microvia_diameter")
                 .unwrap_or(default.microvia_diameter),
             microvia_drill: mm_field(e, "microvia_drill").unwrap_or(default.microvia_drill),
+            narrower: Vec::new(),
         });
         class_pairs.push(class_pair_rules(name, e, default_pairs.as_ref()));
         priority.push(e.get("priority").and_then(Value::as_i64).unwrap_or(i64::MAX - 1));

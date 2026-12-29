@@ -28,7 +28,7 @@
 //! base nodes, and the theorem holds for each pair of nets with the rings that count for it.
 
 use crate::legality::ClassGeom;
-use ferroute_board::DesignRules;
+use ferroute_board::{DesignRules, LayerSet};
 use ferroute_geom::Coord;
 
 /// Reservation radii of one net class.
@@ -95,6 +95,8 @@ pub fn class_geoms(rules: &DesignRules) -> Vec<ClassGeom> {
             micro_diameter: c.microvia_diameter,
             micro_drill: c.microvia_drill,
             class,
+            on: LayerSet(u64::MAX),
+            narrower: std::array::from_fn(|k| c.narrower.get(k).copied().unwrap_or_default()),
         })
         .collect()
 }
