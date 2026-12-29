@@ -1,0 +1,12 @@
+{
+  "name": "ferroute",
+  "description": "Tools for circuit board design with KiCad and ferroute",
+  "owner": { "name": "vanhanit", "url": "https://github.com/vanhanit" },
+  "plugins": [
+    {
+      "name": "pcb-design",
+      "source": "./plugins/pcb-design",
+      "description": "Professional circuit board design with KiCad: requirements, parts, schematics, layout, review, manufacturing"
+    }
+  ]
+}

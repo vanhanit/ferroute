@@ -1,0 +1,48 @@
+fab = "jlcpcb"
+stackup = "2l-1.6"
+size_mm = [46, 30]
+corner_mm = 2
+track = 0.2
+clearance = 0.15
+via = 0.5
+drill = 0.3
+
+[[zone]]
+net = "GND"
+layers = ["F.Cu", "B.Cu"]
+
+[[hole]]
+at = [3.5, 3.5]
+fp = "MountingHole:MountingHole_2.2mm_M2"
+[[hole]]
+at = [3.5, 26.5]
+fp = "MountingHole:MountingHole_2.2mm_M2"
+[[hole]]
+at = [42.5, 26.5]
+fp = "MountingHole:MountingHole_2.2mm_M2"
+
+[[class]]
+name = "Power"
+nets = ["VBUS", "USB_5V", "+3V3"]
+current_a = 0.5
+track = 0.3
+
+[[class]]
+name = "USB"
+pairs = [["USB_D+", "USB_D-"], ["USBC_D+", "USBC_D-"]]
+track = 0.25
+gap = 0.15
+skew_mm = 3.0
+max_vias = 0
+frequency_mhz = 12
+
+[[class]]
+name = "Clock"
+nets = ["Net-(U1-PD0)", "Net-(U1-PD1)"]
+max_vias = 0
+length_max_mm = 10
+frequency_mhz = 8
+
+[[text]]
+text = "USB SENSOR NODE A"
+at = [30, 1.6]
