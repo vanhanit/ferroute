@@ -1980,13 +1980,21 @@ fn pours_close_connections(cfg: &PipelineConfig, board: &Board) -> bool {
 fn windows_wait(cfg: &PipelineConfig, best: &Candidate) -> bool {
     let board = &best.placed;
     let large = || connections(board) > LARGE_BOARD_CONNECTIONS;
-    let much_open = || {
-        let mut b = board.clone();
-        b.apply(&best.out.edit);
-        let c = ferroute_drc::connectivity::analyse(&b, &ferroute_drc::copper_items(&b));
-        c.connections_missing * MUCH_OPEN > c.connections_total
-    };
+    let much_open = || more_open_than(MUCH_OPEN, best);
     cfg.refill_zones && !cfg.only_open && has_refillable_pour(board) && large() && much_open()
+}
+
+/// More than one in `share` connections of `best` is open.
+fn more_open_than(share: usize, best: &Candidate) -> bool {
+    let mut b = best.placed.clone();
+    b.apply(&best.out.edit);
+    let c = ferroute_drc::connectivity::analyse(&b, &ferroute_drc::copper_items(&b));
+    c.connections_missing * share > c.connections_total
+}
+
+/// A large board with more than one in ten connections open.
+fn far_from_done(best: &Candidate) -> bool {
+    connections(&best.placed) > LARGE_BOARD_CONNECTIONS && more_open_than(10, best)
 }
 
 /// Much of a board is open when more than one in this many connections is.
@@ -2289,8 +2297,9 @@ fn finish(staged: Staged) -> Result<PipelineResult, RouteError> {
         (edit, notes, short)
     };
     let (mut edit, mut notes, short) = tuned(&best.out);
-    // Where meanders find no room, the longest traces of the group are routed shorter.
-    if short.0 > 0 && !router.deadline.expired() {
+    // Where meanders find no room, the longest traces of the group are routed shorter: minutes on
+    // a large board, so not while so much of it is open that its copper changes again anyway.
+    if short.0 > 0 && !router.deadline.expired() && !far_from_done(&best) {
         let pitch = router.pitch.or(Some(best.out.stats.pitch).filter(|&p| p > 0));
         let again = RouterConfig { pitch, ..router.clone() };
         if let Some(out) = ferroute_router::matched::shorten(&best.placed, &again, &best.out)? {
@@ -2957,8 +2966,10 @@ mod tests {
         let staged = |walled| stage(&large_board(walled), &cfg, &[]).expect("routes");
         for (walled, wait) in [(0, false), (3, false), (8, true)] {
             let s = staged(walled);
+            assert!(!far_from_done(&s.best), "{walled} open");
             assert_eq!((s.best.out.failed.len(), s.windows_wait), (walled, wait));
         }
+        assert!(far_from_done(&staged(40).best));
         let r = run(&large_board(8), &cfg).expect("runs");
         assert!(r.metrics.drc_clean);
         assert_eq!(r.metrics.connections_missing, 8);
