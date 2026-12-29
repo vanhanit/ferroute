@@ -346,6 +346,38 @@ class Lint(Base):
             prj.root.part(ref, "Device:R", (100, 100), "1k", fp="a:b", mpn="x")
         self.assertIn("parts-overlap", self.rules(prj))
 
+    def test_pins_among_the_pins_of_another_part(self):
+        for x, y, crowded in ((101, 105, True), (100, 106, False), (104, 100, False)):      # beside, end to end, apart
+            prj = self.clean()
+            prj.root.part("R1", "Device:R", (100, 100), "1k", fp="a:b", mpn="x")
+            prj.root.part("R2", "Device:R", (x, y), "1k", fp="a:b", mpn="x")
+            self.assertEqual("parts-overlap" in self.rules(prj), crowded, (x, y))
+
+    def test_labels_instead_of_wires_in_a_frame(self):
+        def rules(n):
+            prj = self.clean()
+            s = prj.root
+            s.block("Function", 80, 80, 60, 40)
+            for i in range(3):
+                r = s.part("R%d" % i, "Device:R", (90 + 15 * i, 100), "1k", fp="a:b", mpn="x")
+                s.label("A" if i < n else "B", r["1"], stub=3)
+            return self.rules(prj)
+        self.assertIn("labels-in-block", rules(3))
+        self.assertNotIn("labels-in-block", rules(2))
+
+    def test_frame_over_the_title_block(self):
+        prj = self.clean()
+        w, h = schcheck.load(prj.save()).page
+        prj.root.block("Low", w - 60, h - 50, 40, 30)
+        self.assertIn("block-on-title", self.rules(prj))
+
+    def test_nobody_buys_a_test_point(self):
+        s = self.project().root
+        for ref, lib_id, kw, bought in (("R1", "Device:R", {}, True), ("R2", "Device:R", {"in_bom": False}, False)):
+            self.assertEqual(s.part(ref, lib_id, (50, 50), "1k", **kw).in_bom, bought)
+        s.lib_symbols["Connector:TestPoint"] = s.lib_symbols["Device:R"]
+        self.assertFalse(s.part("TP1", "Connector:TestPoint", (70, 50)).in_bom)
+
     def test_part_without_footprint_and_part_number(self):
         prj = self.clean()
         prj.root.part("R1", "Device:R", (100, 100), "1k")

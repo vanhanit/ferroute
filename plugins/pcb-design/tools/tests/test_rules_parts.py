@@ -137,13 +137,13 @@ class Parts(unittest.TestCase):
         self.assertAlmostEqual(cost, 10 * 0.01 + 2.0 + 2 * 3.0 / 100)
 
     def test_quantities_come_from_the_bom(self):
-        stock = {"a": self.good(mpn="A"), "b": self.good(mpn="", lcsc="C7"), "c": self.good(mpn="C")}
+        stock = {"a": self.good(mpn="A"), "b": self.good(mpn="", lcsc="C7"), "c": self.good(mpn="C"), "d": self.good(mpn="D")}
         rows = [{"mpn": "A", "lcsc": "", "refs": ["R1", "R2"], "dnp": False}, {"mpn": "", "lcsc": "C7", "refs": ["C1"], "dnp": False},
                 {"mpn": "C", "lcsc": "", "refs": ["U1"], "dnp": True}]
-        self.assertEqual(parts.quantities(stock, rows), {"a": 2, "b": 1, "c": 0})
+        self.assertEqual(parts.quantities(stock, rows), {"a": 2, "b": 1, "c": None, "d": 0})      # c is drawn but not fitted
         found, cost, _ = parts.check(stock, rows=rows, today=self.TODAY)
         self.assertAlmostEqual(cost, 0.3)
-        self.assertEqual([(c, t.split(": ")[1]) for _, c, t in found], [("unused", "c")])
+        self.assertEqual([(c, t.split(": ")[1]) for _, c, t in found], [("unused", "d")])
 
     def test_load_rejects_loose_keys(self):
         path = fixtures.tmpdir(self) / "p.toml"

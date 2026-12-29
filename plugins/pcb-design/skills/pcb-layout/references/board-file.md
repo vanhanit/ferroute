@@ -12,6 +12,7 @@ track = 0.2                # defaults of nets without a class
 clearance = 0.15
 via = 0.5
 drill = 0.3
+# min_drill = 0.2          # accept smaller holes, for example the thermal vias in the ESP32 modules' footprints; costs extra
 # min_spokes = 1           # thermal relief spokes KiCad asks for, default 2
 
 [[zone]]                   # pour; without rect/outline_mm it covers the board

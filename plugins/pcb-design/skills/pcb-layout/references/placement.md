@@ -29,7 +29,8 @@
 
 - **Buck:** input ceramic across VIN and PGND pins with no via in between (that loop sees the current edges),
   inductor close to SW, small SW copper, output capacitor's ground near the input capacitor's ground, FB
-  divider at the chip away from SW and the inductor. See `smps.md`.
+  divider at the chip away from SW and the inductor. With a diode outside the chip the loop runs input ceramic, VIN,
+  SW, diode, ground: place these three first, touching; `place check` measures it. See `smps.md`.
 - **Crystal:** at the pins, load capacitors on the outer side with their ground to the chip's ground pin, nothing
   routed below on the next layer.
 - **USB-C / Ethernet / HDMI:** connector, ESD, (common-mode choke, magnetics,) chip in one straight line, so

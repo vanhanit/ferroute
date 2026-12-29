@@ -67,6 +67,23 @@ class Place(unittest.TestCase):
         self.assertNotIn("HR-1 distance", self.rules(chip(20, 15), far, near))
         self.assertIn("HR-1 distance", self.rules(chip(20, 15), far))
 
+    def test_loop_of_a_buck_converter(self):
+        def parts(x):
+            vin = pad("1", -1, 0, "VIN")[:-1] + ' (pintype "power_in"))'
+            return (footprint("U1", 10, 10, [vin, pad("2", 0, 1, "GND"), pad("3", 1, 0, "SW")]),
+                    footprint("L1", 20, 10, [pad("1", 0, 0, "SW"), pad("2", 3, 0, "VOUT")]),
+                    footprint("C9", 23, 14, [pad("1", 0, 0, "VOUT"), pad("2", 0, 2, "GND")]),          # not in the loop
+                    footprint("C1", 9, 12, [pad("1", 0, 0, "VIN"), pad("2", 1, 0, "GND")]),
+                    footprint("D1", x, 12, [pad("1", 0, 0, "SW"), pad("2", 1, 0, "GND")]))
+        self.assertNotIn("HR-4 switching loop", self.rules(*parts(11)))
+        far = self.rules(*parts(20))["HR-4 switching loop"]
+        self.assertEqual(len(far), 1)
+        self.assertIn("U1: input capacitor C1, ground, diode D1", far[0])
+
+    def test_an_antenna_module_may_overhang(self):
+        self.assertIn("part-at-edge", self.rules(chip(1, 15)))
+        self.assertNotIn("part-at-edge", self.rules(chip(1, 15, lib="RF_Module:X")))
+
     def test_overlap_and_outside(self):
         found = self.rules(cap("C1", 10, 10, "VCC"), cap("C2", 11, 10, "VCC"), cap("C3", 45, 10, "VCC"), cap("C4", 1.1, 20, "VCC"))
         self.assertEqual(found["courtyard-overlap"], ["C1 and C2 by 1.00 mm"])
@@ -134,7 +151,14 @@ class SupplyPaths(unittest.TestCase):
     def test_the_pin_is_fed_before_its_capacitor(self):
         got = self.found(((5, 10), (25, 10)), ((25, 10), (33, 10)), ((33, 10), (33, 8)), cap_x=33)
         self.assertEqual([r for r, _ in got], ["HR-1 path"])
-        self.assertIn("U1.1: the supply arrives after 20.0 mm", got[0][1])
+        self.assertIn("U1.1: a trace from J1.1, 20.0 mm away", got[0][1])
+
+    def test_an_output_is_a_source(self):
+        out = pad("1", 0, 0, "VCC")[:-1] + ' (pintype "power_out"))'
+        b = make_board(self, footprint("J1", 5, 10, [pad("1", 0, 0, "VCC")]), footprint("U1", 25, 10, [out, pad("2", 2, 0, "GND"), pad("3", 2, 2, "S")]),
+                       footprint("C1", 33, 10, [pad("1", 0, 0, "VCC"), pad("2", 0, 2, "GND")], value="100n", props={"Decouples": "U1.1"}),
+                       segment((5, 10), (33, 10), "VCC"))
+        self.assertEqual(routed.supply_paths(b), [])
 
     def test_large_before_small_along_the_trace(self):
         b = make_board(self, footprint("U1", 25, 10, [pad("1", 0, 0, "VCC"), pad("2", 2, 0, "GND"), pad("3", 2, 2, "S")]),

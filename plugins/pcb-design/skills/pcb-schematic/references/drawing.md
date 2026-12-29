@@ -23,12 +23,13 @@ prj.done()
 
 ## Placing
 
-`s.part(ref, id, at, value=None, rot=0, mirror=None, pin=None, unit=1, text=None, dnp=False, **fields)`
+`s.part(ref, id, at, value=None, rot=0, mirror=None, pin=None, unit=1, text=None, dnp=False, in_bom=None, **fields)`
 - `id`: a key of the parts file or a KiCad symbol (`"Device:R"`). A `value` that is a key there (`"100n"`)
   brings footprint and MPN along. Without a parts file give `fp=` and `mpn=`.
 - `pin="1"` puts that pin, not the centre, on `at`: the easy way to hang a part on a wire.
 - `text=` left, right, top, bottom: where reference and value stand.
 - `decouples="U1.24"` on a capacitor tells placement and checks which pin it serves.
+- `dnp=True` is drawn but not fitted; `in_bom=False` is nothing to buy (test points and holes are so by themselves).
 - `u1["PA11"]` is a point: `.x .y .up(2) .down(2) .left(2) .right(2) .out(3)` (away from the body);
   `u1.all("GND")` gives every pin of that name.
 
@@ -70,6 +71,8 @@ Supplies and grounds are global. A function used twice gets two sheets with thei
 | `wire-through-part`, `parts-overlap` | move the part, or add a corner point to the wire |
 | `4-way-junction` | shift one branch by a step |
 | `crossings` | mirror or move a part; a few at a bus or a connector are fine |
-| `label-soup`, `label-for-wire` | draw wires inside the function |
+| `label-soup`, `label-for-wire`, `labels-in-block` | draw wires inside the function |
+| `parts-overlap` with `(pins)` | pins run into or right beside the other part: three steps more distance |
+| `block-on-title` | lower frame, or a larger sheet |
 | `net NAME: expected ...` | wiring mistake, or your `expect` line is wrong; read the datasheet, not the drawing |
 | ERC `pin_not_driven`, `power_pin_not_driven` | missing connection, or a `flag` |

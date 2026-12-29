@@ -4,6 +4,8 @@ Numbers are common limits of good standard services; the chosen fab's page wins.
 
 **Board**
 - Track/space ≥ 0.15 mm where possible, annular ring ≥ 0.13 mm (0.15 for class 6), drill ≥ 0.3 mm, aspect ratio thickness : drill ≤ 8:1.
+  Stock footprints of radio modules and power chips hold 0.2 mm thermal vias (`drill_out_of_range`): copy the footprint to the
+  project with fewer 0.3 mm holes, 0.5 mm apart (`board sync` reads it again after each change), or set `min_drill` and pay.
 - Copper to edge ≥ 0.3 mm milled, ≥ 0.4-0.5 mm V-cut; holes to edge ≥ 0.5 mm; hole to hole ≥ 0.5 mm.
 - Solder mask web between pads ≥ 0.1 mm (0.08 green at some), else one opening; mask expansion 0-0.05 mm.
 - Copper on both sides alike (balance), no isolated slivers, no acute corners.

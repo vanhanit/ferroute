@@ -28,7 +28,8 @@ return-path report and by eye on the plane layers.
 
 **HR-5 Groups.** Parts of one function stand together, ordered so that the most critical connection is
 the shortest. The groups then stand and turn so that the connections between them are short, straight
-and uncrossed. *Checked by* ratsnest length, crossings and the turning hints of `place check`.
+and uncrossed. *Checked by* ratsnest length, crossings, the turning hints and the switching loop of buck converters in
+`place check`.
 
 **HR-6 Fixed parts first.** The outline, mounting holes, connectors, buttons, displays, antennas and
 heat sinks are placed and locked before anything else. *Checked by* `place check` (connector at the

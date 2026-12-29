@@ -175,6 +175,11 @@ def footprint_path(lib_id, root=None):
     return path
 
 
+def is_own(kind, lib_id, root=None):
+    """Whether the symbol or footprint comes from a library of the project."""
+    return lib_id.partition(":")[0] in _project_libs(kind, root)
+
+
 def load_footprint(lib_id, root=None):
     return sexpr.parse(footprint_path(lib_id, root).read_text(encoding="utf-8"))
 

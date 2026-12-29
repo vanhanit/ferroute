@@ -138,19 +138,21 @@ class Sheet:
 
     # -- parts
     def part(self, ref, lib_id, at, value=None, fp=None, rot=0, mirror=None, pin=None, unit=1,
-             text=None, dnp=False, **fields):
+             text=None, dnp=False, in_bom=None, **fields):
         """Places a symbol. With `pin=`, that pin (number or name) lands on `at`, not the origin.
 
         lib_id is a KiCad symbol ("Device:R") or a key of the project's parts file; a value that is a
         key there ("100n") brings its footprint, MPN and supplier number along.
         text: where reference and value go: left, right, top, bottom (default by shape).
+        in_bom: False for what nobody buys; test points, holes and fiducials are left out by themselves.
         fields: mpn, mfr, lcsc, decouples="U1.24", voltage, ... are stored as hidden fields.
         """
         stock = self.project.stock
         chosen = stock.get(lib_id) or stock.get(str(value)) or {}
         if lib_id in stock:
             if not chosen.get("symbol"):
-                raise DrawError("part %r of the parts file has no symbol" % lib_id)
+                raise DrawError('%r has no symbol in the parts file: name one there, or here with the key as value, part(%r, "Device:C", at, %r)'
+                                % (lib_id, ref, lib_id))
             lib_id = chosen["symbol"]
             value = chosen.get("value") if value is None else value
         elif chosen:
@@ -175,6 +177,7 @@ class Sheet:
         for k, v in fields.items():
             p.fields[FIELD_NAMES.get(k, k)] = str(v)
         p.dnp, p.text_side = dnp, text
+        p.in_bom = not re.search(r":(TestPoint|MountingHole|Fiducial|NetTie|Logo)", lib_id) if in_bom is None else in_bom
         self.parts.append(p)
         return p
 
@@ -240,7 +243,7 @@ class Sheet:
         n = ["symbol", ["lib_id", Q(p.lib_id)], ["at"] + self._mm(p.at) + [p.rot % 360]]
         if p.mirror:
             n.append(["mirror", p.mirror])
-        n += [["unit", p.unit], ["exclude_from_sim", "no"], ["in_bom", "yes"], ["on_board", "yes"],
+        n += [["unit", p.unit], ["exclude_from_sim", "no"], ["in_bom", "yes" if p.in_bom else "no"], ["on_board", "yes"],
               ["dnp", "yes" if p.dnp else "no"], ["uuid", self._id("sym", p.ref, p.unit)]]
         if power:
             up = p.box[1] < p.at[1] - 0.1

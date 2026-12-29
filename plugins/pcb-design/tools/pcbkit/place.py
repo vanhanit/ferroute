@@ -4,9 +4,9 @@ import math
 import re
 from collections import defaultdict
 
-from .board import convex_gap, rotate
+from .board import convex_gap, convex_pieces, rotate
 from .calc import parse_value
-from .sexpr import value
+from .sexpr import find, find_all, value
 
 GND = re.compile(r"^/?(.*GND.*|VSS\w*|EARTH|CHASSIS)$", re.I)
 
@@ -157,6 +157,18 @@ def _links(board, part, target, placed):
     return out, (sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts))
 
 
+def no_parts(board, side):
+    """Rule areas that keep parts out on this side, as convex polygons."""
+    out = []
+    for z in find_all(board.root, "zone") + [z for f in board.fps for z in find_all(f.node, "zone")]:
+        k = find(z, "keepout")
+        if k and str(value(k, "footprints", "allowed")) == "not_allowed":
+            layers = [str(a) for a in (find(z, "layers") or find(z, "layer") or ["", "*.Cu"])[1:]]
+            if {"*.Cu", "F&B.Cu", side + ".Cu"} & set(layers):
+                out += convex_pieces([(float(q[1]), float(q[2])) for q in find_all(find(find(z, "polygon"), "pts"), "xy")])
+    return out
+
+
 ALIGN = 0.4                             # mm of link length that a tidy row is worth
 
 
@@ -177,12 +189,10 @@ def near(board, ref, target=None, gap=0.25, reach=12.0, side=None, best_only=Fal
     walls = []
     for f in placed:
         if f.side == side:
-            walls.append(f.courtyard())
+            walls += f.courtyard_pieces()
         else:                           # from the other side only the drilled pads are in the way
-            for p in f.pads:
-                if p.drilled:
-                    (x, y), (w, h) = p.at, p.box
-                    walls.append([(x - w, y - h), (x + w, y - h), (x + w, y + h), (x - w, y + h)])
+            walls += [p.corners for p in f.pads if p.drilled]
+    walls += no_parts(board, side)
     walls = [(w, min(x for x, _ in w) - gap, min(y for _, y in w) - gap, max(x for x, _ in w) + gap, max(y for _, y in w) + gap) for w in walls]
     rows = [(f.x, f.y) for f in placed if f.side == side and f.lib_id == part.lib_id]
     slack = 0.36 * sum(w for _, _, w in links) + ALIGN
@@ -282,6 +292,32 @@ def bare_supply_pins(board, most=5.0):
     return out
 
 
+def has_antenna(f):
+    """Modules whose antenna should reach over the edge: by library, or by the rule area their footprint brings along."""
+    return f.lib_id.startswith(("RF_Module", "RF_Antenna")) or any(find(z, "keepout") for z in find_all(f.node, "zone"))
+
+
+def buck_loops(board):
+    """[(chip, (input capacitor, diode), mm)]: the loop of a step-down converter with a diode, whose current is chopped."""
+    placed = [f for f in board.fps if not off_board(board, f)]
+    out = []
+    for f in placed:
+        if not re.match(r"^(U|IC)\d", f.ref):
+            continue
+        coil = {p.net for g in placed if re.match(r"^L\d", g.ref) for p in g.pads}
+        supply = {p.net for p in f.pads if str(value(p.node, "pintype", "")).startswith("power_in") and not GND.match(p.net)}
+        switch = [p for p in f.pads if p.net in coil and p.net not in supply]
+        diodes = [(g, k, a) for g in placed if re.match(r"^D\d", g.ref) for k in g.pads for a in g.pads
+                  if any(k.net == p.net for p in switch) and GND.match(a.net)]
+        caps = [(c, h, g) for c in placed if is_cap(c) for h in c.pads for g in c.pads if h.net in supply and GND.match(g.net)]
+        loops = [(min(pad_gap(h, p) for p in f.pads if p.net == h.net) + pad_gap(g, a) + min(pad_gap(k, p) for p in switch if p.net == k.net), i, c, d)
+                 for i, ((c, h, g), (d, k, a)) in enumerate((x, y) for x in caps for y in diodes)]
+        if loops:
+            mm, _, c, d = min(loops, key=lambda t: t[:2])
+            out.append((f, (c, d), mm))
+    return out
+
+
 def check(board, cfg=None):
     """Findings [(severity, rule, text)] and figures of merit for the present placement."""
     cfg = cfg or {}
@@ -296,21 +332,23 @@ def check(board, cfg=None):
     outline = board.outline
     yards = [(f, f.courtyard()) for f in placed]
     boxes = [(min(x for x, _ in y), min(b for _, b in y), max(x for x, _ in y), max(b for _, b in y)) for _, y in yards]
-    for i, (f, y) in enumerate(yards):
+    pieces = [f.courtyard_pieces() for f in placed]
+    for i, (f, _) in enumerate(yards):
         for j in range(i):
-            g, z = yards[j]
+            g = placed[j]
             a, b = boxes[i], boxes[j]
             if a[0] >= b[2] or b[0] >= a[2] or a[1] >= b[3] or b[1] >= a[3]:
                 continue
-            if f.side == g.side and convex_gap(y, z) < -0.01:
-                add("E", "courtyard-overlap", "%s and %s by %.2f mm" % (g.ref, f.ref, -convex_gap(y, z)))
+            depth = -min(convex_gap(y, z) for y in pieces[i] for z in pieces[j]) if f.side == g.side else 0
+            if depth > 0.01:
+                add("E", "courtyard-overlap", "%s and %s by %.2f mm" % (g.ref, f.ref, depth))
     keep = float(cfg.get("part_edge_mm", 0.5))
     for f, y in yards:
         d = edge_gap(outline, y)
         if is_connector(f):
             if d > 3 and not re.match(r"^(SW|BT)", f.ref) and len(f.pads) > 1 and "PinHeader" not in f.lib_id and "TestPoint" not in f.lib_id:
                 add("W", "connector-inside", "%s is %.1f mm from the edge: a cable has to reach it" % (f.ref, d))
-        elif d < keep and "MountingHole" not in f.lib_id and "Fiducial" not in f.lib_id:
+        elif d < keep and not has_antenna(f) and "MountingHole" not in f.lib_id and "Fiducial" not in f.lib_id:
             add("W", "part-at-edge", "%s: %.2f mm to the board edge, keep %.1f mm for depaneling" % (f.ref, d, keep))
     # HR-1 decoupling
     groups = defaultdict(list)
@@ -319,7 +357,7 @@ def check(board, cfg=None):
     for (ref, pin), caps in sorted(groups.items()):
         ordered = sorted(caps, key=lambda t: t[0])
         for near_, far in zip(ordered, ordered[1:]):
-            if near_[4] and far[4] and near_[1] > far[1] * 1.01 and far[1]:
+            if near_[4] and far[4] and near_[1] > far[1] * 1.01 and far[1] and far[0] - near_[0] > 0.2:
                 add("W", "HR-1 order", "%s.%s: %s (%s, %.1f mm) is closer than %s (%s, %.1f mm); the smallest goes next to the pin"
                     % (ref, pin, near_[2].ref, near_[2].val, near_[0], far[2].ref, far[2].val, far[0]))
         for d, v, c, p, stated in caps:
@@ -332,6 +370,10 @@ def check(board, cfg=None):
     for f, p, d in bare_supply_pins(board):
         near_ = "the nearest capacitor on %s is %.1f mm away" % (p.net, d) if d < 1e9 else "%s has no capacitor" % p.net
         add("W", "HR-1 no capacitor", "%s.%s (%s): %s" % (f.ref, p.number, str(value(p.node, "pinfunction", "supply")), near_))
+    for f, d, mm in buck_loops(board):
+        if mm > 6:
+            add("W", "HR-4 switching loop", "%s: input capacitor %s, ground, diode %s, switch pin: %.1f mm between the pads, keep it under 6 mm"
+                % (f.ref, d[0].ref, d[1].ref, mm))
     # HR-3 crystals
     for f in placed:
         if not is_crystal(f):
@@ -359,8 +401,8 @@ def check(board, cfg=None):
     n, by_net = crossings(rats)
     longest = sorted(((sum(e[2] for e in es), net) for net, es in rats.items()), reverse=True)[:6]
     area = _area(outline)
-    used = sum(_area(y) for f, y in yards if f.side == "F")
-    used_b = sum(_area(y) for f, y in yards if f.side == "B")
+    used = sum(_area(y) for f, ps in zip(placed, pieces) if f.side == "F" for y in ps)
+    used_b = sum(_area(y) for f, ps in zip(placed, pieces) if f.side == "B" for y in ps)
     merit = {"ratsnest_mm": round(total, 1), "crossings": n, "fill_top_pct": round(100 * used / area) if area else 0,
              "fill_bottom_pct": round(100 * used_b / area) if area else 0,
              "longest": ["%s %.0f mm" % (net, d) for d, net in longest],

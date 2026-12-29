@@ -8,6 +8,7 @@ import unittest
 
 from fixtures import tmpdir
 from pcbkit import blocks, board, kicad, sch, schcheck
+from pcbkit.sexpr import find
 
 
 def available():
@@ -45,6 +46,32 @@ class RealKiCad(unittest.TestCase):
                          {("C1", "1"): "+3V3", ("C1", "2"): "GND", ("C2", "1"): "+3V3", ("C2", "2"): "GND",
                           ("R1", "1"): "+3V3", ("R1", "2"): "GND"})
 
+    def test_an_edited_footprint_of_the_project_is_read_again(self):
+        root = tmpdir(self)
+        (root / "own.pretty").mkdir()
+        mod = root / "own.pretty" / "TP.kicad_mod"
+        text = ('(footprint "TP" (version 20241229) (generator "x") (layer "F.Cu") (attr smd)\n'
+                '(pad "1" smd circle (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask")))\n')
+        mod.write_text(text)
+        (root / "fp-lib-table").write_text('(fp_lib_table (version 7) (lib (name "own") (type "KiCad") (uri "${KIPRJMOD}/own.pretty") (options "") (descr "")))\n')
+        prj = sch.Project(root / "t")
+        s = prj.root
+        t = s.part("TP1", "Connector:TestPoint", (40, 40), fp="own:TP")
+        s.gnd(t["1"])
+        path, pcb = prj.save(), root / "t.kicad_pcb"
+        with contextlib.redirect_stdout(io.StringIO()):
+            board.sync(path, pcb, {"size_mm": [30, 20]})
+            b = board.Board(pcb)
+            b.part("TP1").move(110, 70, 90)
+            b.save()
+            same = board.sync(path, pcb, {"size_mm": [30, 20]})
+            mod.write_text(text.replace("(size 1 1)", "(size 2 2)"))
+            again = board.sync(path, pcb, {"size_mm": [30, 20]})
+        self.assertFalse([l for l in same if "TP1" in l])
+        self.assertEqual([l for l in again if "TP1" in l], ["TP1: footprint read again from own:TP"])
+        f = board.Board(pcb).part("TP1")
+        self.assertEqual((f.x, f.y, f.rot, f.pad("1").w), (110, 70, 90, 2))
+        self.assertIn("exclude_from_bom", [str(a) for a in find(f.node, "attr")])       # as in the schematic
 
 
 if __name__ == "__main__":

@@ -81,6 +81,15 @@ class Geometry(unittest.TestCase):
         xs, ys = zip(*(rel(p) for p in b.part("U1").courtyard()))
         self.assertEqual((min(xs), min(ys), max(xs), max(ys)), (9, 8, 11, 12))
 
+    def test_stepped_courtyard_in_convex_pieces(self):
+        steps = [(-3, -1), (0, -1), (0, -4), (3, -4), (3, 4), (0, 4), (0, 1), (-3, 1)]          # wide at the antenna
+        lines = "\n".join('(fp_line (start %g %g) (end %g %g) (layer "F.CrtYd"))' % (*a, *b) for a, b in zip(steps, steps[1:] + steps[:1]))
+        u = make_board(self, footprint("U1", 10, 10, [pad("1", 0, 0)], extra=lines)).part("U1")
+        self.assertEqual([sorted(map(rel, p)) for p in u.courtyard_pieces()], [[(7, 9), (7, 11), (10, 9), (10, 11)], [(10, 6), (10, 14), (13, 6), (13, 14)]])
+        part = [(X0 + 7, Y0 + 6), (X0 + 9, Y0 + 6), (X0 + 9, Y0 + 8), (X0 + 7, Y0 + 8)]                # in the notch
+        self.assertGreater(min(board.convex_gap(part, p) for p in u.courtyard_pieces()), 0.99)
+        self.assertLess(board.convex_gap(part, u.courtyard()), 0)
+
     def test_outline_and_origin(self):
         b = make_board(self, size=(40, 30))
         self.assertEqual(b.origin, (X0, Y0))
@@ -170,6 +179,32 @@ class Routes(unittest.TestCase):
         v = find_all(b.root, "via")[0]
         self.assertEqual((rel((float(find(v, "at")[1]), float(find(v, "at")[2]))), float(value(v, "size"))), ((10, 10.5), 0.6))
         self.assertEqual(str(value(v, "locked")), "yes")
+
+    def test_right_angles_are_cut(self):
+        b = self.board()
+        board.apply_routes(b, "/P 0.3 F.Cu U1.1 10,10.5 10,16 12,16", self.FAB)
+        self.assertEqual(self.tracks(b, "/P"), [((5, 10.5), (9, 10.5), 0.3, "F.Cu"), ((9, 10.5), (10, 11.5), 0.3, "F.Cu"),
+                                                ((10, 11.5), (10, 15), 0.3, "F.Cu"), ((10, 15), (11, 16), 0.3, "F.Cu"),
+                                                ((11, 16), (12, 16), 0.3, "F.Cu")])
+
+    def test_the_cut_keeps_clear_of_pads(self):
+        for x, y in ((9.3, 11.2), (9.8, 10.7)):                      # room for a short cut, room for none
+            b = make_board(self, footprint("U1", 5, 10, [pad("1", 0, 0.5, "/P")]), footprint("R1", x, y, [pad("1", 0, 0, "/X", w=0.2, h=0.2)]))
+            board.apply_routes(b, "/P 0.2 F.Cu U1.1 10,10.5 10,16", self.FAB)
+            path = [s[1] for s in self.tracks(b, "/P")]
+            self.assertEqual(path[0], (9.5, 10.5) if x == 9.3 else (10, 10.5))
+
+    def test_two_cuts_that_meet_leave_no_empty_piece(self):
+        b = self.board()
+        board.apply_routes(b, "/P 0.2 F.Cu 10,10 11,10 11,11 10,11", self.FAB)
+        self.assertEqual([s[:2] for s in self.tracks(b, "/P")], [((10, 10), (10.5, 10)), ((10.5, 10), (11, 10.5)), ((11, 10.5), (10.5, 11)), ((10.5, 11), (10, 11))])
+
+    def test_a_corner_where_another_trace_joins_stays(self):
+        # at the corner: no cut; on the piece that a cut of 1 mm would take away: a shorter cut, down to there
+        for join, end in (("10,10.5", (10, 10.5)), ("9.5,10.5", (9.5, 10.5))):
+            b = self.board()
+            board.apply_routes(b, "/P 0.3 F.Cu U1.1 10,10.5 10,16\n/P 0.3 F.Cu 9,5 %s" % join, self.FAB)
+            self.assertIn(((5, 10.5), end, 0.3, "F.Cu"), self.tracks(b, "/P"), join)
 
     def test_a_second_run_replaces_the_first(self):
         b = self.board()
