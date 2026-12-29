@@ -3,7 +3,8 @@
 ## Crystal
 1. From the crystal's datasheet: CL, ESR (maximum), C0, drive level, tolerance. From the chip's: transconductance
    or gm_crit_max, or the largest ESR; internal load capacitors, if it has them.
-2. `calc crystal --cl 18p --esr 60 --f 8M --gm 25m`: capacitors `C = 2 (CL - Cstray)`, stray 3-5 pF, start-up margin
+2. `calc crystal --cl 18p --esr 60 --f 8M --gm 25m`: capacitors `C = 2 (CL - Cstray)`, stray 2-5 pF (pins and board; ST
+   reckons with 2-3), start-up margin
    at least 5. Too little margin: a crystal with lower CL or ESR, not smaller capacitors against its CL.
 3. Drive level too high: series resistor at the chip's output, start with the reactance of the capacitor.
    32 kHz tuning forks take 0.5-1 µW and break above that.
