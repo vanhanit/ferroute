@@ -11,7 +11,7 @@
 use crate::access::entry_dirs;
 use crate::legality::{ClassGeom, Obstacles, allows};
 use crate::transition;
-use ferroute_board::{Board, LayerId, NetId, Origin, PadId, Track};
+use ferroute_board::{Board, LayerId, NetId, Origin, PadId, Track, Via};
 use ferroute_drc::connectivity::UnionFind;
 use ferroute_geom::{Coord, Dir8, Hull};
 
@@ -225,6 +225,21 @@ fn transitions(
         if conflicts {
             continue;
         }
+        // Neighbouring pairs may want the same spot: they share the via there. A hole beside
+        // another one, but too near it, is left to the search.
+        let planned = || out.iter().filter(|l| l.track.net == net && !l.vias.is_empty());
+        let shared = planned().find(|l| l.vias[0].pos == t.via.pos).map(|l| l.ends[0].0);
+        let hole = |v: &Via| Hull::disk(v.pos, v.drill / 2);
+        let apart = board.rules.effective_hole_to_hole();
+        if shared.is_none()
+            && planned()
+                .any(|l| l.vias.iter().any(|v| hole(v).clearance_violated(&hole(&t.via), apart)))
+        {
+            continue;
+        }
+        if let Some(i) = shared.and_then(|p| pads.iter().position(|&q| q == p)) {
+            uf.union(ua, u32::try_from(i).unwrap_or(0));
+        }
         uf.union(ua, ub);
         let mut tracks = t.stub_a.iter().chain(&t.stub_b).cloned();
         let Some(first) = tracks.next() else { continue };
@@ -233,7 +248,7 @@ fn transitions(
             track: first,
             ends: [(pads[ia], dir(t.dirs[0])), (pads[ib], dir(t.dirs[1]))],
             extra: tracks.collect(),
-            vias: vec![t.via],
+            vias: if shared.is_some() { Vec::new() } else { vec![t.via] },
         });
     }
 }

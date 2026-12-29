@@ -295,6 +295,36 @@ mod tests {
         }
     }
 
+    /// Two pairs of coincident pads, close enough that each would like its via midway between
+    /// them (a hair out of line, so no straight track joins them): they share it. Two holes there broke the hole spacing, and the gate then took
+    /// the whole net off the board.
+    #[test]
+    fn neighbouring_pairs_share_the_via_between_them() {
+        let mut b = BoardBuilder::new(mm(30), mm(20), 2);
+        let (n, other) = (b.net("N"), b.net("M"));
+        for (i, (dx, dy)) in [(0, 0), (20_000, 1_270_000)].into_iter().enumerate() {
+            for (j, side) in [Side::Front, Side::Back].into_iter().enumerate() {
+                let shape = PadShape::RoundRect { w: 640_000, h: 590_000, radius: 147_500 };
+                // The other pad of each capacitor is on the far side of the pairs.
+                let away = Point::new(0, if i == 0 { -960_000 } else { 960_000 });
+                let far = PadSpec { shape: shape.clone(), local_pos: away, ..pad(other) };
+                let at = Point::new(mm(10) + dx, mm(10) + dy);
+                let near = PadSpec { shape, ..pad(n) };
+                b.footprint(&format!("C{i}{j}"), at, 0.0, side, &[near, far]);
+            }
+        }
+        let mut board = b.build();
+        let class = &mut board.rules.classes[0];
+        (class.clearance, class.track_width) = (100_000, 180_000);
+        (class.via_diameter, class.via_drill) = (600_000, 300_000);
+        board.rules.hole_to_hole = 250_000;
+        let out = crate::route(&board, &crate::RouterConfig::default()).expect("route");
+        assert_eq!(out.stats.drc_gate_rips, 0);
+        assert!(out.failed.is_empty(), "{:?}", out.failed);
+        let vias = out.edit.new_vias.iter().filter(|v| v.net == n).count();
+        assert_eq!(vias, 1, "{:?}", out.edit.new_vias);
+    }
+
     /// INV-RULE-1: a net that may not have a via never gets one — neither from a direct
     /// layer transition nor from the lattice router; it is reported failed instead.
     #[test]
