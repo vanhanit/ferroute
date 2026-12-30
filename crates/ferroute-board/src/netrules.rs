@@ -51,6 +51,9 @@ pub struct RoutingSpec {
     /// `false`: traces keep their width up to the pad even where it leaves no room there.
     #[serde(default)]
     pub neck_down: Option<bool>,
+    /// Where nets stay open at the sizes of their classes, let them go down to the least the
+    /// board allows (default `false`).
+    pub board_minimums: Option<bool>,
     /// Curves in place of 45° bends, with radii up to this (mm).
     pub curves_mm: Option<f64>,
     /// Via kinds the router may create: any of `"through"`, `"blind"`, `"buried"`,
@@ -441,6 +444,12 @@ impl RuleSet {
     #[must_use]
     pub fn curves_mm(&self) -> Option<f64> {
         self.routing.as_ref().and_then(|r| r.curves_mm)
+    }
+
+    /// `[routing] board_minimums` (`false` when absent).
+    #[must_use]
+    pub fn board_minimums(&self) -> bool {
+        self.routing.as_ref().and_then(|r| r.board_minimums).unwrap_or(false)
     }
 
     /// `[routing] neck_down` (`true` when absent).

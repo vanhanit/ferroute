@@ -20,7 +20,7 @@ use super::{
     BIG_BOARD_CONNECTIONS, BoardEdit, PipelineConfig, PipelineResult, RemovedItems, RouteError,
     RouterConfig, connections, finish, guard_pipelines, pass_key, run_passes, run_unrepaired,
 };
-use ferroute_board::constraints::match_groups;
+use ferroute_board::constraints::{match_groups, use_least_sizes};
 use ferroute_board::{ArcTrack, Board, NetId, Origin, Track, Via};
 use ferroute_drc::{DrcConfig, ItemRef};
 use ferroute_router::Core;
@@ -173,6 +173,7 @@ fn windows_again(
     mut res: PipelineResult,
     stages: usize,
 ) -> Result<PipelineResult, RouteError> {
+    res = with_least_sizes(board, cfg, OldCopper::Stays, res)?;
     // Finishing cuts the pours round the new tracks, and that can leave a pad or an island of
     // them open again: the windows go on from the finished board while that closes anything.
     // Short stages first; once one gains nothing, up to `stages` patient ones.
@@ -222,6 +223,32 @@ pub(super) fn detours(
     Ok(res)
 }
 
+/// Window searches for what `res` leaves open, with the nets of those connections at the least
+/// sizes the board allows ([`PipelineConfig::board_minimums`]).
+pub(super) fn with_least_sizes(
+    board: &Board,
+    cfg: &PipelineConfig,
+    old: OldCopper,
+    mut res: PipelineResult,
+) -> Result<PipelineResult, RouteError> {
+    if !cfg.board_minimums || cfg.router.deadline.wraps_up() {
+        return Ok(res);
+    }
+    let open: BTreeSet<NetId> = res.drc.connectivity.unconnected.iter().map(|u| u.net).collect();
+    let Some(staged) = res.staged.as_mut().filter(|_| !open.is_empty()) else { return Ok(res) };
+    // Nets that have them already changed nothing, and get no second search.
+    let were = use_least_sizes(&mut staged.policy_board, &open);
+    if were.is_empty() {
+        return Ok(res);
+    }
+    use_least_sizes(&mut staged.best.placed, &open);
+    staged.full_sizes.extend(were);
+    let mut cfg = cfg.clone();
+    cfg.router.lns.window_local = true;
+    let res = reroute_open(board, &cfg, old, res, Patience::Full)?;
+    detours(board, &cfg, old, res)
+}
+
 /// Moves of a window search with detours without a gain, and the most connections that may
 /// be open for it.
 const DETOURS: u32 = 30;
@@ -238,6 +265,7 @@ pub(super) fn finish_open(
     cfg.router.lns.window_local = true;
     let res = windows_last(board, &cfg, OldCopper::Moves)?;
     let res = detours(board, &cfg, OldCopper::Moves, res)?;
+    let res = with_least_sizes(board, &cfg, OldCopper::Moves, res)?;
     if cfg.shorten_old {
         return rework(board, &cfg, OldCopper::Moves, res, Work::Shorten);
     }

@@ -17,6 +17,7 @@
 //! ([`score`]) used by the CI regression gate.
 
 mod ends;
+mod least;
 mod open;
 pub mod portfolio;
 pub mod score;
@@ -65,6 +66,9 @@ pub struct PipelineConfig {
     pub capacitor_vias: bool,
     /// Lay copper areas along the unlocked traces of supply nets ([`ferroute_router::supply`]).
     pub supply_areas: bool,
+    /// Where nets stay open at the sizes of their classes, let their traces and vias go down to
+    /// the least that the board and its custom rules allow. What has room keeps its size.
+    pub board_minimums: bool,
     /// Move fast traces that run side by side apart where there is room, at the same length
     /// and via count (`ferroute_router::spread`).
     #[serde(default = "default_true")]
@@ -140,6 +144,7 @@ impl Default for PipelineConfig {
             return_vias: true,
             capacitor_vias: true,
             supply_areas: false,
+            board_minimums: false,
             spread: true,
             shorten: true,
             shorten_old: false,
@@ -488,7 +493,9 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
         let topo = cfg.router.core == ferroute_router::Core::Topo && cfg.router.topo.best_of;
         let own = if topo { &guard_pipelines(cfg).1 } else { cfg };
         res = open::detours(board, own, open::OldCopper::Stays, res)?;
+        res = open::with_least_sizes(board, own, open::OldCopper::Stays, res)?;
     }
+    least::name_them(&mut res);
     ends::settle_ends(&mut res, &deadline);
     if cfg.return_vias && !cfg.only_open && !deadline.expired() {
         add_return_vias(&mut res, &deadline);
@@ -1939,6 +1946,8 @@ struct Staged {
     windows_wait: bool,
     /// Notes the caller added after finishing (kept last when finished again).
     trailing_notes: Vec<String>,
+    /// Class sizes of the nets that may go below them ([`PipelineConfig::board_minimums`]).
+    full_sizes: least::FullSizes,
 }
 
 /// Connections above which a board is large: the core guard runs only the lattice pipeline
@@ -2267,6 +2276,7 @@ fn stage(
         rounds,
         windows_wait: wait,
         trailing_notes: Vec::new(),
+        full_sizes: least::FullSizes::new(),
     })
 }
 
@@ -2284,6 +2294,7 @@ fn finish(staged: Staged) -> Result<PipelineResult, RouteError> {
         mut best,
         rounds,
         trailing_notes,
+        full_sizes,
         ..
     } = staged;
     let (cfg, obstacle_nets) = (&cfg, obstacle_nets.as_slice());
@@ -2350,6 +2361,7 @@ fn finish(staged: Staged) -> Result<PipelineResult, RouteError> {
         rule_notes.push(note);
         spread_nm = nm;
     }
+    least::widen(&policy_board, &mut edit, &full_sizes);
     let mut board_after = policy_board.clone();
     board_after.apply(&edit);
     let mut refill_disconnects = false;

@@ -997,6 +997,81 @@ pub fn neck_width(board: &Board, net: NetId) -> Option<Coord> {
     (least < width).then_some(least)
 }
 
+/// Track width, via diameter and via drill (nm).
+pub type Sizes = [Coord; 3];
+
+/// The sizes of `net`'s class.
+#[must_use]
+pub fn class_sizes(board: &Board, net: NetId) -> Sizes {
+    let c = board.rules.class_of(board, net);
+    [c.track_width, c.via_diameter, c.via_drill]
+}
+
+/// The least sizes that the board, its custom rules and the net's current allow `net`; `None`
+/// where they are no smaller than its class's. The width of a net with an impedance is what
+/// it is, and pairs keep their geometry.
+#[must_use]
+pub fn least_sizes(board: &Board, net: NetId) -> Option<Sizes> {
+    let paired = crate::autopair::all_pairs(board).any(|p| p.contains(net));
+    let class = class_sizes(board, net);
+    let (r, via) = (&board.rules, any(net, ItemType::Via));
+    if paired || net == NetId::NONE {
+        return None;
+    }
+    let width = if board.nets.get(net.idx())?.constraints.impedance_mohm.is_some() {
+        class[0]
+    } else {
+        let board_least = if r.min_track_width > 0 { r.min_track_width } else { NECK_LEAST };
+        board_least
+            .max(current_width(board, net))
+            .max(r.min_width_for_net(board, net))
+            .max(r.min_track_width_for(board, &any(net, ItemType::Track)))
+    };
+    // Without a limit of the board for its vias the class says what can be made.
+    let [diameter, drill] = if r.min_via_diameter > 0 && r.min_via_drill > 0 {
+        let drill = r
+            .min_via_drill
+            .max(r.min_hole_for_net(board, net))
+            .max(r.min_hole_size_for(board, &via));
+        let ring = 2 * r.min_annular;
+        let diameter = (r.min_via_diameter.max(drill + ring))
+            .max(r.min_via_diameter_for_net(board, net, drill))
+            .max(r.min_via_diameter_for(board, &via));
+        if diameter < class[1] && drill <= class[2] {
+            [diameter, drill]
+        } else {
+            [class[1], class[2]]
+        }
+    } else {
+        [class[1], class[2]]
+    };
+    let least = [width.min(class[0]), diameter, drill];
+    (least != class).then_some(least)
+}
+
+/// Gives each of `nets` its [`least_sizes`] and returns the class sizes of those that change.
+pub fn use_least_sizes(board: &mut Board, nets: &BTreeSet<NetId>) -> BTreeMap<NetId, Sizes> {
+    let (mut were, mut made) = (BTreeMap::new(), BTreeMap::new());
+    for &net in nets {
+        let Some(least) = least_sizes(board, net) else { continue };
+        were.insert(net, class_sizes(board, net));
+        let from = board.nets[net.idx()].class;
+        let class = *made.entry((from, least)).or_insert_with(|| {
+            let base = board.rules.class_of(board, net).clone();
+            let [track_width, via_diameter, via_drill] = least;
+            let name = format!("{}/least", base.name);
+            let narrower = Vec::new();
+            let class = NetClass { name, track_width, via_diameter, via_drill, narrower, ..base };
+            board.rules.derive_class(class, from)
+        });
+        board.nets[net.idx()].class = class;
+    }
+    if !were.is_empty() {
+        board.rules.closer = board.rules.closer_classes(board);
+    }
+    were
+}
+
 /// Whether the trace from `a` to `b` stays within [`NECK_REACH`] of `pad`.
 #[must_use]
 pub fn is_beside_pad(board: &Board, pad: crate::PadId, a: Point, b: Point) -> bool {

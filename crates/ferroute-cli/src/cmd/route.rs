@@ -195,6 +195,12 @@ pub struct RouteArgs {
     /// there is room on the finished board.
     #[arg(long)]
     pub supply_areas: bool,
+    /// Where nets stay open at the sizes of their classes, let their traces and vias go down to
+    /// the smallest the board and its custom rules allow, but never below what their current or
+    /// impedance asks for. What has room keeps its size, and the report names the rest (also
+    /// `[routing] board_minimums = true` in --rules).
+    #[arg(long)]
+    pub board_minimums: bool,
     /// Do not move fast traces that run side by side apart (default: they spread into free
     /// room at the same length and via count, for less crosstalk).
     #[arg(long)]
@@ -448,6 +454,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
     let mut via_in_exposed_pads = !a.no_via_in_exposed_pads;
     let mut via_in_test_pads = !a.no_via_in_test_pads;
     let mut neck_down = !a.no_neck_down;
+    let mut board_minimums = a.board_minimums;
     let mut curves = a.curves;
     let mut teardrops = a.teardrops;
     let mut rules_ripup = RipupScope::None;
@@ -469,6 +476,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
         via_in_exposed_pads &= rules.via_in_exposed_pads();
         via_in_test_pads &= rules.via_in_test_pads();
         neck_down &= rules.neck_down();
+        board_minimums |= rules.board_minimums();
         curves = curves.or(rules.curves_mm());
         if a.via_types.is_empty()
             && let Some(p) = rules.via_policy()
@@ -594,6 +602,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
         return_vias: !a.no_return_vias,
         capacitor_vias: !a.no_capacitor_vias,
         supply_areas: a.supply_areas,
+        board_minimums,
         spread: !a.no_spread,
         shorten: !a.no_shorten,
         shorten_old: a.shorten,
