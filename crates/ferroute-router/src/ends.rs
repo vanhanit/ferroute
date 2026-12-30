@@ -9,7 +9,7 @@
 //! that it ends on something even where nobody sees the pour.
 
 use crate::access::octilinear_paths;
-use ferroute_board::{Board, LayerId, NetId, Track};
+use ferroute_board::{Board, LayerId, NetId, Track, Via};
 use ferroute_drc::quality::{LooseEnd, loose_ends};
 use ferroute_drc::{ItemRef, connectivity::analyse, copper_items};
 use ferroute_geom::{Coord, Dir8, Hull, Point, Polygon, Segment, orient};
@@ -176,14 +176,74 @@ impl Net {
 
     fn drop_via(&mut self, k: usize) -> bool {
         let v = self.board.vias.remove(k);
+        let mut links = Vec::new();
         if self.open() > self.missing {
-            self.board.vias.insert(k, v);
-            return false;
+            let mut ways = self.links(&v);
+            if !self.joins(&ways) {
+                self.board.vias.insert(k, v);
+                return false;
+            }
+            // The shortest that do.
+            for i in (0..ways.len()).rev() {
+                let way = std::mem::take(&mut ways[i]);
+                if !self.joins(&ways) {
+                    ways[i] = way;
+                }
+            }
+            links = ways.concat();
         }
+        self.board.tracks.extend(links.iter().cloned());
         if let From::Board(k) = self.vias.remove(k) {
-            self.change_at(v.pos, From::Board(k)).gone_vias.push(k);
+            let c = self.change_at(v.pos, From::Board(k));
+            c.gone_vias.push(k);
+            c.new.extend(links.iter().cloned());
         }
+        let from = From::Change(self.chain[&v.pos]);
+        self.tracks.extend(links.iter().map(|_| from));
         true
+    }
+
+    /// Whether the net is as whole as before with `ways`.
+    fn joins(&mut self, ways: &[Vec<Track>]) -> bool {
+        let had = self.board.tracks.len();
+        self.board.tracks.extend(ways.iter().flatten().cloned());
+        let whole = self.open() <= self.missing;
+        self.board.tracks.truncate(had);
+        whole
+    }
+
+    /// Traces from the middle of `v`, just taken away, to each track and pad its ring joined,
+    /// the shortest first.
+    fn links(&self, v: &Via) -> Vec<Vec<Track>> {
+        let hull = v.hull();
+        let mut out = Vec::new();
+        for i in copper_items(&self.board) {
+            let joined = i.net == v.net && i.hull.clearance_violated(&hull, 1);
+            let on = |t: &Track| i.layers.contains(t.layer);
+            // The width of what leads to the via holds for the rest of the way, too.
+            let ends_here = |t: &&Track| t.start == v.pos || t.end == v.pos;
+            let Some(like) = self.board.tracks.iter().filter(ends_here).find(|t| on(t)) else {
+                continue;
+            };
+            let to = match i.item {
+                ItemRef::Track(k) => {
+                    let t = &self.board.tracks[k as usize];
+                    Segment::new(t.start, t.end).nearest_to(v.pos)
+                }
+                ItemRef::Pad(p) => self.board.pad_position(p),
+                _ => continue,
+            };
+            if !joined || to == v.pos {
+                continue;
+            }
+            let ways = octilinear_paths(v.pos, to).into_iter();
+            let long = |w: &Vec<Point>| w.windows(2).map(|w| span(w[0], w[1])).sum::<Coord>();
+            let leg = |w: &[Point]| Track { start: w[0], end: w[1], ..like.clone() };
+            let way = ways.min_by_key(long).unwrap_or_default();
+            out.push(way.windows(2).filter(|w| w[0] != w[1]).map(leg).collect::<Vec<_>>());
+        }
+        out.sort_by_key(|w| w.iter().map(length).sum::<Coord>());
+        out
     }
 
     /// Cuts track `k`, which is needed, back from its loose `end` to where it first joins what
@@ -442,6 +502,23 @@ mod tests {
         assert_eq!(changes, 1);
         assert_eq!(out.tracks.last().unwrap().end, pt10(150, 50), "{:?}", out.tracks);
         assert!(out.tracks.iter().all(|t| (t.end - t.start).is_octilinear()));
+    }
+
+    /// The way from A to B leads over the ring of a via whose other layer nobody uses.
+    #[test]
+    fn a_via_that_joins_two_traces_of_one_layer_becomes_a_trace() {
+        let mut b = board(&[[50, 50, 100, 50, 0]], &[(100, 50)], None);
+        let x = mm(10) + 350_000;
+        let past = [pt10(150, 50), pt10(150, 30), Point::new(x, mm(3)), Point::new(x, mm(7))];
+        let past = [&past[..], &[pt10(150, 70), pt10(150, 50)]].concat();
+        let leg = |w: &[Point]| Track { start: w[0], end: w[1], ..b.tracks[0].clone() };
+        let legs: Vec<Track> = past.windows(2).map(leg).collect();
+        b.tracks.extend(legs);
+        assert_eq!(loose_ends(&b).len(), 1);
+        let (out, _) = settled(&b);
+        assert!(out.vias.is_empty());
+        let link = out.tracks.last().unwrap();
+        assert_eq!((link.start, link.end), (pt10(100, 50), Point::new(x, mm(5))));
     }
 
     fn pour(x0: i64, y0: i64, x1: i64, y1: i64) -> Zone {

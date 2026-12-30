@@ -60,9 +60,14 @@ pub fn loose_ends(board: &Board) -> Vec<LooseEnd> {
         .map(|(k, t)| (ItemRef::Track(k), t.net, t.layer, t.width, [t.start, t.end]))
         .chain(arcs.map(|(k, a)| (ItemRef::Arc(k), a.net, a.layer, a.width, [a.start, a.end])));
     for (me, net, layer, width, at) in ends.filter(|e| e.1 != NetId::NONE) {
-        for at in at {
-            let spot = Hull::disk(at, touch(width));
-            if on(me, net, LayerSet::single(layer), &spot).is_empty() {
+        for (at, root) in [(at[0], at[1]), (at[1], at[0])] {
+            let [spot, other] = [at, root].map(|p| Hull::disk(p, touch(width)));
+            // What a short piece hangs on is near its end, too, and counts only if it covers it.
+            let holds = |i: &&CopperItem| {
+                i.hull.clearance_violated(&Hull::disk(at, 0), 1)
+                    || !i.hull.clearance_violated(&other, 1)
+            };
+            if !on(me, net, LayerSet::single(layer), &spot).iter().any(holds) {
                 let pour = in_pour(net, layer, &Hull::disk(at, 0));
                 let kind = if pour { LooseKind::InPour } else { LooseKind::TrackEnd };
                 out.push(LooseEnd { kind, at, layer, net, item: me });
@@ -121,5 +126,25 @@ mod tests {
         let got = loose_ends(&b.build());
         let found: Vec<_> = got.iter().map(|l| (l.kind, l.at)).collect();
         assert_eq!(found, [(LooseKind::TrackEnd, pt10(120, 100)), (LooseKind::Via, pt10(60, 90))]);
+    }
+
+    /// The end of a stub shorter than its width lies beside the trace it hangs on.
+    #[test]
+    fn a_stub_is_loose_however_short_it_is() {
+        let mut b = BoardBuilder::new(mm(30), mm(20), 2);
+        let n = b.net("N");
+        b.header("A", pt10(50, 50), 0.0, &[n]);
+        b.header("B", pt10(150, 50), 0.0, &[n]);
+        b.track(pt10(50, 50), pt10(150, 50), 250_000, 0, n, Origin::Routed);
+        let tip = pt10(100, 50) + Point::new(130_000, 130_000);
+        b.track(pt10(100, 50), tip, 250_000, 0, n, Origin::Routed);
+        // Short pieces between two others are fine.
+        b.track(pt10(150, 50), pt10(150, 100), 250_000, 0, n, Origin::Routed);
+        let jog = pt10(150, 100) + Point::new(50_000, 50_000);
+        b.track(pt10(150, 100), jog, 250_000, 0, n, Origin::Routed);
+        b.header("C", jog + Point::new(0, mm(5)), 0.0, &[n]);
+        b.track(jog, jog + Point::new(0, mm(5)), 250_000, 0, n, Origin::Routed);
+        let found: Vec<_> = loose_ends(&b.build()).iter().map(|l| l.at).collect();
+        assert_eq!(found, [tip]);
     }
 }
