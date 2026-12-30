@@ -16,6 +16,7 @@
 //! Also hosts the synthetic board generator ([`synth`]) and benchmark scoring
 //! ([`score`]) used by the CI regression gate.
 
+mod ends;
 mod open;
 pub mod portfolio;
 pub mod score;
@@ -488,6 +489,7 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
         let own = if topo { &guard_pipelines(cfg).1 } else { cfg };
         res = open::detours(board, own, open::OldCopper::Stays, res)?;
     }
+    ends::settle_ends(&mut res, &deadline);
     if cfg.return_vias && !cfg.only_open && !deadline.expired() {
         add_return_vias(&mut res, &deadline);
     }

@@ -26,6 +26,7 @@ pub mod detour;
 pub mod diffpair;
 pub mod direct;
 pub mod emit;
+pub mod ends;
 pub mod escape;
 pub mod giveway;
 pub mod grid;
