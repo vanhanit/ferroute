@@ -382,6 +382,22 @@ fn a_way_round_beats_two_via_pairs() {
     assert_eq!(route(&pair, true).0, 4);
 }
 
+/// The pairs come first, but they may not use up the time of the other nets.
+#[test]
+fn the_pair_stage_takes_half_of_the_time_at_most() {
+    let board = shared_lane(3_000_000);
+    let looks = |of: u64| {
+        let (deadline, looks) = crate::tests::ticking(of);
+        let cfg = crate::RouterConfig { deadline, ..crate::RouterConfig::default() };
+        let s = crate::setup(&board, &cfg).expect("board");
+        crate::prestage(&board, &cfg, &s.grid, s.pitch, &s.vm, CentreSearch::Lattice);
+        looks.load(std::sync::atomic::Ordering::Relaxed)
+    };
+    // Without a limit it looks at the clock more than 400 times.
+    let used = looks(100);
+    assert!((50..75).contains(&used), "{used}");
+}
+
 #[test]
 fn a_pair_stage_is_remembered_only_for_the_same_board() {
     let b = blocked_fans();

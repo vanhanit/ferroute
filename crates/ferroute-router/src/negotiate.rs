@@ -1153,8 +1153,11 @@ pub fn negotiate(
     let full_margin = grid.nx.max(grid.ny);
     let mut pres_fac = cfg.pres_fac_first;
     let mut rounds: Vec<usize> = Vec::new();
+    // Swaps get more out of the second half of a short time than more rounds do.
+    let half = (cfg.swaps == crate::Swaps::InHaste).then(|| cfg.deadline.half());
     for iter in 0..cfg.max_iterations {
-        if iter > 0 && cfg.deadline.expired() {
+        let late = || cfg.deadline.expired() || half.as_ref().is_some_and(|h| h.wraps_up());
+        if iter > 0 && late() {
             tracing::warn!(iter, "deadline reached: negotiation stops early");
             break;
         }

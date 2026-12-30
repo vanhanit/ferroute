@@ -1220,6 +1220,24 @@ fn swaps_are_for_runs_in_haste() {
     assert_eq!(later, [Swaps::Off, Swaps::Off, Swaps::Always]);
 }
 
+/// A clock that goes on by a microsecond at each look: `of` microseconds, and the looks so far.
+pub(crate) fn ticking(of: u64) -> (Deadline, std::sync::Arc<std::sync::atomic::AtomicU64>) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let looks = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let l = looks.clone();
+    let left = move || std::time::Duration::from_micros(of.saturating_sub(l.fetch_add(1, Relaxed)));
+    (Deadline::timed(left, std::time::Duration::ZERO), looks)
+}
+
+/// Rounds that would take all the time there is stop at half of it, and swaps get the rest.
+#[test]
+fn a_negotiation_in_haste_leaves_time_for_swaps() {
+    let board = random_board(2, 26);
+    let open = |swaps, deadline| missing(&board, &on_one_layer(&board, swaps, deadline).edit);
+    let without = open(Swaps::Off, Deadline::never());
+    assert!(open(Swaps::InHaste, ticking(60).0) < without, "{without}");
+}
+
 /// A critical net across three others, on one layer: it keeps its way, the others give up one
 /// connection each, and no swap takes it back.
 #[test]

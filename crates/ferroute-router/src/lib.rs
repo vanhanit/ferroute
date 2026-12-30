@@ -1101,8 +1101,9 @@ pub(crate) fn prestage(
 ) -> Prestage {
     let search = diffpair::PairSearch { centre, lead_ins: cfg.pair_lead_ins };
     // Differential pairs first, as coupled units; their copper is fixed for everything else.
-    let stage =
-        cfg.pair_memo.route(board, &grid.layers, pitch, cfg.nets.as_deref(), search, &cfg.deadline);
+    // The other nets need time, too.
+    let stop = cfg.deadline.half();
+    let stage = cfg.pair_memo.route(board, &grid.layers, pitch, cfg.nets.as_deref(), search, &stop);
     let pair_tracks = stage.tracks();
     let pair_nets = stage.nets(board);
     let mut pre = board.clone();
