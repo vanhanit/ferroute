@@ -38,8 +38,12 @@ when moving one resistor half a millimetre would open a channel. ferroute combin
   length; unmet rules are reported, `--strict-rules` fails the run.
 * **KiCad custom rules (`.kicad_dru`):** clearance, track width, via, hole, edge, annular
   and diff-pair gap rules, `max` limits, `hole_to_hole`, severities; **places**
-  (`insideCourtyard`, `intersectsArea`, `enclosedByArea`, …) and **`disallow`** for tracks,
-  vias, pads and footprints; unsupported conditions apply conservatively and are reported.
+  (`insideCourtyard`, `intersectsArea`, `enclosedByArea`, …), `A.Reference`,
+  `A.Library_Link` and a zone's `A.Name`, **`disallow`** for tracks, vias, pads and
+  footprints, and how pads join pours (`zone_connection`, `thermal_relief_gap`,
+  `thermal_spoke_width`, `min_resolved_spokes`). While routing, a condition ferroute does
+  not know applies conservatively and is reported; `ferroute check` lists such a rule as
+  "not checked" instead of reporting faults that may be none.
 * **Net ties** (`net_tie_pad_groups`): each net reaches its own pad of the tie, and nothing
   else may touch the copper between them.
 * **Copper pours:** zones are exact obstacles; other-net pours are refilled around the
@@ -56,6 +60,11 @@ when moving one resistor half a millimetre would open a channel. ferroute combin
 * **Copper areas for supplies** (`--supply-areas`, opt-in): small pours along the traces of
   supply nets wherever the finished board has room; with `--finish` also on a board that is
   routed already.
+* **The board's own minimums as a last resort** (`--board-minimums`, opt-in): nets that stay
+  open at the sizes of their net classes may use the smallest traces and vias the board
+  allows, only where there is no room for more; the report names them.
+* **No loose ends:** no trace or via of a finished run ends in nothing; pieces that lead
+  nowhere are taken off or joined to what they missed, also on nets that stay open.
 * **Teardrops** (`--teardrops`, KiCad-native) and **DFM checks** (annular ring, aspect
   ratio, minimum drill, NPTH clearance).
 * **Deterministic:** `--seed` replays a run bit-for-bit across thread counts and
@@ -123,6 +132,7 @@ lowest seed); `--threads` is the total budget and the result does not depend on 
 
 `--time-limit 60s` stops every optional stage when the time is up. Searches stop a little earlier:
 the last tenth of the limit (at most two minutes) is for joining what the cut pours take apart.
+Differential pairs, which come first, take half of the time at most.
 The current step still finishes, then the pours are refilled and the result is checked, so
 expect some more seconds on a large board.
 
@@ -233,6 +243,10 @@ pick up little noise: `nets = ["SHUNT+", "SHUNT-"]`. `weight` (default 0.5) is w
 per mm of distance to the other, as a multiple of its length; `ferroute check` reports the
 area and warns above `max_area_mm2`.
 
+A shunt's sense lines are such a pair, not a differential pair: `[[pair]] kind = "kelvin"`
+(with `max_loop_mm2`) says so, and pairs named like one (`SNS_P`/`SNS_N`, `SENSE+`/`SENSE-`)
+are taken for one by themselves.
+
 With `[routing] via_in_pad = true`, a via inside a pad costs three ordinary vias; change that
 with `via_in_pad_cost`.
 
@@ -266,7 +280,11 @@ Nets count as fast when they have a frequency (≥ 50 MHz) or impedance rule, be
 differential pair or a length-match group, or are named like a clock, RMII, Ethernet or USB
 signal. Pair impedance comes from a 2-D field solver (without solder mask, which
 lowers it by a few per cent); the other electrical estimates are first-order formulas that find
-and rank problems. Refill the zones in KiCad first: the stored fills are measured.
+and rank problems. What is a ground or a supply follows from the pins' types in the schematic
+first and from the net's name second, and a flooded supply area counts as a reference plane
+only on layers that pours of ground and supplies cover for at least half the board. The
+`quality:` line counts slivers, via jogs, loose ends and the like; places are listed below it (all of
+them in `quality_places` with `--json`). Refill the zones in KiCad first: the stored fills are measured.
 
 ### Command overview
 
@@ -296,6 +314,10 @@ lattice and never ends at a higher weighted quality cost than a lattice run, whi
 `--no-neck-down` (a trace too wide to pass between the neighbours of a fine-pitch pin may start narrower
 there, for 2 mm at most, at no less than half its width, 0.1 mm and the board's minimum; never where a
 current or an impedance sets the width; also `[routing] neck_down = false`),
+`--board-minimums` (nets still open at the sizes of their classes get another try at the
+least track width and via size of the board setup and its custom rules, never below what a
+current or an impedance asks for, and not for differential pairs; afterwards each piece gets its full
+size back where it fits; also `[routing] board_minimums = true`),
 `--teardrops`, `--no-refill-zones`,
 `--no-return-vias`, `--no-capacitor-vias`, `--no-spread`, `--no-shorten` (on boards with more than 200
 connections, nets that went a long way round others get shorter ways and fewer vias at the end; with

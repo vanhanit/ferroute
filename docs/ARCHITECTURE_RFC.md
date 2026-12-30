@@ -236,7 +236,8 @@ present factor has outgrown the history, and what then gives way takes many conn
 When the whole board is routed for the first time under a time limit, and less is left than three
 times what the negotiation took, so that it could not be routed again (`Swaps::InHaste`), ejection
 chains go on from the legal routing (rip-up and re-route with the growing prices of the breakout
-method):
+method). Such a negotiation ends at half of its time, or the swaps would find none left; the pair
+stage before it takes half of the time at most, too:
 
 * An open net adds one connection, through other nets at a fixed price. Those lose only the
   connections in its way and look for a way over free nodes. The move stays if no more
@@ -319,6 +320,10 @@ edge.
   `detmath` (IEEE-portable `exp/ln/pow`). `resolve` moves a
   wider-than-class net into a derived class before routing. Traces are never narrowed, except for
   a short start at a pad whose neighbours leave no room for the full width (`neck_width`).
+  On request (`--board-minimums`, engine `least`) the nets still open after the first window
+  stage get the least sizes that the board, its custom rules and their current allow
+  (`constraints::least_sizes`) for the window searches after it. The finishing stage gives every piece of their
+  copper its class size back where the oracle finds room, and the result names the rest.
 * **Cost policy (router::search::net_costs):** high-speed nets (≥ 50 MHz or
   impedance-controlled) pay vias ×3, 90° bends ×4 (two 45° bends are cheaper) and
   via-turns ×2. Via-limited nets pay `1 + 4/(1 + max_vias)` more per via.
