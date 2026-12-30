@@ -121,13 +121,24 @@ impl Core {
 pub enum Swaps {
     /// Never: for re-routes of a few nets, which have little to swap and run many times.
     Off,
-    /// Where the whole board is routed and a time limit leaves little time next to what the
-    /// negotiation took. Swaps close connections much faster than the windows that come later. Given the time, those get
-    /// further from a routing that is not as full.
+    /// After the first routing of the whole board, where a time limit leaves too little time to
+    /// route it again. Swaps close connections much faster than the windows that come later.
+    /// Given the time, those get further from a routing that is not as full.
     #[default]
     InHaste,
     /// Always.
     Always,
+}
+
+impl Swaps {
+    /// The setting for every routing after the first one: there was time for another.
+    #[must_use]
+    pub const fn later(self) -> Self {
+        match self {
+            Self::InHaste | Self::Off => Self::Off,
+            Self::Always => Self::Always,
+        }
+    }
 }
 
 /// Router configuration.
@@ -787,6 +798,7 @@ fn other_ways(
     prep: Prepared,
     first: RouteOutcome,
 ) -> Result<(Prepared, RouteOutcome, RouterConfig), RouteError> {
+    let cfg = &RouterConfig { swaps: cfg.swaps.later(), ..cfg.clone() };
     let raster = match cfg.pitch {
         None => lean::raster_pitch(board, prep.pitch * Coord::from(cfg.split_pitch.max(1))),
         Some(_) => None,
@@ -1649,10 +1661,7 @@ pub(crate) fn route_prepared_if(
         fewest_give_way: cfg.fewest_give_way,
         // Late in a run with a limit time is always short, but re-routes of some nets are not
         // what the finishing depends on.
-        swaps: match cfg.swaps {
-            Swaps::InHaste if cfg.nets.is_some() => Swaps::Off,
-            swaps => swaps,
-        },
+        swaps: if cfg.nets.is_some() { cfg.swaps.later() } else { cfg.swaps },
         deadline: cfg.deadline.clone(),
         max_iterations: cfg.max_iterations,
         pres_fac_first: cfg.pres_fac_first,

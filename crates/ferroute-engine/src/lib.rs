@@ -1285,8 +1285,8 @@ fn run_repaired(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, R
     // A pass that cannot end in time would only take it from closing what is open.
     let one_pass = best.pass_time();
     let no_time = || cfg.router.deadline.short_of(one_pass);
-    let mut base = cfg.clone();
-    if let Some(plain) = without_lead_ins(cfg, &best.route).filter(|_| !no_time()) {
+    let mut base = later_pass(cfg);
+    if let Some(plain) = without_lead_ins(&base, &best.route).filter(|_| !no_time()) {
         let next = run_once(board, &plain)?;
         tracing::info!(
             disconnects = next.refill_disconnects,
@@ -1352,6 +1352,12 @@ fn run_repaired(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, R
     Ok(best)
 }
 
+/// `cfg` for a pass that routes the board again ([`ferroute_router::Swaps::later`]).
+fn later_pass(cfg: &PipelineConfig) -> PipelineConfig {
+    let swaps = cfg.router.swaps.later();
+    PipelineConfig { router: RouterConfig { swaps, ..cfg.router.clone() }, ..cfg.clone() }
+}
+
 /// `cfg` without pair lead-ins, if a pair of `route` was coupled with them.
 fn without_lead_ins(cfg: &PipelineConfig, route: &RouteStats) -> Option<PipelineConfig> {
     route.pair_details.iter().any(|d| d.report.lead_ins).then(|| PipelineConfig {
@@ -1381,6 +1387,7 @@ fn finish_refill(
     poured.sort_unstable();
     poured.dedup();
     let nets = first.disconnected_nets.clone();
+    let cfg = &later_pass(cfg);
     // Lead-ins are not worth a pour: the passes below go without them.
     let plain = without_lead_ins(cfg, &first.route);
     let cfg = plain.as_ref().unwrap_or(cfg);
@@ -2836,6 +2843,14 @@ fn finish(staged: Staged) -> Result<PipelineResult, RouteError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Swaps under a time limit are for boards that can only be routed once.
+    #[test]
+    fn only_the_first_pass_may_swap() {
+        let cfg = PipelineConfig::default();
+        assert_eq!(cfg.router.swaps, ferroute_router::Swaps::InHaste);
+        assert_eq!(later_pass(&cfg).router.swaps, ferroute_router::Swaps::Off);
+    }
 
     /// New copper cuts only the pours of other nets it runs into: here a ground via beside
     /// the edge of the supply pour on In2.Cu, over a ground plane on In1.Cu.

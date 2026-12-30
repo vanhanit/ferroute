@@ -1215,6 +1215,9 @@ fn swaps_are_for_runs_in_haste() {
         route_once(&board, &cfg).expect("route").edit
     };
     assert_eq!(some(Swaps::InHaste, left(short)), some(Swaps::Off, Deadline::never()));
+    // A board that is routed again had the time for it.
+    let later = [Swaps::Off, Swaps::InHaste, Swaps::Always].map(Swaps::later);
+    assert_eq!(later, [Swaps::Off, Swaps::Off, Swaps::Always]);
 }
 
 /// A critical net across three others, on one layer: it keeps its way, the others give up one

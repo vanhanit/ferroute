@@ -138,26 +138,27 @@ ground layer (66), both (62). Its 80-pin chip has pins 0.4 mm apart, and vias mu
 
 Once a negotiation stalls, connections can be swapped one move at a time (ejection chains, RFC
 §4.3a). Six random boards with one layer go from 188 to 66 open connections that way. On finished
-boards that helps only where time is short. Open connections (ferroute's own count), seed 1, two
-threads, the same limit without and with swaps; KiCad finds no errors on the first three rows:
+boards that helps only where the time limit leaves no time to route the board again. Open
+connections (ferroute's own count), two threads, the same limit without and with swaps:
 
-| Board | Limit | Without | With |
-|---|---|---|---|
-| video | 600 s | 555 | 200 |
-| discretesim-hwtest, seeds 1, 2, 3 | 300 s | 93, 75, 79 | 66, 59, 67 |
-| kit-dev-coldfire-xilinx_5213 | 600 s | 14 | 14 |
-| video | 1200 s | 87 | 160 |
-| discretesim-hwtest | 1200 s | 30 | 40 |
-| scalenode-cm4 | 1200 s | 64 | 73 |
-| xerxes | 1200 s | 3 | 9 |
-| stm32h7-hdmi-sodimm | 1200 s | 16 | 7 |
+| Board | Limit | Seed | Without | With |
+|---|---|---|---|---|
+| video | 600 s | 1 | 555 | 203 |
+| stm32h7-hdmi-sodimm | 150 s | 1, 2 | 394, 302 | 189, 125 |
+| discretesim-hwtest | 150 s | 1, 2 | 199, 88 | 107, 86 |
+| seven | 60 s | 1, 2 | 92, 45 | 49, 44 |
+| rp2350-pico2-bb48 | 30 s | 1, 2 | 101, 102 | 86, 79 |
 
-The windows that follow need room to move, and a fuller routing has less: on discretesim-hwtest
-their first stage starts from about 60 open connections either way, and closes 35 without swaps but
-15 with. The fuller layers also cut the pours into more pieces (scalenode-cm4: 75 instead of 120
-open after the routing, 97 instead of 72 after the pours). So swaps come in only where a time limit leaves less than
-six times what the negotiation took; the 1200 s rows are measurements with swaps switched on for
-every run. seven and rp2350-pico2-bb48 route their first way too quickly for that at 300 s.
+With more time they end worse, even if only the last of several passes swaps. The windows that
+follow need room to move, and a fuller routing has less; it also cuts the pours into more pieces.
+So swaps come in only after the first routing, and only where less than three times what it took
+is left (v0.56.0: six times, and after every pass: `video` at 1200 s 87–92 → 114 open). Measured at
+1200 s, seed 1, with swaps after every pass whatever the time: video 87 → 160, discretesim-hwtest
+30 → 40, scalenode-cm4 64 → 73, stm32h7-hdmi-sodimm 16 → 7.
+
+Results under a time limit depend on what the clock cuts off: the same routing left 4 and 9
+connections open on xerxes (1200 s, seed 1), and 75 and 93 on discretesim-hwtest (300 s, seed 1).
+One run each says little about small differences.
 
 * **No re-routes for matched lengths while a tenth of a large board is open.** They took minutes and
   their copper changed again anyway: scalenode-cm4 (1200 s, seeds 1, 2, 3) 67, 76, 90 → 64, 59, 73

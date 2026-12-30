@@ -542,8 +542,8 @@ fn hole_sites<'a>(
 }
 
 /// A run is in haste where less time is left than this many times what the negotiation took
-/// ([`crate::Swaps::InHaste`]).
-const HASTE: u32 = 6;
+/// ([`crate::Swaps::InHaste`]): a second routing of the board would not be finished in time.
+const HASTE: u32 = 3;
 
 /// Rounds without progress after which a negotiation counts as stalled, the share of the nets
 /// in conflict (in percent) that counts as progress, and the fewest nets for it to matter.
