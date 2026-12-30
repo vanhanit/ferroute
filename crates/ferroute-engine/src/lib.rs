@@ -2151,11 +2151,13 @@ fn stage(
     };
     let nudge = |from: &Board, weights, round| nudge_with(from, weights, round, false);
     let (placed, place) = nudge(&policy_board, Vec::new(), 0);
+    let routing = Instant::now();
     let mut out = ferroute_router::route(&placed, &rank_router)?;
     // A coupled pair is fixed copper: where it blocks other nets, the pass goes on without
-    // lead-ins (a window re-route per blocked net costs far more than this one call).
+    // lead-ins (a window re-route per blocked net costs far more than this one call), if
+    // there is time for as much again.
     if !out.failed.is_empty()
-        && !router.deadline.expired()
+        && !router.deadline.short_of(routing.elapsed())
         && let Some(plain) = without_lead_ins(&cfg, &out.stats)
     {
         let without = RouterConfig { pair_lead_ins: false, ..rank_router.clone() };

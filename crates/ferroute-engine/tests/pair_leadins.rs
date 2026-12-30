@@ -94,3 +94,15 @@ fn an_expired_time_limit_skips_the_pair_stage() {
     assert!(r.route.uncoupled_pairs.iter().any(|w| w.contains("time limit")), "{:?}", r.route);
     assert_eq!(r.metrics.connections_missing, 0);
 }
+
+/// A second routing that would not end before the time is up does not start: what is left is
+/// for closing what the first one left open.
+#[test]
+fn no_repeat_without_lead_ins_where_time_is_short() {
+    let mut c = cfg();
+    let left = || std::time::Duration::from_micros(100);
+    c.router.deadline = ferroute_router::deadline::Deadline::timed(left, std::time::Duration::ZERO);
+    let r = run(&strip(true), &c).expect("run");
+    assert!(r.metrics.drc_clean);
+    assert!(r.route.pair_details.iter().any(|d| d.report.lead_ins), "{:?}", r.route);
+}
