@@ -30,6 +30,14 @@ def is_connector(f):
     return bool(re.match(r"^(J|P|CN|USB|SW|BT)\d", f.ref))
 
 
+def joins_a_board(f):
+    """A socket or header that another board plugs into: it stands wherever that board needs it."""
+    said = " ".join([f.lib_id, f.val] + [str(value(f.node, k, "")) for k in ("descr", "tags")])
+    return bool(re.search(r"PinSocket|PinHeader|Mezzanine|board.?to.?board|\b(BTB|B2B)\b|\bstack|SlimStack|"
+                          r"Hirose_(DF|FX|BM)\d|\bDF(12|17|37|40)|Samtec_(LSHM|QSH|QTH|SEM|TEM|ERF|ERM|HSEC)|"
+                          r"Panasonic_AX", said, re.I))
+
+
 def pad_gap(a, b):
     """Edge-to-edge distance of two pads (their bounding boxes)."""
     (ax, ay), (bx, by), (aw, ah), (bw, bh) = a.at, b.at, a.box, b.box
@@ -346,7 +354,7 @@ def check(board, cfg=None):
     for f, y in yards:
         d = edge_gap(outline, y)
         if is_connector(f):
-            if d > 3 and not re.match(r"^(SW|BT)", f.ref) and len(f.pads) > 1 and "PinHeader" not in f.lib_id and "TestPoint" not in f.lib_id:
+            if d > 3 and not re.match(r"^(SW|BT)", f.ref) and len(f.pads) > 1 and not joins_a_board(f) and "TestPoint" not in f.lib_id:
                 add("W", "connector-inside", "%s is %.1f mm from the edge: a cable has to reach it" % (f.ref, d))
         elif d < keep and not has_antenna(f) and "MountingHole" not in f.lib_id and "Fiducial" not in f.lib_id:
             add("W", "part-at-edge", "%s: %.2f mm to the board edge, keep %.1f mm for depaneling" % (f.ref, d, keep))

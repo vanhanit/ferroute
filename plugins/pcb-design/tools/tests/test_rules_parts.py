@@ -8,7 +8,7 @@ import unittest
 from unittest import mock
 
 import fixtures
-from pcbkit import cli, parts, rules
+from pcbkit import cli, kicad, parts, rules
 
 
 class RealNames(unittest.TestCase):
@@ -150,6 +150,30 @@ class Parts(unittest.TestCase):
         path.write_text('oops = 1\n[r]\nmpn = "x"\n')
         with self.assertRaisesRegex(ValueError, "oops"):
             parts.load(path)
+
+
+class RouteCheck(unittest.TestCase):
+    def run_check(self, ferroute):
+        base = fixtures.make_board(self).path.with_suffix("")
+        out = io.StringIO()
+        with mock.patch("pcbkit.routed.drc", return_value=([], [], [])), \
+                mock.patch("pcbkit.routed.ferroute_check", side_effect=ferroute), contextlib.redirect_stdout(out):
+            code = cli.main(["route", "check", str(base)])
+        return code, out.getvalue()
+
+    def test_a_board_that_ferroute_has_not_seen_is_not_ok(self):
+        code, text = self.run_check(kicad.KicadError("ferroute not found"))
+        self.assertEqual(code, 2)
+        self.assertIn("FERROUTE CHECK not run: ferroute not found", text)
+        self.assertIn("RESULT: INCOMPLETE", text)
+
+    def test_ends_that_lead_nowhere_are_shown_but_not_every_count(self):
+        said = "t: 0 errors\nquality: acute 1 loose-end 1\n  loose-end: A on F.Cu at (1.000, 2.000) mm\n  acute: B on F.Cu"
+        code, text = self.run_check(lambda *_: ([], said))
+        self.assertEqual(code, 0)
+        self.assertIn("traces that end in nothing: A on F.Cu at (1.000, 2.000) mm", text)
+        self.assertIn("RESULT: OK", text)
+        self.assertNotIn("acute", text)
 
 
 class Release(unittest.TestCase):

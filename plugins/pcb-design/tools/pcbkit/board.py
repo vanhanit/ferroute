@@ -181,7 +181,7 @@ class Footprint:
         self.node = node
         at = find(node, "at")
         self.x, self.y = float(at[1]), float(at[2])
-        self.rot = float(at[3]) if len(at) > 3 else 0.0
+        self.rot = float(at[3]) % 360 if len(at) > 3 else 0.0
         self.pads = [Pad(self, p) for p in find_all(node, "pad")]
 
     lib_id = property(lambda s: str(s.node[1]))

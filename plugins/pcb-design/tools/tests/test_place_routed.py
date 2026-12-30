@@ -84,6 +84,20 @@ class Place(unittest.TestCase):
         self.assertIn("part-at-edge", self.rules(chip(1, 15)))
         self.assertNotIn("part-at-edge", self.rules(chip(1, 15, lib="RF_Module:X")))
 
+    def test_a_connector_to_another_board_may_stand_inside(self):
+        two = [pad("1", -1, 0, "A"), pad("2", 1, 0, "B")]
+        found = self.rules(footprint("J1", 20, 10, two, lib="Connector_JST:JST_PH_S2B"),
+                           footprint("J2", 20, 15, two, lib="Connector_PinSocket_2.54mm:PinSocket_1x02"),
+                           footprint("J3", 20, 20, two, lib="My:Hirose_DF40C-60DS"))
+        self.assertEqual([t.split()[0] for t in found["connector-inside"]], ["J1"])
+
+    def test_turning_a_part_that_stands_at_a_negative_angle(self):
+        pads = [pad(str(i), 3 * (i - 3.5), 0, "N%d" % i) for i in range(1, 7)]
+        far = [footprint("R%d" % i, 5 + 5 * i, 5, [pad("1", 0, 0, "N%d" % i)]) for i in range(1, 7)]
+        found = [place.turns(make_board(self, footprint("U1", 20, 18, pads, rot=r), *far)) for r in (-90, 270)]
+        self.assertEqual(found[0], found[1])
+        self.assertEqual(found[0][0][:2], ("U1", 0))
+
     def test_overlap_and_outside(self):
         found = self.rules(cap("C1", 10, 10, "VCC"), cap("C2", 11, 10, "VCC"), cap("C3", 45, 10, "VCC"), cap("C4", 1.1, 20, "VCC"))
         self.assertEqual(found["courtyard-overlap"], ["C1 and C2 by 1.00 mm"])

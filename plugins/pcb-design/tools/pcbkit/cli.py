@@ -297,19 +297,26 @@ def _route(args):
         _, text = routed.ferroute_check(pcb, rules_file if rules_file.exists() else None)
         told, twice = [], 0
         for l in text.splitlines():
+            if l.startswith("quality:"):
+                ends = [m for m in text.splitlines() if m.startswith("  loose-end: ")]
+                told += ["  - traces that end in nothing: " + m.split(": ", 1)[1] for m in ends]
+                break                                   # the other counts say little on their own
             if l.strip().startswith(("- [drc]", "- [unrouted]")):
                 twice += 1                              # KiCad has reported these already
-            elif not l.startswith("quality:"):
+            else:
                 if told and told[-1].endswith("):") and not l.startswith(" "):
                     told.pop()                          # a heading with nothing left below it
                 told.append(l[:200])
         print("FERROUTE CHECK\n" + "\n".join(told[:60]))
         if twice:
             print("  (%d more on clearances and open connections, as in KiCad's list above)" % twice)
+        checked = True
     except kicad.KicadError as e:
-        print("FERROUTE CHECK skipped: %s" % e)
-    print("RESULT: %s (KiCad errors %d, house rule warnings %d)" % ("FAIL" if errors else "OK", errors, w))
-    return 1 if errors else 0
+        print("FERROUTE CHECK not run: %s" % e)
+        checked = False
+    verdict = "FAIL" if errors else "OK" if checked else "INCOMPLETE, return paths, crosstalk and loops are not checked"
+    print("RESULT: %s (KiCad errors %d, house rule warnings %d)" % (verdict, errors, w))
+    return 1 if errors else 0 if checked else 2
 
 
 def _bom(args):
