@@ -8,7 +8,7 @@
 //! under test. Conditions we cannot evaluate ([`Cond::Unsupported`]) are *maybe-matching*:
 //! they are applied only where that makes a check stricter (never lowers a requirement).
 
-use crate::{Board, FootprintId, LayerId, LayerSet, NetId, glob};
+use crate::{Board, FootprintId, LayerId, LayerSet, NetId, glob, glob_any_case};
 use ferroute_geom::{Coord, Hull, Rect};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -147,6 +147,11 @@ pub enum Field {
     NetName,
     Type,
     Layer,
+    /// Of the part the item belongs to; KiCad gives other items no such property.
+    Reference,
+    LibraryLink,
+    /// The name of a zone.
+    Name,
 }
 
 /// Comparison operator.
@@ -260,6 +265,8 @@ pub struct ItemCtx<'a> {
     pub within: Option<Rect>,
     /// The clearance the item asks for by itself ([`Board::own_clearance`]).
     pub own_clearance: Option<Coord>,
+    /// The name of a zone, if known (empty without one).
+    pub name: Option<&'a str>,
 }
 
 impl<'a> ItemCtx<'a> {
@@ -272,6 +279,7 @@ impl<'a> ItemCtx<'a> {
         hull: None,
         within: None,
         own_clearance: None,
+        name: None,
     };
 
     #[must_use]
@@ -289,6 +297,12 @@ impl<'a> ItemCtx<'a> {
     #[must_use]
     pub const fn shaped(self, hull: &'a Hull) -> Self {
         Self { hull: Some(hull), ..self }
+    }
+
+    /// The zone is called `name`.
+    #[must_use]
+    pub const fn named(self, name: &'a str) -> Self {
+        Self { name: Some(name), ..self }
     }
 
     #[must_use]
@@ -361,6 +375,17 @@ pub fn dp_base_name(name: &str) -> Option<(String, String)> {
 }
 
 impl Cond {
+    /// Whether a term is not understood, so that the condition may be judged wrongly.
+    #[must_use]
+    pub fn has_unsupported(&self) -> bool {
+        match self {
+            Self::Unsupported(_) => true,
+            Self::And(v) | Self::Or(v) => v.iter().any(Self::has_unsupported),
+            Self::Not(c) => c.has_unsupported(),
+            _ => false,
+        }
+    }
+
     /// `memberOfFootprint(pattern)` for an item of `kind` whose owning footprint reference
     /// is `owner` (`None` = unknown). KiCad matches with `wxString::Matches` (case-sensitive
     /// `*` / `?`); an empty pattern is an error and evaluates to false.
@@ -380,15 +405,37 @@ impl Cond {
     }
 
     fn cmp(board: &Board, field: Field, op: CmpOp, value: &str, ctx: &ItemCtx<'_>) -> Tri {
+        // A property the item does not have equals nothing and differs from nothing.
+        let of_part = |text: fn(&crate::Footprint) -> &str| match (ctx.footprint, ctx.kind) {
+            (Some(f), _) => {
+                Ok(board.footprints.get(f.idx()).map(|f| glob_any_case(value, text(f))))
+            }
+            (None, Some(ItemType::Track | ItemType::Via | ItemType::Zone)) => Err(Tri::False),
+            (None, _) => Ok(None),
+        };
         let r = match field {
+            Field::Reference | Field::LibraryLink => {
+                let text: fn(&crate::Footprint) -> &str =
+                    if field == Field::Reference { |f| &f.reference } else { |f| &f.lib_id };
+                match of_part(text) {
+                    Ok(r) => r,
+                    Err(t) => return t,
+                }
+            }
+            Field::Name => match ctx.kind {
+                Some(ItemType::Zone) | None => ctx.name.map(|n| glob_any_case(value, n)),
+                Some(_) => return Tri::False,
+            },
             Field::NetClass => ctx.net.map(|n| {
                 let name = class_name(board, n);
-                name.split(',').any(|c| glob(value, c.trim())) || glob(value, name)
+                name.split(',').any(|c| glob_any_case(value, c.trim()))
+                    || glob_any_case(value, name)
             }),
             Field::NetName => ctx
                 .net
-                .map(|n| glob(value, board.nets.get(n.idx()).map_or("", |x| x.name.as_str()))),
-            Field::Type => ctx.kind.map(|k| glob(&value.to_ascii_lowercase(), k.name())),
+                .map(|n| board.nets.get(n.idx()).map_or("", |x| x.name.as_str()))
+                .map(|name| glob_any_case(value, name)),
+            Field::Type => ctx.kind.map(|k| glob_any_case(value, k.name())),
             Field::Layer => ctx.layer.map(|l| match value {
                 "outer" => layer_is_outer(board, l),
                 "inner" => !layer_is_outer(board, l),
@@ -430,7 +477,9 @@ impl Cond {
         match self {
             Self::And(v) | Self::Or(v) => v.iter().any(Self::names_an_item),
             Self::Not(c) => c.names_an_item(),
-            Self::Cmp { field, .. } => *field == Field::Type,
+            Self::Cmp { field, .. } => {
+                matches!(field, Field::Type | Field::Reference | Field::LibraryLink | Field::Name)
+            }
             Self::MemberOfFootprint { .. } | Self::Spatial { .. } => true,
             _ => false,
         }

@@ -14,6 +14,7 @@ fn rect(x0: i64, y0: i64, x1: i64, y1: i64) -> Polygon {
 fn pour(layer: u8, polys: Vec<Polygon>) -> Zone {
     let layer = LayerId(layer);
     Zone {
+        name: String::new(),
         net: GND,
         layers: LayerSet::single(layer),
         fills: vec![ZoneFill { layer, polys }],

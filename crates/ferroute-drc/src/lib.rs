@@ -915,7 +915,7 @@ fn check_keepouts(board: &Board, items: &[CopperItem]) -> Vec<Violation> {
             for (fi, fp) in board.footprints.iter().enumerate() {
                 let fid = FootprintId(u32::try_from(fi).unwrap_or(u32::MAX));
                 if k.bars_footprint(fid, fp.side, board.layer_count())
-                    && fp.courtyard().intersects(&k.area)
+                    && fp.courtyards().iter().any(|c| c.intersects(&k.area))
                 {
                     out.push(Violation {
                         kind: ViolationKind::Keepout,
@@ -961,8 +961,11 @@ fn check_disallow(board: &Board, items: &[CopperItem]) -> Vec<Violation> {
                 ItemRef::Pad(_) => k.items.pads,
                 _ => false,
             };
-            if barred && it.layers.intersects(k.layers) && k.bars_net(it.net) && k.touches(&it.hull)
-            {
+            let barred = barred
+                && it.layers.intersects(k.layers)
+                && k.bars_net(it.net)
+                && !matches!(it.item, ItemRef::Pad(p) if !k.bars_part(board.pad(p).footprint));
+            if barred && k.touches(&it.hull) {
                 let layer = first_common_layer(it.layers, k.layers);
                 hit(it.item, layer, it.bbox.center(), it.introduced);
             }
@@ -970,7 +973,7 @@ fn check_disallow(board: &Board, items: &[CopperItem]) -> Vec<Violation> {
         for (fi, fp) in board.footprints.iter().enumerate().filter(|_| k.items.footprints) {
             let fid = FootprintId(u32::try_from(fi).unwrap_or(u32::MAX));
             if k.bars_footprint(fid, fp.side, board.layer_count())
-                && fp.courtyard().intersects(&k.area)
+                && fp.courtyards().iter().any(|c| c.intersects(&k.area))
             {
                 hit(ItemRef::Footprint(fid), None, fp.placement.pos, fp.placement != fp.original);
             }
@@ -1028,9 +1031,12 @@ fn courtyards_overlap(a: &ferroute_geom::Polygon, b: &ferroute_geom::Polygon) ->
 /// Courtyard overlap between footprints on the same side (exact polygon test).
 #[must_use]
 pub fn check_courtyards(board: &Board) -> Vec<Violation> {
-    let cys: Vec<_> = board.footprints.iter().map(ferroute_board::Footprint::courtyard).collect();
-    let boxes: Vec<Rect> =
-        cys.iter().map(|c| c.bbox().unwrap_or(Rect::new(Point::ORIGIN, Point::ORIGIN))).collect();
+    let cys: Vec<_> = board.footprints.iter().map(ferroute_board::Footprint::courtyards).collect();
+    let boxes: Vec<Rect> = cys
+        .iter()
+        .map(|c| c.iter().filter_map(ferroute_geom::Polygon::bbox).reduce(Rect::union))
+        .map(|b| b.unwrap_or(Rect::new(Point::ORIGIN, Point::ORIGIN)))
+        .collect();
     let grid = BucketGrid::new(&boxes, 5_000_000);
     grid.pairs(&boxes)
         .into_iter()
@@ -1039,7 +1045,9 @@ pub fn check_courtyards(board: &Board) -> Vec<Violation> {
             if fa.side != fb.side
                 || !fa.has_courtyard
                 || !fb.has_courtyard
-                || !courtyards_overlap(&cys[i as usize], &cys[j as usize])
+                || !cys[i as usize]
+                    .iter()
+                    .any(|a| cys[j as usize].iter().any(|b| courtyards_overlap(a, b)))
             {
                 return None;
             }

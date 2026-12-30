@@ -319,6 +319,7 @@ mod tests {
         let layer = LayerId(0);
         let outline = ferroute_geom::Polygon::from_rect(Rect::new(pt10(20, 120), pt10(320, 180)));
         board.zones.push(Zone {
+            name: String::new(),
             net: g,
             layers: LayerSet::single(layer),
             outline: outline.clone(),

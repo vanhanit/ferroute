@@ -14,6 +14,7 @@ use ferroute_geom::{Point, Polygon, Rect};
 fn pour(net: NetId, layer: LayerId) -> Zone {
     let poly = Polygon::from_rect(Rect::new(Point::new(mm(1), mm(1)), Point::new(mm(29), mm(19))));
     Zone {
+        name: String::new(),
         net,
         layers: LayerSet::single(layer),
         outline: poly.clone(),

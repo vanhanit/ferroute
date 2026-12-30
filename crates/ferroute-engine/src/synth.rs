@@ -395,6 +395,7 @@ pub fn bga_planes() -> Board {
     ));
     for (net, layer) in [(gnd, 1u8), (vcc, 2u8)] {
         board.zones.push(Zone {
+            name: String::new(),
             net,
             layers: LayerSet::single(LayerId(layer)),
             outline: poly.clone(),

@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The reference planes of a board: poured copper of ground and supply nets, by layer, and
-//! what of it lies next to a trace.
+//! The reference planes of a board: poured copper of ground nets, and of supply
+//! nets on layers that are mostly plane, and what of it lies next to a trace.
 
 use crate::zones::{FillPoly, fill_polys};
-use ferroute_board::{Board, LayerId, NetId, policy};
+use ferroute_board::rails::Rails;
+use ferroute_board::{Board, LayerId, NetId};
 use ferroute_geom::{Coord, Point};
 
 /// Shortest interval (nm) kept when a trace is cut at plane edges.
 const SHORTEST: f64 = 1_000.0;
 
-/// Poured copper of ground and supply nets.
+/// Poured copper of ground nets, and of supply nets on layers that are mostly plane.
 #[derive(Debug)]
 pub struct Planes<'a> {
     fills: Vec<FillPoly<'a>>,
@@ -30,15 +31,18 @@ pub struct Stretch {
 impl<'a> Planes<'a> {
     #[must_use]
     pub fn of(board: &'a Board) -> Self {
-        let plane_net = |n: NetId| {
-            n != NetId::NONE
-                && board.nets.get(n.idx()).is_some_and(|x| {
-                    policy::is_ground_name(&x.name) || policy::is_supply_name(&x.name)
-                })
-        };
+        let rails = Rails::of(board);
         let mut fills = fill_polys(board);
-        fills.retain(|f| !board.zones[f.zone as usize].fixed && plane_net(f.net));
+        fills.retain(|f| !board.zones[f.zone as usize].fixed && rails.kind(f.net).is_some());
         let layers = board.layer_count();
+        // Supply copper is a plane where it shares a layer that is mostly plane; an area for
+        // some parts, laid among the traces of a layer, carries no return current.
+        let outline = board.outline.outer.area2().abs();
+        let covered = |l: u8| -> i128 {
+            fills.iter().filter(|f| f.layer.0 == l).map(|f| f.poly.area2().abs()).sum()
+        };
+        let mostly_plane: Vec<bool> = (0..layers).map(|l| covered(l) * 2 >= outline).collect();
+        fills.retain(|f| rails.is_ground(f.net) || mostly_plane[usize::from(f.layer.0)]);
         let s = &board.stackup;
         let fallback = s.board_thickness / Coord::from(layers.max(2) - 1);
         let heights = (0..layers.saturating_sub(1))

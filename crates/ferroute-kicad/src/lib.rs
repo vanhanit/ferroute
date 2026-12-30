@@ -55,6 +55,9 @@ pub struct ReadOptions {
     pub project_json: Option<String>,
     /// Contents of the sibling `.kicad_dru` (custom design rules), if any.
     pub dru: Option<String>,
+    /// Leave out custom rules with a condition that is only partly understood, and name them
+    /// in [`KicadBoard::unclear_rules`], instead of holding them wherever they may apply.
+    pub clear_rules_only: bool,
 }
 
 /// A board read from a KiCad file.
@@ -68,6 +71,8 @@ pub struct KicadBoard {
     pub warnings: Vec<String>,
     /// Warnings of the custom-rules file (unsupported conditions / constraints).
     pub rules_warnings: Vec<String>,
+    /// The custom rules left out by [`ReadOptions::clear_rules_only`].
+    pub unclear_rules: Vec<String>,
 }
 
 /// Parses `.kicad_pcb` text into a [`KicadBoard`].
@@ -85,11 +90,15 @@ pub fn read_board(src: &str, opts: &ReadOptions) -> Result<KicadBoard, KicadErro
         Some(json) => project::read_project_rules(json, &mut board)?,
         None => warnings.push("no .kicad_pro supplied: using KiCad default design rules".into()),
     }
-    let mut rules_warnings = Vec::new();
+    let (mut rules_warnings, mut unclear_rules) = (Vec::new(), Vec::new());
     if let Some(dru) = &opts.dru {
-        let parsed = dru::parse_dru(dru)?;
+        let mut parsed = dru::parse_dru(dru)?;
+        if opts.clear_rules_only {
+            unclear_rules = parsed.set_unclear_aside();
+        }
         board.rules.custom = parsed.rules;
         board.rules.disallow = parsed.disallow;
+        board.rules.pours = parsed.pours;
         rules_warnings = parsed.warnings;
         rules_warnings.extend(ferroute_board::regions::compile_disallow(&mut board));
     }
@@ -106,7 +115,7 @@ pub fn read_board(src: &str, opts: &ReadOptions) -> Result<KicadBoard, KicadErro
             vias: parsed.via_nodes,
         },
     );
-    Ok(KicadBoard { board, doc, warnings, rules_warnings })
+    Ok(KicadBoard { board, doc, warnings, rules_warnings, unclear_rules })
 }
 
 /// Reads a `.kicad_pcb` file and its sibling `.kicad_pro` (same stem) when present.
@@ -114,6 +123,18 @@ pub fn read_board(src: &str, opts: &ReadOptions) -> Result<KicadBoard, KicadErro
 /// # Errors
 /// As [`read_board`], plus [`KicadError::Io`].
 pub fn read_board_file(path: &Path) -> Result<KicadBoard, KicadError> {
+    read_file(path, false)
+}
+
+/// [`read_board_file`] with [`ReadOptions::clear_rules_only`].
+///
+/// # Errors
+/// As [`read_board_file`].
+pub fn read_board_file_for_check(path: &Path) -> Result<KicadBoard, KicadError> {
+    read_file(path, true)
+}
+
+fn read_file(path: &Path, clear_rules_only: bool) -> Result<KicadBoard, KicadError> {
     let src = std::fs::read_to_string(path)?;
     let pro = path.with_extension("kicad_pro");
     let read_opt = |p: &Path| match std::fs::read_to_string(p) {
@@ -123,5 +144,5 @@ pub fn read_board_file(path: &Path) -> Result<KicadBoard, KicadError> {
     };
     let project_json = read_opt(&pro)?;
     let dru = read_opt(&path.with_extension("kicad_dru"))?;
-    read_board(&src, &ReadOptions { project_json, dru })
+    read_board(&src, &ReadOptions { project_json, dru, clear_rules_only })
 }

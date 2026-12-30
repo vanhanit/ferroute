@@ -4,8 +4,9 @@
 //! Supported: `(version N)`, `(rule NAME (condition "..") (layer ..) (severity ..)
 //! (constraint TYPE (min ..) (max ..) (opt ..)))` for clearance, track_width,
 //! via_diameter, hole_size, hole_to_hole, hole_clearance, edge_clearance, annular_width, diff_pair_gap, diff_pair_uncoupled,
-//! length and skew. Conditions: `A.`/`B.` `NetClass`, `NetName`, `Type`, `Layer` compared
-//! with `==`/`!=` (KiCad `*`/`?` wildcards), `memberOfFootprint`, `inDiffPair`, `hasNetclass`,
+//! length and skew, and for pads in pours `zone_connection`, `min_resolved_spokes`,
+//! `thermal_relief_gap` and `thermal_spoke_width`. Conditions: `A.`/`B.` `NetClass`,
+//! `NetName`, `Type`, `Layer`, `Reference`, `Library_Link`, `Name` (of a zone) compared with `==`/`!=` (KiCad `*`/`?` wildcards), `memberOfFootprint`, `inDiffPair`, `hasNetclass`,
 //! and the places `intersectsCourtyard` / `intersectsArea` / `enclosedByArea` (also the old
 //! names `insideCourtyard`, `insideArea`), combined with `&&`, `||`, `!`, parentheses.
 //! `(severity error|warning|ignore|exclusion)` is honoured: warnings are reported as
@@ -17,10 +18,12 @@
 
 use crate::KicadError;
 use crate::sexpr::{SExpr, parse};
+use ferroute_board::PadConnection;
 use ferroute_board::custom::{
     CmpOp, Cond, ConstraintKind, CustomRule, Field, LayerFilter, Limits, RuleSide, Severity,
     SpatialFn,
 };
+use ferroute_board::pourrules::{PourLimits, PourRule};
 use ferroute_board::regions::{DisallowItems, DisallowRule};
 use ferroute_geom::Coord;
 use ferroute_geom::units::mm_to_nm;
@@ -30,7 +33,27 @@ use ferroute_geom::units::mm_to_nm;
 pub struct DruRules {
     pub rules: Vec<CustomRule>,
     pub disallow: Vec<DisallowRule>,
+    pub pours: Vec<PourRule>,
     pub warnings: Vec<String>,
+}
+
+impl DruRules {
+    /// Takes out the rules whose condition has a term that is not understood, and names them.
+    /// Routing holds such a rule wherever it may apply; as a verdict that would be a guess.
+    pub fn set_unclear_aside(&mut self) -> Vec<String> {
+        let mut names = std::collections::BTreeSet::new();
+        let mut clear = |name: &str, c: &Cond| {
+            let clear = !c.has_unsupported();
+            if !clear {
+                names.insert(name.to_owned());
+            }
+            clear
+        };
+        self.rules.retain(|r| clear(&r.name, &r.condition));
+        self.disallow.retain(|r| clear(&r.name, &r.condition));
+        self.pours.retain(|r| clear(&r.when.name, &r.when.condition));
+        names.into_iter().collect()
+    }
 }
 
 /// Parses the text of a `.kicad_dru` file.
@@ -65,6 +88,7 @@ fn parse_rule(node: &SExpr, out: &mut DruRules) {
         severity: Severity::Error,
     };
     let mut disallow: Option<DisallowItems> = None;
+    let mut pours: Option<PourLimits> = None;
     let warn = |out: &mut DruRules, m: String| out.warnings.push(format!("rule '{name}': {m}"));
     for c in node.items().unwrap_or_default().iter().skip(2) {
         match c.head() {
@@ -100,6 +124,14 @@ fn parse_rule(node: &SExpr, out: &mut DruRules) {
                     disallow = Some(items);
                     continue;
                 }
+                match parse_pour_limit(ty, c, &mut pours) {
+                    Ok(false) => {}
+                    Ok(true) => continue,
+                    Err(e) => {
+                        warn(out, format!("constraint '{ty}' skipped: {e}"));
+                        continue;
+                    }
+                }
                 let Some(kind) = ConstraintKind::from_keyword(ty) else {
                     warn(out, format!("constraint '{ty}' is not supported and is not enforced"));
                     continue;
@@ -121,9 +153,13 @@ fn parse_rule(node: &SExpr, out: &mut DruRules) {
             items,
         });
     }
+    if let Some(l) = pours {
+        let (cond, layer) = (rule.condition.clone(), rule.layer.clone());
+        out.pours.push(PourRule::new(name.clone(), cond, layer, rule.severity, l));
+    }
     if !rule.constraints.is_empty() {
         out.rules.push(rule);
-    } else if disallow.is_none() {
+    } else if disallow.is_none() && pours.is_none() {
         warn(out, "no supported constraint; rule dropped".into());
     }
 }
@@ -153,6 +189,35 @@ fn parse_disallow(c: &SExpr) -> (DisallowItems, Vec<&'static str>) {
         open.retain(|o| !o.ends_with("via"));
     }
     (items, open)
+}
+
+/// Notes in `out` what a constraint about pads in pours asks for; `false` for any other.
+fn parse_pour_limit(ty: &str, c: &SExpr, out: &mut Option<PourLimits>) -> Result<bool, String> {
+    let least = |name: &str| {
+        let of = |k: &str| c.child(k).and_then(|n| n.atom(1));
+        of(name).or_else(|| of("min")).ok_or_else(|| format!("no ({name} ..)"))
+    };
+    let mut l = out.unwrap_or_default();
+    match ty {
+        "zone_connection" => {
+            l.connection = Some(match c.atom(2).unwrap_or("") {
+                "solid" => PadConnection::Solid,
+                "thermal_reliefs" => PadConnection::ThermalRelief,
+                "none" => PadConnection::None,
+                other => return Err(format!("unknown connection '{other}'")),
+            });
+        }
+        // `(min 1)`, or the count alone.
+        "min_resolved_spokes" => {
+            let n = c.atom(2).map_or_else(|| least("min"), Ok)?;
+            l.spokes = Some(n.trim().parse().map_err(|_| format!("bad count '{n}'"))?);
+        }
+        "thermal_relief_gap" => l.gap = Some(parse_length(least("min")?)?),
+        "thermal_spoke_width" => l.bridge_width = Some(parse_length(least("opt")?)?),
+        _ => return Ok(false),
+    }
+    *out = Some(l);
+    Ok(true)
 }
 
 fn parse_limits(c: &SExpr) -> Result<Limits, String> {
@@ -283,6 +348,9 @@ fn field(name: &str) -> Option<(RuleSide, Field)> {
         "netname" => Field::NetName,
         "type" => Field::Type,
         "layer" => Field::Layer,
+        "reference" => Field::Reference,
+        "library_link" => Field::LibraryLink,
+        "name" => Field::Name,
         _ => return None,
     };
     Some((side, f))
@@ -508,6 +576,20 @@ mod tests {
             && matches!(v[1], Cond::Cmp { op: CmpOp::Ne, .. })));
         assert!(d.warnings.iter().any(|w| w.contains("fromTo")), "{:?}", d.warnings);
         assert!(d.warnings.iter().any(|w| w.contains("courtyard_clearance")));
+    }
+
+    #[test]
+    fn a_verdict_leaves_out_the_rules_it_does_not_understand() {
+        let mut d = parse_dru(
+            r#"(version 1)
+(rule clear (condition "A.Name == 'X'") (constraint clearance (min 1mm)))
+(rule b (condition "!(A.Foo == 1)") (constraint disallow track))
+(rule a (condition "A.Type == 'Via' && A.Foo == 1") (constraint clearance (min 1mm)))
+(rule b (condition "A.Foo == 1") (constraint min_resolved_spokes 1))"#,
+        )
+        .unwrap();
+        assert_eq!(d.set_unclear_aside(), ["a", "b"]);
+        assert_eq!((d.rules.len(), d.disallow.len(), d.pours.len()), (1, 0, 0));
     }
 
     #[test]

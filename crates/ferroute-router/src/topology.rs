@@ -1203,6 +1203,7 @@ mod tests {
         let mut board = b.build();
         let rect = |x0: f64, x1: f64| Polygon::from_rect(Rect::new(p(x0, 5.0), p(x1, 15.0)));
         board.zones.push(Zone {
+            name: String::new(),
             net: g,
             layers: LayerSet::single(LayerId(1)),
             outline: rect(1.0, 29.0),
@@ -1292,6 +1293,7 @@ mod tests {
         let mut board = b.build();
         let far = Rect::new(p(1.0, 1.0), p(3.0, 3.0));
         board.zones.push(Zone {
+            name: String::new(),
             net: g,
             layers: LayerSet::single(LayerId(0)),
             outline: Polygon::from_rect(far),

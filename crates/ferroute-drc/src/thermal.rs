@@ -71,10 +71,10 @@ impl SpokeCount {
 
 /// `true` when the zone connects pad `item` through thermal reliefs.
 #[must_use]
-pub fn is_thermal(board: &Board, zone: &Zone, item: &CopperItem) -> bool {
+pub fn is_thermal(board: &Board, zone: &Zone, layer: LayerId, item: &CopperItem) -> bool {
     let ItemRef::Pad(p) = item.item else { return false };
-    // Resolved like KiCad: pad override, footprint override, zone.
-    zone.thermal_for(board, p).connection == PadConnection::ThermalRelief
+    // Resolved like KiCad: pad override, rules, footprint override, zone.
+    zone.thermal_for(board, p, layer).connection == PadConnection::ThermalRelief
 }
 
 /// Shared lookup structures over the board's copper items.
@@ -114,7 +114,7 @@ impl<'a> Lookup<'a> {
                 && it.net == zone.net
                 && it.layers.contains(layer)
                 && match it.item {
-                    ItemRef::Pad(p) => zone.joins_pad(self.board, p),
+                    ItemRef::Pad(p) => zone.joins_pad(self.board, p, layer),
                     _ => true,
                 }
                 && touches(r, &it.hull)
@@ -202,7 +202,9 @@ impl<'a> Lookup<'a> {
         if spokes == 0 && ignored == 0 {
             return None;
         }
-        let needed = usize::try_from(self.board.rules.min_resolved_spokes).unwrap_or(usize::MAX);
+        let ItemRef::Pad(id) = pad.item else { return None };
+        let needed = self.board.min_spokes(zone, id, layer);
+        let needed = usize::try_from(needed).unwrap_or(usize::MAX);
         if spokes < needed {
             // KiCad counts tracks on every layer. That matters where they void the spokes to
             // an island; elsewhere a track on another layer does not relieve this one.
@@ -242,7 +244,7 @@ pub fn manual_spoke_tracks(
     let in_fill =
         |p: Point| fill.iter().any(|r| r.bbox().is_some_and(|b| b.contains(p)) && r.contains(p));
     let hull = board.pad_hull(pad);
-    let axes = crate::fill::spoke_axes(board, zone, pad, &hull);
+    let axes = crate::fill::spoke_axes(board, (zone, layer), pad, &hull);
     let deep = axes.iter().map(|a| (a, a.clear + (width / 2).max(a.half_width), width));
     // In a thin strip of fill only the end of the relief's own spoke is left. That spoke's
     // copper surrounds the track, which carries nothing and only makes KiCad count it.
@@ -268,11 +270,11 @@ pub fn manual_spoke_tracks(
 /// zone's clearance on both sides and at its end, as polygons. Copper of other nets kept
 /// out of them cannot starve the relief.
 #[must_use]
-pub fn spoke_corridors(board: &Board, zi: usize, pad: PadId) -> Vec<Polygon> {
+pub fn spoke_corridors(board: &Board, zi: usize, layer: LayerId, pad: PadId) -> Vec<Polygon> {
     let Some(zone) = board.zones.get(zi) else { return Vec::new() };
     let hull = board.pad_hull(pad);
     let c = zone.clearance.max(board.rules.max_clearance());
-    crate::fill::spoke_axes(board, zone, pad, &hull)
+    crate::fill::spoke_axes(board, (zone, layer), pad, &hull)
         .into_iter()
         .map(|a| {
             let (len, hw) = (a.clear + c, a.half_width + c);
@@ -294,12 +296,13 @@ pub fn relief_corridors(board: &Board) -> Vec<(LayerId, Polygon)> {
             continue;
         }
         for pad in board.pad_ids().filter(|&p| board.pad(p).net == zone.net) {
-            if zone.thermal_for(board, pad).connection != PadConnection::ThermalRelief {
-                continue;
-            }
             let layers = LayerSet(board.pad(pad).layers.0 & zone.layers.0);
             for layer in layers.iter() {
-                out.extend(spoke_corridors(board, zi, pad).into_iter().map(|c| (layer, c)));
+                let spec = zone.thermal_for(board, pad, layer);
+                if spec.connection != PadConnection::ThermalRelief {
+                    continue;
+                }
+                out.extend(spoke_corridors(board, zi, layer, pad).into_iter().map(|c| (layer, c)));
             }
         }
     }
@@ -313,7 +316,7 @@ pub fn relief_corridors(board: &Board) -> Vec<(LayerId, Polygon)> {
 pub fn relief_blockers(board: &Board, zi: usize, layer: LayerId, pad: PadId) -> Vec<NetId> {
     let Some(zone) = board.zones.get(zi) else { return Vec::new() };
     let hull = board.pad_hull(pad);
-    let spokes: Vec<Hull> = crate::fill::spoke_axes(board, zone, pad, &hull)
+    let spokes: Vec<Hull> = crate::fill::spoke_axes(board, (zone, layer), pad, &hull)
         .into_iter()
         .map(|a| Hull::capsule(a.centre, a.at(a.clear), a.half_width))
         .collect();
@@ -398,7 +401,7 @@ pub fn check_starved_thermals(board: &Board, items: &[CopperItem]) -> Vec<Violat
                         && pad.net == zone.net
                         && pad.layers.contains(f.layer)
                         && pad.bbox.intersects(fb)
-                        && is_thermal(board, zone, pad)
+                        && is_thermal(board, zone, f.layer, pad)
                 })
                 .filter_map(|pad| {
                     let n = lk.spokes(zone, f.layer, pad, &regions)?;
@@ -416,7 +419,7 @@ pub fn check_starved_thermals(board: &Board, items: &[CopperItem]) -> Vec<Violat
                         layer: Some(f.layer),
                         at: pad.bbox.center(),
                         actual: n.effective() as f64,
-                        required: Coord::from(board.rules.min_resolved_spokes),
+                        required: Coord::try_from(n.needed).unwrap_or(Coord::MAX),
                         introduced,
                         severity: Severity::Error,
                     })

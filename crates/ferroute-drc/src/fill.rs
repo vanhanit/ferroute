@@ -148,7 +148,7 @@ fn layer_fill(
             {
                 clr.push(circumscribed(&h, b.rules.hole_clearance));
             }
-            let spec = z.thermal_for(b, p);
+            let spec = z.thermal_for(b, p, layer);
             if spec.connection == PadConnection::Solid {
                 continue;
             }
@@ -158,7 +158,7 @@ fn layer_fill(
             } else {
                 let req = crate::zones::zone_clearance(
                     b,
-                    z.net,
+                    z,
                     crate::zones::zone_local_for(b, z.clearance, it.item),
                     (layer, None),
                     &ictx,
@@ -169,7 +169,7 @@ fn layer_fill(
         }
         let req = crate::zones::zone_clearance(
             b,
-            z.net,
+            z,
             crate::zones::zone_local_for(b, z.clearance, it.item),
             (layer, None),
             &ictx,
@@ -201,10 +201,10 @@ fn layer_fill(
         }
         let req = crate::zones::zone_clearance(
             b,
-            z.net,
+            z,
             z.clearance,
             (layer, None),
-            &ItemCtx::new(o.net, ItemType::Zone),
+            &ItemCtx::new(o.net, ItemType::Zone).named(&o.name),
         )
         .max(o.clearance);
         let grown = if o.fixed {
@@ -236,7 +236,7 @@ fn layer_fill(
     if !thermal_pads.is_empty() && !uncut.is_empty() {
         let mut spokes: Vec<(Polygon, Point)> = Vec::new();
         for &k in &thermal_pads {
-            spokes_of(ctx, k, &mut spokes);
+            spokes_of(ctx, layer, k, &mut spokes);
         }
         let in_fill = ctx.opened(&uncut);
         let mut kept = vec![false; spokes.len()];
@@ -312,13 +312,13 @@ impl SpokeAxis {
 #[must_use]
 pub fn spoke_axes(
     b: &Board,
-    z: &ferroute_board::Zone,
+    (z, layer): (&ferroute_board::Zone, LayerId),
     p: ferroute_board::PadId,
     hull: &ferroute_geom::Hull,
 ) -> Vec<SpokeAxis> {
     let pad = b.pad(p);
     let fp = b.footprints[pad.footprint.idx()].placement;
-    let spec = z.thermal_for(b, p);
+    let spec = z.thermal_for(b, p, layer);
     let centre = pad.position(fp);
     let bb = hull.bbox();
     let small = match pad.shape {
@@ -364,10 +364,10 @@ pub fn spoke_axes(
 }
 
 /// Four candidate spokes of thermal pad `k`: `(rectangle, middle of its end)`.
-fn spokes_of(ctx: &Ctx<'_>, k: usize, out: &mut Vec<(Polygon, Point)>) {
+fn spokes_of(ctx: &Ctx<'_>, layer: LayerId, k: usize, out: &mut Vec<(Polygon, Point)>) {
     let it = &ctx.items[k];
     let ItemRef::Pad(p) = it.item else { return };
-    for a in spoke_axes(ctx.board, ctx.zone, p, &it.hull) {
+    for a in spoke_axes(ctx.board, (ctx.zone, layer), p, &it.hull) {
         let (len, hw) = (a.len, a.half_width);
         let local =
             [Point::new(0, -hw), Point::new(len, -hw), Point::new(len, hw), Point::new(0, hw)];

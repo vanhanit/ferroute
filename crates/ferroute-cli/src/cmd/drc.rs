@@ -51,19 +51,25 @@ pub fn run(a: &DrcArgs) -> Result<ExitCode> {
     if let Some(line) = super::loose_line(&kb.board) {
         out(&line);
     }
-    let quality = ferroute_drc::quality::summary(&kb.board);
+    let places = ferroute_drc::quality::places(&kb.board);
+    let quality = ferroute_drc::quality::QualitySummary::of(&places);
     out(&super::quality_line(&quality));
+    super::place_lines(&kb.board, &places).iter().for_each(|l| out(l));
     for v in rep.violations.iter().take(50) {
+        let measured = if v.kind == ferroute_drc::ViolationKind::StarvedThermal {
+            format!("{:.0} thermal spoke(s), {} needed", v.actual, v.required)
+        } else {
+            let required = ferroute_geom::units::nm_to_mm(v.required);
+            format!("{:.4} mm < {required:.4} mm", v.actual / 1e6)
+        };
         out(&format!(
-            "  - {}{:?} {} ↔ {} at ({:.3}, {:.3}) mm: {:.4} mm < {:.4} mm",
+            "  - {}{:?} {} ↔ {} at ({:.3}, {:.3}) mm: {measured}",
             if v.severity == ferroute_drc::Severity::Warning { "warning: " } else { "" },
             v.kind,
             item_label(&kb.board, v.a),
             v.b.map_or_else(String::new, |b| item_label(&kb.board, b)),
             ferroute_geom::units::nm_to_mm(v.at.x),
             ferroute_geom::units::nm_to_mm(v.at.y),
-            v.actual / 1e6,
-            ferroute_geom::units::nm_to_mm(v.required)
         ));
     }
     let dfm_cfg = ferroute_drc::dfm::DfmConfig::of(&kb.board);
@@ -83,6 +89,7 @@ pub fn run(a: &DrcArgs) -> Result<ExitCode> {
         let mut v = serde_json::to_value(&rep)?;
         if let Some(o) = v.as_object_mut() {
             o.insert("quality".into(), serde_json::to_value(quality)?);
+            o.insert("quality_places".into(), super::places_json(&kb.board, &places));
             o.insert("dfm".into(), serde_json::to_value(&dfm)?);
             o.insert("copper_balance".into(), serde_json::to_value(&balance)?);
         }

@@ -6,7 +6,7 @@
 
 use super::planes::Planes;
 use super::{AuditConfig, Check, Finding, Level, fast, layer_name, mm, name};
-use ferroute_board::{Board, LayerId, NetId, policy};
+use ferroute_board::{Board, LayerId, NetId};
 use ferroute_geom::{Coord, Point};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -357,5 +357,5 @@ fn bridging_cap(board: &Board, a: NetId, b: NetId, p: Point, reach: Coord) -> bo
     super::decoupling::capacitors(board).iter().any(|c| {
         (c.supply == a && c.ground == b || c.supply == b && c.ground == a)
             && board.pad_position(c.supply_pad).dist(p) <= coord(reach)
-    }) && (policy::is_ground_name(name(board, a)) || policy::is_ground_name(name(board, b)))
+    })
 }

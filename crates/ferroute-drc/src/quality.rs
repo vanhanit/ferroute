@@ -12,7 +12,9 @@ use ferroute_geom::{Coord, Hull, Point, Rect, Segment, orient, segment_segment_d
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod loose;
 mod topology;
+pub use loose::*;
 pub use topology::*;
 
 /// An acute same-net copper junction.

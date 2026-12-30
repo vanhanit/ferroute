@@ -6,17 +6,32 @@
 #[must_use]
 pub fn glob(pattern: &str, text: &str) -> bool {
     if pattern.is_ascii() && text.is_ascii() {
-        return glob_in(pattern.as_bytes(), text.as_bytes(), b'*', b'?');
+        return glob_in(pattern.as_bytes(), text.as_bytes(), *b"*?", |a, b| a == b);
     }
     let chars = |s: &str| s.chars().collect::<Vec<char>>();
-    glob_in(&chars(pattern), &chars(text), '*', '?')
+    glob_in(&chars(pattern), &chars(text), ['*', '?'], |a, b| a == b)
 }
 
-fn glob_in<T: Copy + PartialEq>(p: &[T], t: &[T], any: T, one: T) -> bool {
+/// [`glob`] without regard to case, as KiCad compares the names in rule conditions.
+#[must_use]
+pub fn glob_any_case(pattern: &str, text: &str) -> bool {
+    if pattern.is_ascii() && text.is_ascii() {
+        let same = |a: u8, b: u8| a.eq_ignore_ascii_case(&b);
+        return glob_in(pattern.as_bytes(), text.as_bytes(), *b"*?", same);
+    }
+    glob(&pattern.to_lowercase(), &text.to_lowercase())
+}
+
+fn glob_in<T: Copy + PartialEq>(
+    p: &[T],
+    t: &[T],
+    [any, one]: [T; 2],
+    same: impl Fn(T, T) -> bool,
+) -> bool {
     let (mut pi, mut ti) = (0usize, 0usize);
     let mut star: Option<(usize, usize)> = None;
     while ti < t.len() {
-        if pi < p.len() && (p[pi] == one || p[pi] == t[ti]) {
+        if pi < p.len() && (p[pi] == one || same(p[pi], t[ti])) {
             pi += 1;
             ti += 1;
         } else if pi < p.len() && p[pi] == any {
@@ -140,7 +155,7 @@ impl std::fmt::Display for PatternSet {
 
 #[cfg(test)]
 mod tests {
-    use super::{PatternError, PatternSet, glob};
+    use super::{PatternError, PatternSet, glob, glob_any_case};
 
     fn set(p: &[&str]) -> PatternSet {
         PatternSet::parse(p).expect("valid patterns")
@@ -196,5 +211,7 @@ mod tests {
         assert!(!glob("a*b*c", "aXXbYY"));
         assert!(glob("U*1", "U101"));
         assert!(!glob("C*", "R1"));
+        assert!(glob_any_case("/pwm_*", "/PWM_A") && !glob("/pwm_*", "/PWM_A"));
+        assert!(glob_any_case("ÄB?", "äbc") && !glob_any_case("ab", "abc"));
     }
 }

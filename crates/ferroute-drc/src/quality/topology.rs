@@ -676,32 +676,114 @@ pub struct QualitySummary {
     /// Connections with routed length > 2.0 × octile distance.
     pub detour_severe: usize,
     pub pad_hooks: usize,
+    /// Tracks and vias that lead nowhere.
+    #[serde(default)]
+    pub loose_ends: usize,
 }
 
-/// Every quality metric of `board`, each graph built once. Deterministic.
+/// Every quality metric of `board`. Deterministic.
 #[must_use]
 pub fn summary(board: &Board) -> QualitySummary {
+    QualitySummary::of(&places(board))
+}
+
+impl QualitySummary {
+    #[must_use]
+    pub fn of(places: &[Place]) -> Self {
+        let n = |kind| places.iter().filter(|p| p.kind == kind).count();
+        Self {
+            acute_angles: n(Defect::Acute),
+            right_angles: n(Defect::RightAngle),
+            slivers: n(Defect::Sliver),
+            near_pad_bends: n(Defect::NearPadBend),
+            pad_wraps: n(Defect::PadWrap),
+            via_jogs: n(Defect::ViaJog),
+            self_loops: n(Defect::SelfLoop),
+            self_overlaps: n(Defect::SelfOverlap),
+            s_jogs: n(Defect::SJog),
+            excess_turning: n(Defect::ExcessTurning),
+            detour_mild: n(Defect::DetourMild) + n(Defect::DetourSevere),
+            detour_severe: n(Defect::DetourSevere),
+            pad_hooks: n(Defect::PadHook),
+            loose_ends: n(Defect::LooseEnd),
+        }
+    }
+}
+
+/// The kinds of routing defects, named as in the reports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Defect {
+    /// Copper that leads nowhere, but for a trace that ends in a pour of its net.
+    LooseEnd,
+    Acute,
+    RightAngle,
+    Sliver,
+    NearPadBend,
+    PadWrap,
+    ViaJog,
+    SelfLoop,
+    SelfOverlap,
+    SJog,
+    ExcessTurning,
+    /// Routed length > 1.4 × octile distance.
+    DetourMild,
+    /// Routed length > 2.0 × octile distance.
+    DetourSevere,
+    PadHook,
+}
+
+/// Where a defect is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Place {
+    pub kind: Defect,
+    pub net: NetId,
+    /// None for a via.
+    pub layer: Option<LayerId>,
+    pub at: Point,
+}
+
+/// Every place [`summary`] counts, sorted; each graph is built once.
+#[must_use]
+pub fn places(board: &Board) -> Vec<Place> {
     let plain = graphs(board, false);
     let padded = graphs(board, true);
     let chains: Vec<Chain> = padded.iter().flat_map(|g| chains_of(g, false)).collect();
     let through: Vec<Chain> = padded.iter().flat_map(|g| chains_of(g, true)).collect();
-    let det = detours_of(&through);
-    QualitySummary {
-        acute_angles: super::acute_angles(board).len(),
-        right_angles: super::right_angles(board).len(),
-        slivers: super::slivers(board).len(),
-        near_pad_bends: super::near_pad_bends(board).len(),
-        pad_wraps: super::pad_wraps(board).len(),
-        via_jogs: super::via_jogs(board).len(),
-        self_loops: loops_of(board, &plain).len(),
-        self_overlaps: overlaps_of(board, &plain).len(),
-        s_jogs: s_jogs_of(board, &chains).len(),
-        excess_turning: excess_of(&chains).len(),
-        detour_mild: det.len(),
-        detour_severe: det
-            .iter()
-            .filter(|d| f64::from(d.ratio_milli) > DETOUR_SEVERE * 1000.0)
-            .count(),
-        pad_hooks: hooks_of(board, &chains).len(),
+    let mut out = Vec::new();
+    macro_rules! add {
+        ($kind:expr, $found:expr) => {
+            out.extend($found.iter().map(|d| Place {
+                kind: $kind,
+                net: d.net,
+                layer: Some(d.layer),
+                at: d.at,
+            }))
+        };
     }
+    add!(Defect::Acute, super::acute_angles(board));
+    add!(Defect::RightAngle, super::right_angles(board));
+    add!(Defect::Sliver, super::slivers(board));
+    add!(Defect::NearPadBend, super::near_pad_bends(board));
+    add!(Defect::PadWrap, super::pad_wraps(board));
+    add!(Defect::SelfLoop, loops_of(board, &plain));
+    add!(Defect::SelfOverlap, overlaps_of(board, &plain));
+    add!(Defect::SJog, s_jogs_of(board, &chains));
+    add!(Defect::ExcessTurning, excess_of(&chains));
+    let (severe, mild): (Vec<Detour>, Vec<Detour>) = detours_of(&through)
+        .into_iter()
+        .partition(|d| f64::from(d.ratio_milli) > DETOUR_SEVERE * 1000.0);
+    add!(Defect::DetourSevere, severe);
+    add!(Defect::DetourMild, mild);
+    add!(Defect::PadHook, hooks_of(board, &chains));
+    let jogs = super::via_jogs(board);
+    let jogs = jogs.iter().map(|j| (Defect::ViaJog, j.net, None, j.at));
+    let loose = super::loose_ends(board);
+    let loose = loose.iter().filter(|e| e.kind != super::LooseKind::InPour).map(|e| {
+        let layer = (e.kind == super::LooseKind::TrackEnd).then_some(e.layer);
+        (Defect::LooseEnd, e.net, layer, e.at)
+    });
+    out.extend(jogs.chain(loose).map(|(kind, net, layer, at)| Place { kind, net, layer, at }));
+    out.sort_unstable();
+    out
 }

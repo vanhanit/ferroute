@@ -73,6 +73,9 @@ pub struct RuleKeepout {
     pub items: DisallowItems,
     /// The nets barred (sorted); `None` = every net.
     pub nets: Option<Vec<NetId>>,
+    /// The footprints barred, themselves or their pads (sorted); `None` = every one.
+    #[serde(default)]
+    pub parts: Option<Vec<FootprintId>>,
     /// The footprint whose courtyard `area` is. It must keep its place.
     pub owner: Option<FootprintId>,
     /// Only the router keeps out (see [`confine_clearances`]); no rule is broken here.
@@ -84,6 +87,11 @@ impl RuleKeepout {
     #[must_use]
     pub fn bars_net(&self, net: NetId) -> bool {
         self.nets.as_ref().is_none_or(|v| v.binary_search(&net).is_ok())
+    }
+
+    #[must_use]
+    pub fn bars_part(&self, part: FootprintId) -> bool {
+        self.parts.as_ref().is_none_or(|v| v.binary_search(&part).is_ok())
     }
 
     /// `true` when `h` touches the barred region.
@@ -107,7 +115,10 @@ impl RuleKeepout {
             Side::Front => LayerId(0),
             Side::Back => LayerId(layer_count.saturating_sub(1)),
         };
-        self.items.footprints && self.owner != Some(fid) && self.layers.contains(layer)
+        self.items.footprints
+            && self.owner != Some(fid)
+            && self.bars_part(fid)
+            && self.layers.contains(layer)
     }
 }
 
@@ -155,11 +166,13 @@ fn regions<'a>(
             .enumerate()
             .filter(|(_, f)| f.has_courtyard && (!literal || named(f)))
             .filter(|(_, f)| near.is_none_or(|r| may_reach(f, r)) && (literal || named(f)))
-            .map(|(i, f)| Region {
-                area: Cow::Owned(f.courtyard()),
-                layers: all,
-                owner: Some(FootprintId(u32::try_from(i).unwrap_or(u32::MAX))),
-                exact: f.courtyard_exact,
+            .flat_map(|(i, f)| {
+                f.courtyards().into_iter().map(move |c| Region {
+                    area: Cow::Owned(c),
+                    layers: all,
+                    owner: Some(FootprintId(u32::try_from(i).unwrap_or(u32::MAX))),
+                    exact: f.courtyard_exact,
+                })
             })
             .collect(),
         SpatialFn::Area | SpatialFn::EnclosedByArea => board
@@ -423,13 +436,18 @@ fn keepouts_of(
     let mut out = Vec::new();
     for r in base {
         // Layers with the same exempt places and nets make one keep-out.
-        type Key = (Vec<usize>, Vec<Option<Vec<NetId>>>);
+        type Key = (Vec<usize>, Vec<Barred>);
         let mut groups: BTreeMap<Key, LayerSet> = BTreeMap::new();
         for l in r.layers.iter() {
             let holes: Vec<usize> =
                 (0..outside.len()).filter(|&i| outside[i].layers.contains(l)).collect();
-            let nets = [ItemType::Track, ItemType::Via, ItemType::Pad, ItemType::Footprint]
-                .map(|k| barred_nets(board, rule, &plain, k, l));
+            let nets =
+                [ItemType::Track, ItemType::Via, ItemType::Pad, ItemType::Footprint].map(|k| {
+                    (
+                        barred_nets(board, rule, &plain, k, l),
+                        barred_parts(board, rule, &plain, k, l),
+                    )
+                });
             groups.entry((holes, nets.to_vec())).or_default().0 |= LayerSet::single(l).0;
         }
         let area = if r.owner.is_some() { grown(&r.area) } else { r.area.clone().into_owned() };
@@ -441,9 +459,11 @@ fn keepouts_of(
                 DisallowItems { pads: i.pads, ..DisallowItems::default() },
                 DisallowItems { footprints: i.footprints, ..DisallowItems::default() },
             ];
-            let mut by_nets: BTreeMap<Option<Vec<NetId>>, DisallowItems> = BTreeMap::new();
+            let mut by_nets: BTreeMap<Barred, DisallowItems> = BTreeMap::new();
             for (k, n) in kinds.into_iter().zip(nets) {
-                if k != DisallowItems::default() && n.as_ref().is_none_or(|v| !v.is_empty()) {
+                let some = n.0.as_ref().is_none_or(|v| !v.is_empty())
+                    && n.1.as_ref().is_none_or(|v| !v.is_empty());
+                if k != DisallowItems::default() && some {
                     let e = by_nets.entry(n).or_default();
                     e.tracks |= k.tracks;
                     e.vias |= k.vias;
@@ -452,7 +472,7 @@ fn keepouts_of(
                 }
             }
             // A hole is only free where the item cannot touch the exempt shape's superset.
-            for (nets, items) in by_nets {
+            for ((nets, parts), items) in by_nets {
                 out.push(RuleKeepout {
                     rule: rule.name.clone(),
                     severity: rule.severity,
@@ -465,6 +485,7 @@ fn keepouts_of(
                     layers,
                     items,
                     nets,
+                    parts,
                     owner: r.owner,
                     routing_only: false,
                 });
@@ -547,6 +568,7 @@ pub fn keep_out_of_openings(board: &mut Board, openings: &[MaskOpening], severit
             layers: LayerSet::single(o.layer),
             items: DisallowItems { tracks: true, vias: true, pads: true, footprints: false },
             nets: nets.clone(),
+            parts: None,
             owner: o.owner,
             routing_only: false,
         }));
@@ -700,6 +722,7 @@ fn confined(board: &Board, rule: &CustomRule) -> Option<(Vec<NetId>, Vec<RuleKee
                 layers: r.layers,
                 items: DisallowItems { tracks: true, vias: true, ..DisallowItems::default() },
                 nets: Some(without),
+                parts: None,
                 owner: r.owner,
                 routing_only: true,
             });
@@ -740,6 +763,29 @@ fn barred_nets(
     (nets.len() < board.nets.len()).then_some(nets)
 }
 
+/// The nets and the footprints a rule bars; `None` = all.
+type Barred = (Option<Vec<NetId>>, Option<Vec<FootprintId>>);
+
+/// The footprints that items of `kind` may belong to where a rule with `terms` bars them.
+fn barred_parts(
+    board: &Board,
+    rule: &DisallowRule,
+    terms: &[Term<'_>],
+    kind: ItemType,
+    layer: LayerId,
+) -> Option<Vec<FootprintId>> {
+    if !matches!(kind, ItemType::Pad | ItemType::Footprint) {
+        return None;
+    }
+    let probe = with_terms(terms, rule.layer.clone(), rule.severity);
+    let ctx = ItemCtx { kind: Some(kind), layer: Some(layer), ..ItemCtx::UNKNOWN };
+    let parts: Vec<FootprintId> = (0..board.footprints.len())
+        .map(|i| FootprintId(u32::try_from(i).unwrap_or(u32::MAX)))
+        .filter(|&f| probe.matches(board, &ctx.in_footprint(f), None) != Tri::False)
+        .collect();
+    (parts.len() < board.footprints.len()).then_some(parts)
+}
+
 impl Board {
     /// `true` when a `disallow` rule bars a track of `net` with copper `h` on `layer`.
     #[must_use]
@@ -778,6 +824,24 @@ impl Board {
             }
         }
         net
+    }
+
+    /// Whether KiCad lets copper `h` of `net` near the net-tie copper `zone` on `layer`: the
+    /// nearest point of that copper lies on the tie's own pad of the net.
+    #[must_use]
+    pub fn nears_tie_at_pad(&self, zone: u32, layer: LayerId, h: &Hull, net: NetId) -> bool {
+        let Some(tie) = self.copper_graphic(zone) else { return false };
+        let own = |p: &&PadId| self.pad(**p).net == net && self.pad(**p).layers.contains(layer);
+        // Most copper has no pad on the graphic, whose outline may have thousands of edges.
+        if !tie.pads.iter().any(|p| own(&p)) {
+            return false;
+        }
+        let mut fills = self.zones[zone as usize].fill_polys().filter(|(l, _)| *l == layer);
+        let near = fills.by_ref().filter_map(|(_, p)| p.nearest_to(h));
+        let gap = |p: Point| h.distance(&Hull::disk(p, 0));
+        let Some(at) = near.min_by(|&a, &b| gap(a).total_cmp(&gap(b))) else { return false };
+        let at = Hull::disk(at, TOUCH_NM);
+        tie.pads.iter().filter(own).any(|&p| self.pad_hull(p).clearance_violated(&at, 0))
     }
 
     /// The net-tie copper on `layers` that the drill `hole` comes too near to. A via may

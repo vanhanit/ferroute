@@ -84,7 +84,10 @@ fn a_filled_poly_joins_the_pads_it_touches_and_is_one_shape() {
     let kb = read(&format!("{} {} {area}", pads(1, 11), pads(2, 19)));
     assert_eq!(kb.board.zones[0].fill_polys().count(), 1);
     for p in kb.board.pad_ids() {
-        assert!(kb.board.zones[0].joins_pad(&kb.board, p), "a pad's pour setting has no say");
+        assert!(
+            kb.board.zones[0].joins_pad(&kb.board, p, ferroute_board::LayerId(0)),
+            "a pad's pour setting has no say"
+        );
     }
 }
 

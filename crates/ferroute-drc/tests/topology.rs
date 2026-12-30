@@ -69,6 +69,7 @@ fn a_pour_net_is_exempt_from_loops() {
     path(&mut b, n, &[(10.0, 10.0), (14.0, 10.0), (14.0, 14.0), (10.0, 14.0), (10.0, 10.0)]);
     assert_eq!(self_loops(&b).len(), 1);
     b.zones.push(ferroute_board::Zone {
+        name: String::new(),
         net: n,
         layers: ferroute_board::LayerSet::single(LayerId(0)),
         outline: ferroute_geom::Polygon::new(vec![p(0.0, 0.0), p(5.0, 0.0), p(5.0, 5.0)]),

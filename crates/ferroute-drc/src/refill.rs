@@ -153,7 +153,7 @@ impl Ctx<'_> {
                 let it = &self.items[k];
                 let req = crate::zones::zone_clearance(
                     self.board,
-                    self.zone.net,
+                    self.zone,
                     crate::zones::zone_local_for(self.board, self.zone.clearance, it.item),
                     (layer, None),
                     &crate::item_ctx(self.board, it.item, it.net).shaped(&it.hull),
@@ -235,7 +235,7 @@ impl Ctx<'_> {
                 let it = &self.items[k];
                 let req = crate::zones::zone_clearance(
                     self.board,
-                    self.zone.net,
+                    self.zone,
                     crate::zones::zone_local_for(self.board, self.zone.clearance, it.item),
                     (layer, None),
                     &crate::item_ctx(self.board, it.item, it.net).shaped(&it.hull),
@@ -309,7 +309,7 @@ impl Ctx<'_> {
             let fp = b.footprints[pad.footprint.idx()].placement;
             if it.net == z.net && z.net != NetId::NONE {
                 // The zone's own pads keep their stored relief geometry.
-                let spec = z.thermal_for(b, p);
+                let spec = z.thermal_for(b, p, layer);
                 let keep = match spec.connection {
                     PadConnection::Solid => None,
                     PadConnection::None => Some(z.clearance.max(clr)),
@@ -414,7 +414,7 @@ impl Ctx<'_> {
                 return false;
             }
             if let ItemRef::Pad(p) = it.item
-                && !self.zone.joins_pad(self.board, p)
+                && !self.zone.joins_pad(self.board, p, layer)
             {
                 return false;
             }
@@ -483,7 +483,7 @@ fn components(
                 continue;
             }
             if let ItemRef::Pad(p) = it.item
-                && !zone.joins_pad(board, p)
+                && !zone.joins_pad(board, p, layer)
             {
                 continue;
             }
@@ -589,7 +589,7 @@ pub fn pour_splits(board: &Board, refill: &Refill) -> Vec<PourSplit> {
                 let zone = &board.zones[zi];
                 let reach = crate::zones::zone_clearance(
                     board,
-                    net,
+                    zone,
                     crate::zones::zone_local_for(board, zone.clearance, it.item),
                     (layer, None),
                     &crate::item_ctx(board, it.item, it.net).shaped(&it.hull),

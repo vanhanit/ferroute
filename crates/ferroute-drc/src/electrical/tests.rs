@@ -11,6 +11,7 @@ fn pour(board: &mut Board, net: NetId, layer: u8, x0: i64, x1: i64) {
     let outline = Polygon::from_rect(Rect::new(pt10(x0 * 10, 0), pt10(x1 * 10, 200)));
     let layer = LayerId(layer);
     board.zones.push(Zone {
+        name: String::new(),
         net,
         layers: ferroute_board::LayerSet::EMPTY.with(layer),
         fills: vec![ZoneFill { layer, polys: vec![outline.clone()] }],
@@ -255,6 +256,39 @@ fn switch_nodes_and_sense_lines_need_no_capacitor() {
     b.header("U1", pt10(100, 100), 0.0, &[sw, sense, gnd]);
     let board = b.build();
     assert!(run(&board).is_empty(), "{:?}", run(&board));
+}
+
+#[test]
+fn pin_types_say_which_pins_draw_from_a_supply() {
+    use ferroute_board::rails::PinKind::{Ground, Power, Signal};
+    // MOTOR is fed by a pin, STAR a ground by its pin; the select line only sounds like both.
+    let (mut b, _) = board();
+    let nets = ["MOTOR", "VBUS_CS_N", "STAR"].map(|n| b.net(n));
+    b.header("U1", pt10(100, 100), 0.0, &nets);
+    b.smd2("C1", pt10(130, 100), 0.0, nets[0], nets[2]);
+    let mut board = b.build();
+    assert!(run(&board).is_empty(), "names say nothing: {:?}", run(&board));
+    for (p, k) in board.pads.iter_mut().zip([Power, Signal, Ground]) {
+        p.pin = Some(k);
+    }
+    assert!(run(&board).is_empty(), "{:?}", run(&board));
+    board.pads.retain(|p| p.pin.is_some());
+    let f = run(&board);
+    assert_eq!((f.len(), f[0].check), (1, Check::Decoupling), "{f:?}");
+    assert!(f[0].message.contains("between MOTOR and ground"), "{}", f[0].message);
+}
+
+#[test]
+fn a_supply_area_among_traces_is_no_reference_plane() {
+    let (mut b, [gnd, v33, a, _]) = board();
+    b.track(pt10(20, 100), pt10(130, 100), 200_000, F, a, Origin::Existing);
+    let mut board = b.build();
+    fast_net(&mut board, a);
+    pour(&mut board, v33, 1, 0, 15);
+    pour(&mut board, gnd, 1, 38, 40);
+    assert_eq!(only(&run(&board), Check::ReferenceGap).len(), 1, "17 of 40 mm: an area");
+    pour(&mut board, v33, 1, 15, 21);
+    assert!(run(&board).is_empty(), "a supply plane: {:?}", run(&board));
 }
 
 #[test]

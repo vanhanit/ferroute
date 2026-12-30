@@ -8,7 +8,7 @@
 use crate::connectivity::CONTACT_TOLERANCE;
 use crate::{BucketGrid, CopperItem, ItemRef, Severity, Violation, ViolationKind};
 use ferroute_board::custom::{ConstraintKind, ItemCtx, ItemType};
-use ferroute_board::{Board, LayerId, LayerSet, NetId};
+use ferroute_board::{Board, LayerId, LayerSet, NetId, Zone};
 use ferroute_geom::polyindex::PolyIndex;
 use ferroute_geom::{Coord, Hull, Polygon, Rect};
 use rayon::prelude::*;
@@ -61,8 +61,8 @@ pub fn obstacle_fills(board: &Board) -> Vec<FillPoly<'_>> {
     f
 }
 
-/// Required gap between copper of net `zone_net` poured on `layer` by a zone whose own
-/// `(connect_pads (clearance ..))` is `zone_local`, and the item `other` (its kind may be
+/// Required gap between the copper `zone` pours on `layer`, where its own
+/// `(connect_pads (clearance ..))` counts as `zone_local`, and the item `other` (its kind may be
 /// unknown: kind-dependent rules then apply conservatively). As KiCad 10
 /// (`DRC_ENGINE::EvalRules`): a custom rule that certainly matches wins outright; otherwise
 /// the zone's own clearance is max'ed with the rules engine value (net classes, pad and
@@ -71,12 +71,13 @@ pub fn obstacle_fills(board: &Board) -> Vec<FillPoly<'_>> {
 #[must_use]
 pub fn zone_clearance(
     board: &Board,
-    zone_net: NetId,
+    zone: &Zone,
     zone_local: Coord,
     (layer, within): (LayerId, Option<Rect>),
     other: &ItemCtx<'_>,
 ) -> Coord {
-    let a = ItemCtx { within, ..ItemCtx::new(zone_net, ItemType::Zone) }.on(layer);
+    let a =
+        ItemCtx { within, ..ItemCtx::new(zone.net, ItemType::Zone) }.named(&zone.name).on(layer);
     let b = other.on(layer);
     let r = board.rules.clearance_for(board, &a, &b);
     if board.rules.clearance_rule_decides(board, &a, &b) { r } else { r.max(zone_local) }
@@ -95,7 +96,8 @@ pub fn zone_local_for(board: &Board, zone_local: Coord, item: ItemRef) -> Coord 
 /// Required gap between fill `f` and an item of net `other` (see [`zone_clearance`]).
 #[must_use]
 pub fn required_clearance(board: &Board, f: &FillPoly<'_>, other: &ItemCtx<'_>) -> Coord {
-    zone_clearance(board, f.net, f.clearance, (f.layer, Some(f.bbox)), other)
+    let zone = &board.zones[f.zone as usize];
+    zone_clearance(board, zone, f.clearance, (f.layer, Some(f.bbox)), other)
 }
 
 /// No pour and copper that asks for nothing by itself owe more than this, a zone's own
@@ -143,7 +145,7 @@ pub fn check_fills(board: &Board, items: &[CopperItem]) -> Vec<Violation> {
     let copper = |f: &FillPoly<'_>, it: &CopperItem| {
         zone_clearance(
             board,
-            f.net,
+            &board.zones[f.zone as usize],
             zone_local_for(board, f.clearance, it.item),
             (f.layer, Some(f.bbox)),
             &crate::item_ctx(board, it.item, it.net).shaped(&it.hull),
@@ -202,6 +204,9 @@ fn too_near(
                     continue;
                 }
                 let overlap = f.index.hull_violates(&it.hull, 0);
+                if !overlap && board.nears_tie_at_pad(f.zone, f.layer, &it.hull, it.net) {
+                    continue;
+                }
                 out.push(Violation {
                     kind: if overlap { ViolationKind::Short } else { ViolationKind::Clearance },
                     a: it.item,
@@ -251,7 +256,7 @@ pub fn fill_links(board: &Board, items: &[CopperItem]) -> Vec<(u32, u32)> {
                 continue;
             }
             if let ItemRef::Pad(p) = it.item
-                && !zone.joins_pad(board, p)
+                && !zone.joins_pad(board, p, f.layer)
             {
                 continue;
             }

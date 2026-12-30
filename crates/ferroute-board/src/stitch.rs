@@ -210,6 +210,7 @@ mod tests {
         b.header("J1", Point::new(mm(30), mm(5)), 0.0, &[v, g]);
         let mut board = b.build();
         board.zones.push(Zone {
+            name: String::new(),
             net: v,
             layers: LayerSet::single(crate::LayerId(1)),
             outline: Polygon::from_rect(Rect::new(Point::ORIGIN, Point::new(mm(40), mm(30)))),

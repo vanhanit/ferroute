@@ -19,6 +19,7 @@ fn board(origin: Origin, walls: &[(i64, i64, i64, i64)]) -> Board {
     let outline = Polygon::from_rect(Rect::new(pt10(5, 5), pt10(295, 195)));
     let layer = LayerId(1);
     board.zones.push(Zone {
+        name: String::new(),
         net: gnd,
         layers: LayerSet::EMPTY.with(layer),
         fills: vec![ZoneFill { layer, polys: vec![outline.clone()] }],

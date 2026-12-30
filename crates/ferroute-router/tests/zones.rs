@@ -23,6 +23,7 @@ fn board(layers: &[u8]) -> Board {
     let mut board = b.build();
     let fill = |l: u8| ZoneFill { layer: LayerId(l), polys: vec![rect(120, 60, 180, 195)] };
     board.zones.push(Zone {
+        name: String::new(),
         net: gnd,
         layers: LayerSet::all(2),
         outline: rect(120, 60, 180, 195),
@@ -95,6 +96,7 @@ fn plane_nets_reach_their_pour_with_dog_bone_vias() {
     let mut board = b.build();
     let poly = rect(30, 30, 270, 170);
     board.zones.push(Zone {
+        name: String::new(),
         net: gnd,
         layers: LayerSet::all(2),
         outline: poly.clone(),
@@ -153,6 +155,7 @@ fn same_net_connections_never_cross_at_an_acute_angle() {
     let mut board = b.build();
     for (net, layer) in [(gnd, LayerId(1)), (vcc, LayerId(2))] {
         board.zones.push(Zone {
+            name: String::new(),
             net,
             layers: LayerSet::single(layer),
             outline: rect(5, 5, 195, 195),
@@ -194,6 +197,7 @@ fn drop_or_signal() -> Board {
     let mut board = b.build();
     let poly = rect(5, 5, 295, 195);
     board.zones.push(Zone {
+        name: String::new(),
         net: gnd,
         layers: LayerSet::single(LayerId(1)),
         outline: poly.clone(),

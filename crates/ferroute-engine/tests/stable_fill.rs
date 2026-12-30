@@ -15,6 +15,7 @@ fn pour(net: NetId, x: [i64; 2], priority: u32) -> Zone {
     let (lo, hi) = (Point::new(mm(x[0]), mm(1)), Point::new(mm(x[1]), mm(19)));
     let poly = Polygon::from_rect(Rect::new(lo, hi));
     Zone {
+        name: String::new(),
         net,
         layers: LayerSet::single(LayerId(1)),
         outline: poly.clone(),

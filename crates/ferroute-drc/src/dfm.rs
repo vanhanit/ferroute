@@ -717,6 +717,7 @@ mod tests {
         let mut board = four_layer(false, false);
         let fill = Polygon::from_rect(Rect::new(Point::ORIGIN, Point::new(mm(20), mm(10))));
         board.zones.push(Zone {
+            name: String::new(),
             net: ferroute_board::NetId(1),
             layers: ferroute_board::LayerSet::single(ferroute_board::LayerId(1)),
             outline: fill.clone(),

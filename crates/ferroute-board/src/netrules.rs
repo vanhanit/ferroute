@@ -178,9 +178,6 @@ pub struct LoopSpec {
     pub max_area_mm2: Option<f64>,
 }
 
-/// Default of [`LoopSpec::weight`].
-const LOOP_WEIGHT: f64 = 0.5;
-
 /// A differential pair (`[[pair]]`): two named nets, or `auto = true` to pair every net
 /// ending in `_P`/`_N`, `+`/`-` or `P`/`N` with its same-stem partner (optionally limited
 /// to `nets` globs on the positive net).
@@ -197,6 +194,11 @@ pub struct PairRule {
     pub n: Option<String>,
     #[serde(default)]
     pub auto: bool,
+    /// `"differential"` (default) or `"kelvin"`: the sense lines of a shunt or sensor, routed
+    /// close to each other and judged by the area between them; only `max_loop_mm2` applies.
+    pub kind: Option<PairKind>,
+    /// With `kind = "kelvin"`: `ferroute check` warns about a larger area (mm²).
+    pub max_loop_mm2: Option<f64>,
     /// Edge-to-edge gap of the coupled sections (mm).
     pub gap_mm: Option<f64>,
     /// Trace width (mm); never below the nets' own rule widths.
@@ -214,6 +216,16 @@ pub struct PairRule {
     /// What to do when the pair cannot meet `max_uncoupled_mm`: `"fail"` (default) leaves
     /// it unrouted and reports it; `"route"` keeps the uncoupled routing and reports it.
     pub uncoupled: Option<UncoupledPolicy>,
+}
+
+/// `[[pair]] kind`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PairKind {
+    #[default]
+    Differential,
+    /// Two sense lines ([`LoopRule`]).
+    Kelvin,
 }
 
 /// `[[pair]] uncoupled`: the fate of a pair over its uncoupled-length limit.
@@ -234,6 +246,7 @@ impl PairRule {
             (self.zdiff_ohm, "zdiff_ohm"),
             (self.max_uncoupled_mm, "max_uncoupled_mm"),
             (self.skew_mm, "skew_mm"),
+            (self.max_loop_mm2, "max_loop_mm2"),
         ] {
             if v.is_some_and(|x| !(x.is_finite() && x > 0.0)) {
                 return Err(RuleError::PairValue { index, field });
@@ -651,7 +664,9 @@ impl RuleSet {
                 (Some(a), Some(b)) if a != b => board.policy.loops.push(LoopRule {
                     a,
                     b,
-                    weight_milli: scaled(l.weight.unwrap_or(LOOP_WEIGHT), 1e3).unwrap_or(u32::MAX),
+                    weight_milli: l.weight.map_or(LoopRule::DEFAULT_WEIGHT_MILLI, |w| {
+                        scaled(w, 1e3).unwrap_or(u32::MAX)
+                    }),
                     max_area_um2: l.max_area_mm2.and_then(|m| scaled(m, 1e6)),
                 }),
                 _ => warnings.push(format!("loop rule {index} matched no two distinct nets")),
@@ -686,6 +701,11 @@ impl RuleSet {
             }
             for (p, n) in found {
                 if board.diff_pairs.iter().any(|d| d.contains(p) || d.contains(n)) {
+                    continue;
+                }
+                if r.kind == Some(PairKind::Kelvin) {
+                    let max_area_um2 = r.max_loop_mm2.and_then(|m| scaled(m, 1e6));
+                    board.policy.loops.push(LoopRule { max_area_um2, ..LoopRule::between(p, n) });
                     continue;
                 }
                 let clearance = board.clearance_between(p, n);
@@ -1183,6 +1203,24 @@ mod tests {
             toml::from_str::<RuleSet>("[[pair]]\nnets = [\"A+\", \"A-\"]\nuncoupled = \"maybe\"\n")
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_kelvin_pair_is_a_loop_with_a_limit() {
+        let mut b = board();
+        let rules: RuleSet = toml::from_str(
+            "[[pair]]\nnets = [\"USB_D+\", \"USB_D-\"]\nkind = \"kelvin\"\nmax_loop_mm2 = 2.5\n",
+        )
+        .expect("parses");
+        rules.apply(&mut b).expect("valid");
+        assert!(b.diff_pairs.is_empty());
+        let l = b.policy.loops[0].clone();
+        assert_eq!((l.weight_milli, l.max_area_um2), (500, Some(2_500_000)));
+        crate::autopair::resolve_auto_pairs(&mut b);
+        assert!(b.auto_pairs.iter().all(|p| !p.contains(l.a)), "nor found by its name");
+        let bad =
+            "[[pair]]\nnets = [\"USB_D+\", \"USB_D-\"]\nkind = \"kelvin\"\nmax_loop_mm2 = 0\n";
+        assert!(toml::from_str::<RuleSet>(bad).expect("parses").apply(&mut b).is_err());
     }
 
     #[test]

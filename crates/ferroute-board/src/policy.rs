@@ -32,6 +32,7 @@
 
 use crate::autopair::{all_pairs, pair_candidates};
 use crate::constraints::{HIGH_SPEED_HZ, current_width};
+pub use crate::rails::{is_ground_name, is_supply_name};
 use crate::{Board, LayerId, LayerSet, NetId};
 use ferroute_geom::Coord;
 use serde::{Deserialize, Serialize};
@@ -112,6 +113,15 @@ pub struct LoopRule {
 }
 
 impl LoopRule {
+    /// Price of a rule that names none, in thousandths of a trace's length per mm.
+    pub const DEFAULT_WEIGHT_MILLI: u32 = 500;
+
+    /// The loop of two nets, at the default price and without a limit.
+    #[must_use]
+    pub const fn between(a: NetId, b: NetId) -> Self {
+        Self { a, b, weight_milli: Self::DEFAULT_WEIGHT_MILLI, max_area_um2: None }
+    }
+
     /// The other net of the loop `net` is in.
     #[must_use]
     pub fn partner(&self, net: NetId) -> Option<NetId> {
@@ -144,32 +154,6 @@ pub struct PlaneLayer {
     pub kind: NetKind,
     /// Fraction of the board outline area covered by the net's zones (reporting only).
     pub coverage: f64,
-}
-
-/// Last path component of a hierarchical net name, upper-cased.
-fn base_upper(name: &str) -> String {
-    name.rsplit('/').next().unwrap_or(name).to_ascii_uppercase()
-}
-
-fn tokens(up: &str) -> impl Iterator<Item = &str> {
-    up.split(|c: char| !c.is_ascii_alphanumeric()).filter(|t| !t.is_empty())
-}
-
-/// Ground-like name: `GND*`, `AGND`/`DGND`/`PGND`/…, `VSS*`.
-#[must_use]
-pub fn is_ground_name(name: &str) -> bool {
-    let up = base_upper(name);
-    up.starts_with("GND") || up.starts_with("VSS") || (up.ends_with("GND") && up.len() <= 5)
-}
-
-/// Supply-like name: a `VCC*`, `VDD*` or `VBUS*` token, `+…V…`, or an `SW` (switch node) token.
-#[must_use]
-pub fn is_supply_name(name: &str) -> bool {
-    let up = base_upper(name);
-    (up.starts_with('+') && up.contains('V'))
-        || tokens(&up).any(|t| {
-            t.starts_with("VCC") || t.starts_with("VDD") || t.starts_with("VBUS") || t == "SW"
-        })
 }
 
 /// Ground or power: by name, else the net with the most pads is taken as ground.
@@ -339,7 +323,7 @@ pub fn name_hint(name: &str) -> Option<&'static str> {
     if is_supply_name(name) || is_ground_name(name) {
         return None;
     }
-    let up = base_upper(name);
+    let up = crate::rails::base_upper(name);
     let dpm = ["D+", "D-", "DP", "DM"].iter().any(|s| up.ends_with(s));
     if up.contains("MHZ") {
         Some("*MHz*")
@@ -365,7 +349,7 @@ fn looks_high_speed(name: &str) -> Option<&'static str> {
     if let Some(h) = name_hint(name) {
         return Some(h);
     }
-    let up = base_upper(name);
+    let up = crate::rails::base_upper(name);
     if up.starts_with("USB") {
         Some("USB*")
     } else if up.ends_with("D+") || up.ends_with("D-") {
@@ -539,6 +523,7 @@ mod tests {
 
     fn zone(net: NetId, layer: u8, w: i64, h: i64) -> Zone {
         Zone {
+            name: String::new(),
             net,
             layers: LayerSet::single(LayerId(layer)),
             outline: Polygon::from_rect(Rect::new(Point::ORIGIN, Point::new(mm(w), mm(h)))),

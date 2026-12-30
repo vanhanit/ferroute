@@ -748,8 +748,10 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
     for n in &res.rule_notes {
         out(&format!("rules: {n}"));
     }
-    let quality = ferroute_drc::quality::summary(&res.board_after);
+    let places = ferroute_drc::quality::places(&res.board_after);
+    let quality = ferroute_drc::quality::QualitySummary::of(&places);
     out(&super::quality_line(&quality));
+    super::loose_end_lines(&res.board_after).iter().for_each(|l| out(l));
     let issues: Vec<String> =
         res.constraint_issues.iter().map(|i| i.describe(&res.board_after)).collect();
     for i in &issues {
@@ -776,6 +778,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
             "lns_rounds_run": res.rounds, "via_in_pad": via_in_pad_count, "test_pad_vias": test_pad_vias,
             "via_kinds": via_kinds_json(&kinds),
             "rule_notes": res.rule_notes, "rule_issues": issues, "quality": quality,
+            "quality_places": super::places_json(&res.board_after, &places),
             "teardrops": teardrops.then_some(teardrop_nodes), "dfm_issues": dfm,
             "ripup": (!rip.scope.is_none()).then_some(&rip.report),
             "drc": { "violations": res.drc.violations.len(), "connectivity": res.drc.connectivity },

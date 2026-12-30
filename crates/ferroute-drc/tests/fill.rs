@@ -17,6 +17,7 @@ fn rect(x0: i64, y0: i64, x1: i64, y1: i64) -> Polygon {
 
 fn zone(net: NetId, outline: Polygon) -> Zone {
     Zone {
+        name: String::new(),
         net,
         layers: LayerSet::single(LayerId(0)),
         fills: vec![ZoneFill { layer: LayerId(0), polys: vec![outline.clone()] }],

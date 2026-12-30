@@ -101,8 +101,8 @@ fn zone_connect_and_thermal_overrides_are_parsed() {
     let z = &b.zones[0];
     assert_eq!((z.thermal_gap, z.thermal_bridge_width), (mm(0.6), mm(0.7)));
     // Resolution: pad > footprint > zone.
-    let t1 = z.thermal_for(&b, ferroute_board::PadId(0));
-    let t2 = z.thermal_for(&b, ferroute_board::PadId(1));
+    let t1 = z.thermal_for(&b, ferroute_board::PadId(0), ferroute_board::LayerId(0));
+    let t2 = z.thermal_for(&b, ferroute_board::PadId(1), ferroute_board::LayerId(0));
     assert_eq!((t1.connection, t1.gap, t1.bridge_width), (P::Solid, mm(0.2), mm(0.25)));
     assert_eq!((t2.connection, t2.gap, t2.bridge_width), (P::Solid, mm(0.3), mm(0.4)));
 }

@@ -52,3 +52,19 @@ fn check_fails_only_on_the_group_asked_for() {
     let code = |on: &str| ferroute(&["check", DEMO, "--fail-on", on]).0.status.code();
     assert_eq!((code("never"), code("error"), code("warning")), (Some(0), Some(0), Some(1)));
 }
+
+#[test]
+fn quality_defects_are_listed_with_their_places() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let json = dir.path().join("c.json");
+    let board = "testdata/boards/pour_gnd.kicad_pcb";
+    let (_, text) = ferroute(&["check", board, "--json", json.to_str().expect("utf-8")]);
+    let line = text.lines().find(|l| l.starts_with("  loose-end: ")).expect("two given ends");
+    assert!(line.contains(" on F.Cu at (") || line.contains(" on B.Cu at ("), "{line}");
+    let v: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&json).expect("json")).expect("valid");
+    let places = v["quality_places"].as_array().expect("places");
+    let ends = places.iter().filter(|p| p["kind"] == "loose-end");
+    assert_eq!(ends.count() as u64, v["quality"]["loose_ends"].as_u64().expect("count"));
+    assert!(places.iter().all(|p| p["x_mm"].is_f64() && p["net"].is_string()));
+}

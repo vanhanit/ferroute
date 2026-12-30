@@ -9,6 +9,7 @@ use crate::pad::{build_shape, offset_shape, shape_offset};
 use crate::sexpr::SExpr;
 use crate::util::{circumscribed_polygon, float, mm, same_angle};
 use ferroute_board::constraints::{Dielectric, Stackup};
+use ferroute_board::rails::PinKind;
 use ferroute_board::regions::{MaskOpening, NamedArea, PartCopper};
 use ferroute_board::{
     ArcTrack, Board, Drill, Footprint, FootprintId, IslandRemoval, Keepout, LayerId, LayerSet,
@@ -185,10 +186,12 @@ impl Reader {
         let ends =
             LayerSet::single(LayerId(0)).with(LayerId(u8::try_from(last).unwrap_or_default()));
         let rings = self.rings_of(node, ends);
+        let text = |k: &str| node.child(k).and_then(|n| n.atom(1)).unwrap_or("");
         Ok(Pad {
             footprint: fp,
             number,
             net,
+            pin: PinKind::of(text("pintype"), text("pinfunction")),
             local_pos,
             local_rot,
             shape,
@@ -283,6 +286,7 @@ impl Reader {
                 cutouts.push(ring);
             }
         }
+        let name = node.child("name").and_then(|n| n.atom(1)).unwrap_or("").to_owned();
         let net = self.net_of(node);
         let connect = node.child("connect_pads");
         let pad_connection = match connect.and_then(|c| c.atom(1)) {
@@ -342,6 +346,7 @@ impl Reader {
             None => Zone::DEFAULT_THERMAL_BRIDGE_WIDTH,
         };
         let zone = Zone {
+            name,
             net,
             layers,
             outline,
@@ -394,6 +399,7 @@ impl Reader {
         let outline = polys.iter().max_by_key(|p| p.area2().abs()).cloned().unwrap_or_default();
         let fills = layers.iter().map(|layer| ZoneFill { layer, polys: polys.clone() }).collect();
         self.fixed_zones.push(Zone {
+            name: String::new(),
             net,
             layers,
             outline,
@@ -486,6 +492,7 @@ impl Reader {
 
         // Courtyard (any side) and Edge.Cuts shapes inside the footprint.
         let mut court: Vec<Point> = Vec::new();
+        let mut drawn = Vec::new();
         let mut court_edges = [Some(Vec::new()), Some(Vec::new())];
         let first_graphic = self.fixed_zones.len();
         for g in node.items().unwrap_or(&[]).iter().skip(1) {
@@ -497,6 +504,7 @@ impl Reader {
             match layer {
                 "F.CrtYd" | "B.CrtYd" => {
                     collect_courtyard(g, &mut court)?;
+                    drawn.push(Drawn::of(g, layer == "B.CrtYd")?);
                     straight_edges(g, &mut court_edges[usize::from(layer == "B.CrtYd")])?;
                 }
                 "Edge.Cuts" => {
@@ -513,8 +521,16 @@ impl Reader {
         }
         let has_courtyard = court.len() >= 3;
         let ring = drawn_ring(&court_edges).filter(|_| has_courtyard);
+        let (courtyard_parts, parts_exact) = if ring.is_none() && has_courtyard {
+            separate_rings(drawn)
+        } else {
+            (Vec::new(), true)
+        };
         let courtyard_exact = has_courtyard
-            && (ring.is_some() || traces_hull(&Polygon::new(convex_hull(&court)), &court_edges));
+            && parts_exact
+            && (ring.is_some()
+                || !courtyard_parts.is_empty()
+                || traces_hull(&Polygon::new(convex_hull(&court)), &court_edges));
         let courtyard_local = if let Some(ring) = ring {
             ring
         } else if has_courtyard {
@@ -547,6 +563,7 @@ impl Reader {
             locked,
             mobility: if locked { Mobility::Locked } else { Mobility::Fixed },
             courtyard_local,
+            courtyard_parts,
             has_courtyard,
             courtyard_exact,
             pads: pad_ids,
@@ -818,6 +835,67 @@ fn drawn_ring(sides: &[Option<Vec<(Point, Point)>>; 2]) -> Option<Polygon> {
     (left.is_empty() && (3..=200).contains(&n) && ring.area2() != 0 && simple).then_some(ring)
 }
 
+/// One courtyard graphic.
+struct Drawn {
+    back: bool,
+    /// A superset of the shape.
+    points: Vec<Point>,
+    /// Its edges, unless some are curved.
+    edges: Option<Vec<(Point, Point)>>,
+    /// The two ends of a graphic that is no closed shape by itself.
+    ends: Option<[Point; 2]>,
+}
+
+impl Drawn {
+    fn of(g: &SExpr, back: bool) -> Result<Self, KicadError> {
+        let (mut points, mut edges) = (Vec::new(), Some(Vec::new()));
+        collect_courtyard(g, &mut points)?;
+        straight_edges(g, &mut edges)?;
+        let ends = match parse_gfx(g)? {
+            Some(Gfx::Line(a, b) | Gfx::Arc(a, _, b)) => Some([a, b]),
+            Some(Gfx::Curve(c)) => Some([c[0], c[3]]),
+            _ => None,
+        };
+        Ok(Self { back, points, edges, ends })
+    }
+
+    /// Whether the outlines of the two go on into each other.
+    fn meets(&self, o: &Self) -> bool {
+        let (Some(a), Some(b)) = (self.ends, o.ends) else { return false };
+        #[allow(clippy::cast_precision_loss)]
+        let near = |p: Point, q: Point| p.dist(q) <= COURTYARD_GAP_NM as f64;
+        self.back == o.back && a.iter().any(|&p| b.iter().any(|&q| near(p, q)))
+    }
+}
+
+/// The rings of a courtyard drawn as more than one, and whether all of them are exactly what
+/// was drawn. Rings inside others count as part of them. Empty where there is only one.
+fn separate_rings(mut left: Vec<Drawn>) -> (Vec<Polygon>, bool) {
+    let (mut out, mut exact): (Vec<Polygon>, bool) = (Vec::new(), true);
+    while let Some(first) = left.pop() {
+        let mut group = vec![first];
+        while let Some(k) = left.iter().position(|d| group.iter().any(|g| g.meets(d))) {
+            group.push(left.remove(k));
+        }
+        let points: Vec<Point> = group.iter().flat_map(|d| d.points.iter().copied()).collect();
+        if points.len() < 3 {
+            continue;
+        }
+        let edges: Option<Vec<_>> = group.into_iter().map(|d| d.edges).collect();
+        let ring = drawn_ring(&[edges.map(|v| v.concat()), Some(Vec::new())]);
+        exact &= ring.is_some();
+        out.push(ring.unwrap_or_else(|| Polygon::new(convex_hull(&points))));
+    }
+    out.reverse();
+    for k in (0..out.len()).rev() {
+        let inside = |o: &Polygon| out[k].pts.iter().all(|&p| o.contains(p));
+        if (0..out.len()).any(|j| j != k && inside(&out[j])) {
+            out.remove(k);
+        }
+    }
+    if out.len() > 1 { (out, exact) } else { (Vec::new(), true) }
+}
+
 /// Points of a courtyard graphic (a superset of the drawn shape).
 fn collect_courtyard(g: &SExpr, out: &mut Vec<Point>) -> Result<(), KicadError> {
     match parse_gfx(g)? {
@@ -826,12 +904,12 @@ fn collect_courtyard(g: &SExpr, out: &mut Vec<Point>) -> Result<(), KicadError> 
         Some(Gfx::Poly(v)) => out.extend(v),
         Some(Gfx::Circle(c, e)) => {
             #[allow(clippy::cast_precision_loss)]
-            out.extend(circumscribed_polygon(c.x as f64, c.y as f64, c.dist(e), 16));
+            out.extend(circumscribed_polygon(c.x as f64, c.y as f64, c.dist(e), 64));
         }
         Some(Gfx::Arc(s, m, e)) => out.extend(crate::outline::flatten_arc(s, m, e, 0.0).0),
         Some(Gfx::ArcLegacy(c, s)) => {
             #[allow(clippy::cast_precision_loss)]
-            out.extend(circumscribed_polygon(c.x as f64, c.y as f64, c.dist(s), 16));
+            out.extend(circumscribed_polygon(c.x as f64, c.y as f64, c.dist(s), 64));
         }
         Some(Gfx::Curve(c)) => out.extend(c),
         None => {}

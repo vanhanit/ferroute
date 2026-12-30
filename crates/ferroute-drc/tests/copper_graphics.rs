@@ -16,6 +16,7 @@ fn rect(x0: i64, y0: i64, x1: i64, y1: i64) -> Polygon {
 fn logo(net: NetId) -> Zone {
     let poly = rect(100, 80, 160, 120);
     Zone {
+        name: String::new(),
         net,
         layers: LayerSet::single(LayerId(0)),
         outline: poly.clone(),

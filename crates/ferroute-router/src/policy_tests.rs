@@ -20,6 +20,7 @@ pub(crate) fn zone(net: NetId, layer: u8, w: i64, h: i64, fill: bool) -> Zone {
         Point::new(mm(w) - 300_000, mm(h) - 300_000),
     ));
     Zone {
+        name: String::new(),
         net,
         layers: LayerSet::single(LayerId(layer)),
         outline,

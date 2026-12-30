@@ -72,6 +72,7 @@ fn rich_board() -> Board {
         footprint: j1,
         number: String::new(),
         net: ferroute_board::NetId::NONE,
+        pin: None,
         local_pos: Point::new(mm(3.0), mm(-1.0)),
         local_rot: Angle::ZERO,
         shape: PadShape::Circle { diameter: mm(2.2) },
@@ -273,6 +274,7 @@ fn copper_zones_with_fills_round_trip() {
         Point::new(mm(101.0), mm(119.0)),
     ]);
     b.zones.push(Zone {
+        name: String::new(),
         net,
         layers: LayerSet::single(LayerId(1)),
         outline: outline.clone(),

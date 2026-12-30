@@ -1239,6 +1239,7 @@ mod tests {
             layers: board.all_layers(),
             items: ferroute_board::regions::DisallowItems { tracks: true, ..Default::default() },
             nets: None,
+            parts: None,
             owner: None,
             routing_only: false,
         }];

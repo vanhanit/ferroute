@@ -26,7 +26,11 @@ const PRO: &str = r#"{ "net_settings": {
 }}"#;
 
 fn board(pro: Option<&str>, dru: Option<&str>) -> ferroute_board::Board {
-    let opts = ReadOptions { project_json: pro.map(str::to_owned), dru: dru.map(str::to_owned) };
+    let opts = ReadOptions {
+        project_json: pro.map(str::to_owned),
+        dru: dru.map(str::to_owned),
+        ..ReadOptions::default()
+    };
     read_board(BOARD, &opts).unwrap().board
 }
 

@@ -25,6 +25,7 @@ fn board() -> (Board, NetId, NetId) {
     b.smd2("R3", pt10(100, 50), 0.0, a, bn);
     let mut board = b.build();
     board.zones.push(Zone {
+        name: String::new(),
         net: gnd,
         layers: LayerSet::single(LayerId(0)),
         outline: rect(20, 120, 280, 180),

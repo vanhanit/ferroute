@@ -3,7 +3,7 @@
 //! electrical rules of its nets, and electrical best practice.
 
 use super::route::parse_rules;
-use super::{item_label, load, out, quality_line, render_opts};
+use super::{item_label, load_for_check, out, quality_line, render_opts};
 use anyhow::{Context, Result};
 use ferroute_board::{Board, autopair, constraints, policy};
 use ferroute_drc::electrical::{AuditConfig, Level, audit};
@@ -79,7 +79,8 @@ impl Entry {
 
 /// Executes `ferroute check`.
 pub fn run(a: &CheckArgs) -> Result<ExitCode> {
-    let mut board = load(&a.board)?.board;
+    let read = load_for_check(&a.board)?;
+    let (mut board, unclear) = (read.board, read.unclear_rules);
     if let Some(path) = &a.rules {
         let text =
             std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
@@ -89,8 +90,8 @@ pub fn run(a: &CheckArgs) -> Result<ExitCode> {
         }
     }
     // The same rule resolution as before routing.
-    autopair::resolve_auto_pairs(&mut board);
-    let mut rule_notes = constraints::resolve(&mut board);
+    let mut rule_notes = autopair::resolve_auto_pairs(&mut board);
+    rule_notes.extend(constraints::resolve(&mut board));
     rule_notes.extend(policy::rule_notes(&board));
 
     let drc = check(&board, &DrcConfig::default());
@@ -110,15 +111,21 @@ pub fn run(a: &CheckArgs) -> Result<ExitCode> {
     ] {
         print_group(&entries, g, title);
     }
-    let q = quality::summary(&board);
+    for r in &unclear {
+        out(&format!("not checked: custom rule '{r}' (its condition is only partly understood)"));
+    }
+    let places = quality::places(&board);
+    let q = quality::QualitySummary::of(&places);
     out(&quality_line(&q));
+    super::place_lines(&board, &places).iter().for_each(|l| out(l));
 
     if let Some(p) = &a.json {
         let v = serde_json::json!({
             "errors": errors, "warnings": warnings, "notes": notes,
             "completion": drc.connectivity.completion(),
             "unrouted": drc.connectivity.connections_missing,
-            "findings": entries, "rule_notes": rule_notes, "quality": q,
+            "findings": entries, "rule_notes": rule_notes, "rules_not_checked": unclear, "quality": q,
+            "quality_places": super::places_json(&board, &places),
         });
         std::fs::write(p, serde_json::to_string_pretty(&v)?)
             .with_context(|| format!("writing {}", p.display()))?;
@@ -184,7 +191,9 @@ fn findings(board: &Board, drc: &ferroute_drc::DrcReport) -> Vec<Entry> {
     for x in &broken {
         let group = if x.severity == Severity::Warning { Group::Warning } else { Group::Error };
         let b = x.b.map_or_else(String::new, |b| format!(" and {}", described(board, b)));
-        let measured = if x.required > 0 {
+        let measured = if x.kind == ViolationKind::StarvedThermal {
+            format!(": {:.0} thermal spoke(s) reach the pour, {} needed", x.actual, x.required)
+        } else if x.required > 0 {
             format!(": {:.4} mm, {:.4} mm needed", x.actual / 1e6, nm_to_mm(x.required))
         } else {
             String::new()

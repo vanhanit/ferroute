@@ -13,6 +13,7 @@ fn plane(net: NetId, layer: u8) -> Zone {
     let layer = LayerId(layer);
     let outline = Polygon::from_rect(Rect::new(pt10(5, 5), pt10(295, 195)));
     Zone {
+        name: String::new(),
         net,
         layers: LayerSet::EMPTY.with(layer),
         fills: vec![ZoneFill { layer, polys: vec![outline.clone()] }],

@@ -500,6 +500,7 @@ mod tests {
     fn zones_pads_footprints_are_untouched() {
         let mut b = sample();
         b.zones.push(Zone {
+            name: String::new(),
             net: NetId(1),
             layers: LayerSet::single(crate::LayerId(0)),
             outline: Polygon::default(),
@@ -587,6 +588,7 @@ mod tests {
         b.track(pt10(10, 60), pt10(100, 60), 200_000, 0, sig, Origin::Existing);
         let mut b = b.build();
         b.zones.push(Zone {
+            name: String::new(),
             net: gnd,
             layers: LayerSet::single(crate::LayerId(1)),
             outline: Polygon::default(),

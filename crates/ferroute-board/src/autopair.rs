@@ -15,6 +15,7 @@
 
 use crate::custom::Severity;
 use crate::pairs::DiffPair;
+use crate::policy::LoopRule;
 use crate::{Board, NetId};
 use ferroute_geom::Coord;
 use ferroute_geom::units::nm_to_mm;
@@ -120,7 +121,7 @@ pub fn resolve_auto_pairs(board: &mut Board) -> Vec<String> {
         return Vec::new();
     }
     let counts = crate::policy::pad_counts(board);
-    let mut found = Vec::new();
+    let (mut found, mut notes) = (Vec::new(), Vec::new());
     for c in pair_candidates(board) {
         if board.diff_pairs.iter().any(|d| d.contains(c.p) || d.contains(c.n)) {
             continue;
@@ -131,6 +132,14 @@ pub fn resolve_auto_pairs(board: &mut Board) -> Vec<String> {
         // A real pair runs between the same parts (D_P to R1 and D_N to R2 share a name
         // stem but are no pair).
         if !same_parts(board, c.p, c.n) {
+            continue;
+        }
+        let known = board.policy.loops.iter().any(|l| l.partner(c.p) == Some(c.n));
+        if known || is_sense_pair(board, c) {
+            if !known {
+                notes.push(kelvin_note(board, c));
+                board.policy.loops.push(LoopRule::between(c.p, c.n));
+            }
             continue;
         }
         let (width, gap, _) = pair_defaults(board, c.p, c.n);
@@ -151,7 +160,28 @@ pub fn resolve_auto_pairs(board: &mut Board) -> Vec<String> {
         });
     }
     board.auto_pairs = found;
-    auto_pair_notes(board)
+    notes.extend(auto_pair_notes(board));
+    notes
+}
+
+/// Whether the names say that the pair senses a voltage (a shunt's Kelvin lines): slow and
+/// apart from any impedance, it only must enclose little area.
+fn is_sense_pair(board: &Board, c: PairCandidate) -> bool {
+    let up = board.nets[c.p.idx()].name.to_ascii_uppercase();
+    let base = up.rsplit('/').next().unwrap_or("");
+    base.split(|c: char| !c.is_ascii_alphanumeric()).any(|t| {
+        ["SNS", "SENSE", "SEN", "ISNS", "ISENSE", "VSNS", "VSENSE", "SHUNT", "KELVIN"].contains(&t)
+    })
+}
+
+fn kelvin_note(board: &Board, c: PairCandidate) -> String {
+    let name = |n: NetId| board.nets[n.idx()].name.as_str();
+    format!(
+        "{} and {}: taken as the Kelvin pair of a sensor or shunt: judged by the area of its loop, not \
+         as a differential pair (`[[pair]] kind` says otherwise)",
+        name(c.p),
+        name(c.n)
+    )
 }
 
 /// The smaller of two optional limits (`None` = unlimited).
@@ -227,6 +257,18 @@ mod tests {
         b.header("JA", Point::new(mm(5), mm(5)), 0.0, &a);
         b.header("JB", Point::new(mm(40), mm(5)), 0.0, &z);
         b.build()
+    }
+
+    #[test]
+    fn the_sense_lines_of_a_shunt_are_no_differential_pair() {
+        let mut b = board(&["/line_A/SNS_P", "/line_A/SNS_N", "ISENSE+", "ISENSE-", "D+", "D-"]);
+        let notes = resolve_auto_pairs(&mut b);
+        assert_eq!(b.auto_pairs.iter().map(|p| p.name(&b)).collect::<Vec<_>>(), ["D+/D-"]);
+        assert_eq!(b.policy.loops.len(), 2);
+        assert!(notes[0].starts_with("/line_A/SNS_P and /line_A/SNS_N: "), "{}", notes[0]);
+        // Known loops are not added again.
+        resolve_auto_pairs(&mut b);
+        assert_eq!(b.policy.loops.len(), 2);
     }
 
     #[test]

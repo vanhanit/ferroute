@@ -41,6 +41,7 @@ fn test_board() -> Board {
             Point::new(-1_500_000, -2_500_000),
             Point::new(1_500_000, 2_500_000),
         )),
+        courtyard_parts: Vec::new(),
         has_courtyard: true,
         courtyard_exact: true,
         pads: vec![PadId(0), PadId(1), PadId(2)],
@@ -53,6 +54,7 @@ fn test_board() -> Board {
         footprint: FootprintId(0),
         number: String::new(),
         net,
+        pin: None,
         local_pos: Point::new(x, 0),
         local_rot: Angle::ZERO,
         shape: PadShape::RoundRect { w: 800_000, h: 950_000, radius: 200_000 },
@@ -70,6 +72,7 @@ fn test_board() -> Board {
         footprint: FootprintId(0),
         number: "3".into(),
         net: NetId(1),
+        pin: None,
         local_pos: Point::new(0, 2_000_000),
         local_rot: Angle::ZERO,
         shape: PadShape::Circle { diameter: 1_600_000 },
@@ -362,6 +365,7 @@ fn boards_without_arcs_have_no_arc_paths_and_arcs_extend_bbox() {
 /// A zone on net 1 covering the test board's outline.
 fn zone_with(fills: Vec<ZoneFill>) -> Zone {
     Zone {
+        name: String::new(),
         net: NetId(1),
         layers: LayerSet::single(LayerId(0)),
         outline: Polygon::from_rect(Rect::new(

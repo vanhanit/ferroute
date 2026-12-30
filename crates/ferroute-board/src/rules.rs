@@ -110,6 +110,9 @@ pub struct DesignRules {
     /// `disallow` rules ([`crate::regions::compile_disallow`] applies them).
     #[serde(default)]
     pub disallow: Vec<crate::regions::DisallowRule>,
+    /// Rules about how pads join pours.
+    #[serde(default)]
+    pub pours: Vec<crate::pourrules::PourRule>,
     /// Classes made by [`crate::constraints::resolve`] → the class each came from.
     #[serde(default)]
     pub derived_from: std::collections::BTreeMap<u16, u16>,
@@ -149,6 +152,7 @@ impl Default for DesignRules {
             min_microvia_drill: default_min_microvia_drill(),
             custom: Vec::new(),
             disallow: Vec::new(),
+            pours: Vec::new(),
             derived_from: std::collections::BTreeMap::new(),
             closer: std::collections::BTreeMap::new(),
             min_resolved_spokes: default_min_resolved_spokes(),

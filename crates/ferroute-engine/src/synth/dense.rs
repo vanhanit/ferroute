@@ -151,6 +151,7 @@ fn add_plane(board: &mut Board, net: NetId, layer: u8) {
     let outline = Polygon::from_rect(r);
     let l = LayerId(layer);
     board.zones.push(Zone {
+        name: String::new(),
         net,
         layers: LayerSet::single(l),
         outline: outline.clone(),

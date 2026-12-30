@@ -9,6 +9,7 @@ fn plane(board: &mut Board, net: NetId, layer: u8) {
     let outline = Polygon::from_rect(Rect::new(pt10(5, 5), pt10(395, 195)));
     let layer = LayerId(layer);
     board.zones.push(Zone {
+        name: String::new(),
         net,
         layers: LayerSet::EMPTY.with(layer),
         fills: vec![ZoneFill { layer, polys: vec![outline.clone()] }],

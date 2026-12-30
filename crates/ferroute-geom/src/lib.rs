@@ -320,6 +320,24 @@ pub struct Segment {
 }
 
 impl Segment {
+    /// The point of the segment nearest to `p`, to the nanometre.
+    #[must_use]
+    pub fn nearest_to(self, p: Point) -> Point {
+        let d = self.b - self.a;
+        let (along, all) = ((p - self.a).dot(d), d.dot(d));
+        if along <= 0 {
+            return self.a;
+        }
+        if along >= all {
+            return self.b;
+        }
+        let at = |v: Coord| {
+            let n = i128::from(v) * along;
+            Coord::try_from((n + n.signum() * all / 2) / all).unwrap_or(0)
+        };
+        self.a + Point::new(at(d.x), at(d.y))
+    }
+
     #[must_use]
     pub const fn new(a: Point, b: Point) -> Self {
         Self { a, b }
@@ -716,6 +734,16 @@ impl Polygon {
         let n = self.pts.len();
         (0..if n >= 2 { n } else { 0 })
             .map(move |i| Segment::new(self.pts[i], self.pts[(i + 1) % n]))
+    }
+
+    /// The point of the boundary nearest to `h`, to the nanometre (of two shapes apart, the
+    /// closest points include a corner of one).
+    #[must_use]
+    pub fn nearest_to(&self, h: &Hull) -> Option<Point> {
+        let on_edges = |p: &Point| self.edges().map(|e| e.nearest_to(*p)).collect::<Vec<_>>();
+        let gap = |p: Point| h.distance(&Hull::disk(p, 0));
+        let all = h.pts.iter().flat_map(on_edges).chain(self.pts.iter().copied());
+        all.min_by(|&a, &b| gap(a).total_cmp(&gap(b)))
     }
 
     /// Exact point-in-polygon (crossing number). Points on the boundary count as inside.

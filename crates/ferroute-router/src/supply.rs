@@ -72,6 +72,7 @@ pub fn areas(board: &Board, refilled: &[bool]) -> Vec<Zone> {
             }
             let rank = nets.iter().position(|&n| n == net).unwrap_or(0);
             out.push(Zone {
+                name: String::new(),
                 net,
                 layers: LayerSet::single(layer),
                 fills: vec![ZoneFill { layer, polys: vec![outline.clone()] }],

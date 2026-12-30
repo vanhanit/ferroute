@@ -23,6 +23,7 @@ fn board(connect: PadConnection) -> (Board, NetId, NetId, NetId) {
     b.smd2("R3", pt10(100, 50), 0.0, a, bn);
     let mut board = b.build();
     board.zones.push(Zone {
+        name: String::new(),
         net: gnd,
         layers: LayerSet::single(LayerId(0)),
         outline: rect(20, 120, 280, 180),
@@ -195,7 +196,8 @@ fn thru_hole_only_is_about_reliefs_and_joins_smd_pads_solidly() {
     let (mut board, ..) = board(PadConnection::ThruHoleOnly);
     assert_eq!(check(&board, &DrcConfig::default()).connectivity.connections_missing, 0);
     let pad = ferroute_board::PadId(0);
-    let connection = |b: &ferroute_board::Board| b.zones[0].thermal_for(b, pad).connection;
+    let connection =
+        |b: &ferroute_board::Board| b.zones[0].thermal_for(b, pad, LayerId(0)).connection;
     assert_eq!(connection(&board), PadConnection::Solid);
     board.pads[0].drill = Some(ferroute_board::Drill::round(300_000, true));
     assert_eq!(connection(&board), PadConnection::ThermalRelief);

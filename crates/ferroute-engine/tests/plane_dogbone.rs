@@ -55,6 +55,7 @@ fn small_bga() -> Board {
     let mut board = b.build();
     let poly = Polygon::from_rect(Rect::new(Point::new(mm(1), mm(1)), Point::new(mm(15), mm(15))));
     board.zones.push(Zone {
+        name: String::new(),
         net: gnd,
         layers: LayerSet::single(LayerId(1)),
         outline: poly.clone(),
@@ -170,6 +171,7 @@ fn pad_beside_a_cutout() -> Board {
     let cut = Polygon::from_rect(Rect::new(Point::new(mm(1), mm(1)), Point::new(mm(9), mm(19))));
     let fill = Polygon::from_rect(Rect::new(Point::new(mm(9), mm(1)), Point::new(mm(29), mm(19))));
     board.zones.push(Zone {
+        name: String::new(),
         net: gnd,
         layers: LayerSet::single(LayerId(1)),
         outline,

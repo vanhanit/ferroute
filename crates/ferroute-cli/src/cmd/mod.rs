@@ -10,9 +10,9 @@ pub mod render;
 pub mod route;
 
 use anyhow::{Context, Result};
-use ferroute_board::Board;
+use ferroute_board::{Board, Origin};
 use ferroute_drc::{DrcReport, ItemRef, dfm::DfmIssue};
-use ferroute_kicad::{KicadBoard, read_board_file};
+use ferroute_kicad::{KicadBoard, KicadError, read_board_file, read_board_file_for_check};
 use ferroute_render::{Marker, RenderOptions};
 use std::io::Write;
 use std::path::Path;
@@ -20,7 +20,16 @@ use std::process::ExitCode;
 
 /// Loads a board file (and its sibling `.kicad_pro`), printing reader warnings.
 pub fn load(path: &Path) -> Result<KicadBoard> {
-    let kb = read_board_file(path).with_context(|| format!("reading {}", path.display()))?;
+    warned(path, read_board_file(path))
+}
+
+/// [`load`] for a verdict: rules that are only partly understood are left out.
+pub fn load_for_check(path: &Path) -> Result<KicadBoard> {
+    warned(path, read_board_file_for_check(path))
+}
+
+fn warned(path: &Path, read: Result<KicadBoard, KicadError>) -> Result<KicadBoard> {
+    let kb = read.with_context(|| format!("reading {}", path.display()))?;
     for w in counted(&kb.warnings) {
         tracing::warn!("{}: {w}", path.display());
     }
@@ -181,7 +190,7 @@ pub fn loose_line(board: &ferroute_board::Board) -> Option<String> {
 #[must_use]
 pub fn quality_line(q: &ferroute_drc::quality::QualitySummary) -> String {
     format!(
-        "quality: acute {} right {} sliver {} near-pad-bend {} pad-wrap {} via-jog {} self-loop {} self-overlap {} s-jog {} excess-turn {} detour {}/{} (mild/severe) pad-hook {}",
+        "quality: acute {} right {} sliver {} near-pad-bend {} pad-wrap {} via-jog {} self-loop {} self-overlap {} s-jog {} excess-turn {} detour {}/{} (mild/severe) pad-hook {} loose-end {}",
         q.acute_angles,
         q.right_angles,
         q.slivers,
@@ -194,8 +203,74 @@ pub fn quality_line(q: &ferroute_drc::quality::QualitySummary) -> String {
         q.excess_turning,
         q.detour_mild,
         q.detour_severe,
-        q.pad_hooks
+        q.pad_hooks,
+        q.loose_ends
     )
+}
+
+/// Places of a kind that the console names; the JSON report lists every one.
+const PLACES_SHOWN: usize = 3;
+
+/// One line per kind of routing defect: where the first ones are.
+#[must_use]
+pub fn place_lines(board: &Board, places: &[ferroute_drc::quality::Place]) -> Vec<String> {
+    places
+        .chunk_by(|a, b| a.kind == b.kind)
+        .map(|of| {
+            let at = |p: &ferroute_drc::quality::Place| {
+                let layer = p.layer.and_then(|l| board.copper_layers.get(usize::from(l.0)));
+                let layer = layer.map_or_else(String::new, |l| format!(" on {}", l.name));
+                let mm = ferroute_geom::units::nm_to_mm;
+                let net = &board.nets[p.net.idx()].name;
+                format!("{net}{layer} at ({:.3}, {:.3}) mm", mm(p.at.x), mm(p.at.y))
+            };
+            let first: Vec<String> = of.iter().take(PLACES_SHOWN).map(at).collect();
+            let more = match of.len().saturating_sub(PLACES_SHOWN) {
+                0 => String::new(),
+                n => format!("; and {n} more (--json lists them all)"),
+            };
+            let kind = serde_json::to_value(of[0].kind).unwrap_or_default();
+            format!("  {}: {}{more}", kind.as_str().unwrap_or_default(), first.join("; "))
+        })
+        .collect()
+}
+
+/// Where copper of this run ends in nothing, and how much of what was there before does.
+pub fn loose_end_lines(board: &Board) -> Vec<String> {
+    use ferroute_drc::{ItemRef, quality};
+    let routed = |i: ItemRef| match i {
+        ItemRef::Track(k) => board.tracks[k as usize].origin == Origin::Routed,
+        ItemRef::Arc(k) => board.arcs[k as usize].origin == Origin::Routed,
+        ItemRef::Via(k) => board.vias[k as usize].origin == Origin::Routed,
+        _ => false,
+    };
+    let ends = quality::loose_ends(board).into_iter();
+    let (own, given): (Vec<_>, Vec<_>) =
+        ends.filter(|e| e.kind != quality::LooseKind::InPour).partition(|e| routed(e.item));
+    let place = |e: quality::LooseEnd| {
+        let layer = (e.kind != quality::LooseKind::Via).then_some(e.layer);
+        quality::Place { kind: quality::Defect::LooseEnd, net: e.net, layer, at: e.at }
+    };
+    let mut lines = place_lines(board, &own.into_iter().map(place).collect::<Vec<_>>());
+    if !given.is_empty() {
+        let n = given.len();
+        lines.push(format!("  loose-end: {n} at tracks and vias that were on the board before"));
+    }
+    lines
+}
+
+/// The places for a JSON report, with names and millimetres.
+#[must_use]
+pub fn places_json(board: &Board, places: &[ferroute_drc::quality::Place]) -> serde_json::Value {
+    let mm = ferroute_geom::units::nm_to_mm;
+    let one = |p: &ferroute_drc::quality::Place| {
+        let layer = p.layer.and_then(|l| board.copper_layers.get(usize::from(l.0)));
+        serde_json::json!({
+            "kind": p.kind, "net": board.nets[p.net.idx()].name, "layer": layer.map(|l| &l.name),
+            "x_mm": mm(p.at.x), "y_mm": mm(p.at.y),
+        })
+    };
+    places.iter().map(one).collect()
 }
 
 #[cfg(test)]

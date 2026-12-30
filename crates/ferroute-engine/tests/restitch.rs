@@ -22,6 +22,7 @@ fn cfg() -> PipelineConfig {
 fn pour(net: NetId, layer: u8) -> Zone {
     let poly = Polygon::from_rect(Rect::new(Point::new(mm(1), mm(1)), Point::new(mm(29), mm(29))));
     Zone {
+        name: String::new(),
         net,
         layers: LayerSet::single(LayerId(layer)),
         outline: poly.clone(),

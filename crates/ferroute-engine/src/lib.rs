@@ -1611,7 +1611,7 @@ fn reroute_around_relief(
     for z in &mut w.zones {
         z.yields = z.is_refillable() && !obstacle_nets.contains(&z.net);
     }
-    for area in ferroute_drc::thermal::spoke_corridors(&b, at.zi as usize, at.pad) {
+    for area in ferroute_drc::thermal::spoke_corridors(&b, at.zi as usize, at.layer, at.pad) {
         w.keepouts.push(ferroute_board::Keepout {
             area,
             layers: ferroute_board::LayerSet::single(at.layer),
@@ -2907,6 +2907,7 @@ mod tests {
             let layer = LayerId(layer);
             let outline = Polygon::from_rect(Rect::new(pt10(5, 5), pt10(x1, 195)));
             board.zones.push(Zone {
+                name: String::new(),
                 net,
                 layers: LayerSet::EMPTY.with(layer),
                 fills: vec![ZoneFill { layer, polys: vec![outline.clone()] }],
@@ -2954,6 +2955,7 @@ mod tests {
         let outline = Polygon::from_rect(Rect::new(pt10(5, 5), pt10(995, 495)));
         let layer = LayerId(1);
         board.zones.push(Zone {
+            name: String::new(),
             net: gnd,
             layers: LayerSet::EMPTY.with(layer),
             fills: vec![ZoneFill { layer, polys: vec![outline.clone()] }],
@@ -3414,6 +3416,7 @@ mod refill_tests {
         let mut board = b.build();
         let poly = rect(110, 5, 190, 195);
         board.zones.push(Zone {
+            name: String::new(),
             net: gnd,
             layers: LayerSet::single(LayerId(0)),
             outline: poly.clone(),

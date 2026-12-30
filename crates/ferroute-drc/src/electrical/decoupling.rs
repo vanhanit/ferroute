@@ -5,7 +5,8 @@
 
 use super::planes::Planes;
 use super::{AuditConfig, Check, Finding, Level, has_token, mm, name};
-use ferroute_board::{Board, FootprintId, LayerId, LayerSet, NetId, PadId, policy};
+use ferroute_board::rails::{PinKind, Rails};
+use ferroute_board::{Board, FootprintId, LayerId, LayerSet, NetId, PadId};
 use ferroute_geom::Point;
 use std::collections::BTreeMap;
 
@@ -30,11 +31,12 @@ pub fn capacitors(board: &Board) -> Vec<Capacitor> {
     for p in board.pad_ids() {
         pads.entry(board.pad(p).footprint).or_default().push(p);
     }
+    let rails = Rails::of(board);
     pads.into_iter()
         .filter(|(f, v)| v.len() == 2 && has_prefix(&board.footprints[f.idx()].reference, "C"))
         .filter_map(|(_, v)| {
             let (a, b) = (board.pad(v[0]).net, board.pad(v[1]).net);
-            let gnd = |n: NetId| policy::is_ground_name(name(board, n));
+            let gnd = |n: NetId| rails.is_ground(n);
             match (gnd(a), gnd(b)) {
                 (false, true) if a != NetId::NONE => {
                     Some(Capacitor { supply: a, ground: b, supply_pad: v[0], ground_pad: v[1] })
@@ -143,14 +145,15 @@ pub fn check(board: &Board, planes: &Planes<'_>, cfg: &AuditConfig) -> Vec<Findi
     #[allow(clippy::cast_precision_loss)]
     let limit = cfg.decoupling as f64;
     let mut worst: BTreeMap<(FootprintId, NetId), (f64, PadId, usize)> = BTreeMap::new();
+    let rails = Rails::of(board);
     for p in board.pad_ids() {
         let pad = board.pad(p);
         let reference = &board.footprints[pad.footprint.idx()].reference;
         let ic = has_prefix(reference, "U") || has_prefix(reference, "IC");
-        let net = name(board, pad.net);
-        // Switch nodes must not carry a capacitor, and sense lines draw no current.
-        let supply = policy::is_supply_name(net)
-            && !has_token(net, &["SW", "SENSE", "SNS", "DET", "DETECT", "FB", "MON", "EN", "PG"]);
+        // Switch nodes must not carry a capacitor, and other pins draw no supply current.
+        let supply = rails.is_supply(pad.net)
+            && pad.pin.is_none_or(|k| k == PinKind::Power)
+            && !has_token(name(board, pad.net), &["SW"]);
         if !ic || !supply {
             continue;
         }

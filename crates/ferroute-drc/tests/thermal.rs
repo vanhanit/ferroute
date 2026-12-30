@@ -42,6 +42,7 @@ fn board(l: bool, r: bool) -> (Board, NetId) {
     }
     let fill: Vec<Polygon> = regions_of(&polys).iter().filter_map(bridge).collect();
     board.zones.push(Zone {
+        name: String::new(),
         net: gnd,
         layers: LayerSet::single(LayerId(0)),
         outline: rect_nm(2_000_000, 12_000_000, 28_000_000, 18_000_000),
@@ -154,7 +155,7 @@ fn thermal_parameters_resolve_pad_then_footprint_then_zone() {
     let (mut board, _) = board(true, false);
     let z = board.zones[0].clone();
     let id = ferroute_board::PadId(0);
-    let t = z.thermal_for(&board, id);
+    let t = z.thermal_for(&board, id, LayerId(0));
     assert_eq!(
         (t.gap, t.bridge_width),
         (Zone::DEFAULT_THERMAL_GAP, Zone::DEFAULT_THERMAL_BRIDGE_WIDTH)
@@ -162,7 +163,7 @@ fn thermal_parameters_resolve_pad_then_footprint_then_zone() {
     board.footprints[0].thermal_gap = Some(300_000);
     board.footprints[0].thermal_bridge_width = Some(400_000);
     board.pads[0].thermal_gap = Some(250_000);
-    let t = z.thermal_for(&board, id);
+    let t = z.thermal_for(&board, id, LayerId(0));
     assert_eq!((t.gap, t.bridge_width), (250_000, 400_000));
 }
 

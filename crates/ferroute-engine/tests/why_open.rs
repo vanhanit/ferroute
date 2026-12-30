@@ -71,6 +71,7 @@ fn drawn_copper_leaves_no_room() {
     let mut b = board(false);
     let area = Polygon::from_rect(Rect::new(pt10(100, 0), pt10(150, 200)));
     b.zones.push(Zone {
+        name: String::new(),
         net: b.tracks[0].net,
         layers: LayerSet::single(LayerId(0)),
         outline: area.clone(),

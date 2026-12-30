@@ -22,6 +22,8 @@ pub mod electrical;
 pub mod netrules;
 pub mod pairs;
 pub mod policy;
+pub mod pourrules;
+pub mod rails;
 pub mod regions;
 pub mod ripup;
 pub mod rules;
@@ -30,7 +32,7 @@ pub mod text;
 pub use pairs::DiffPair;
 pub use ripup::{PourNetPolicy, RemovedItems, Ripup, RipupReport, RipupScope, ripup, ripup_with};
 pub use rules::{DesignRules, NetClass};
-pub use text::glob;
+pub use text::{glob, glob_any_case};
 
 macro_rules! id_type {
     ($(#[$m:meta])* $name:ident) => {
@@ -217,12 +219,16 @@ pub struct Footprint {
     /// straight lines, otherwise its convex hull, or the pad bounding box + margin when the
     /// footprint has no courtyard.
     pub courtyard_local: Polygon,
+    /// The rings of a courtyard drawn as several (a module on posts, say), in footprint
+    /// coordinates; empty where `courtyard_local` is the one there is.
+    #[serde(default)]
+    pub courtyard_parts: Vec<Polygon>,
     /// `true` when `courtyard_local` was drawn in the footprint; `false` when it is the
     /// synthetic pad-bbox fallback (used for placement spacing, never reported as overlap:
     /// KiCad only flags a missing courtyard).
     #[serde(default = "default_true")]
     pub has_courtyard: bool,
-    /// `true` when `courtyard_local` is exactly the drawn courtyard, not a superset of it.
+    /// `true` when the rings are exactly the drawn courtyard, not a superset of it.
     #[serde(default)]
     pub courtyard_exact: bool,
     pub pads: Vec<PadId>,
@@ -246,7 +252,18 @@ const fn default_true() -> bool {
 }
 
 impl Footprint {
-    /// Courtyard in board coordinates for the current placement.
+    /// The separate rings of the courtyard in board coordinates.
+    #[must_use]
+    pub fn courtyards(&self) -> Vec<Polygon> {
+        if self.courtyard_parts.is_empty() {
+            return vec![self.courtyard()];
+        }
+        let pl = self.placement;
+        let place = |r: &Polygon| Polygon::new(r.pts.iter().map(|&p| pl.apply(p)).collect());
+        self.courtyard_parts.iter().map(place).collect()
+    }
+
+    /// Courtyard in board coordinates for the current placement: one ring round all of it.
     #[must_use]
     pub fn courtyard(&self) -> Polygon {
         self.courtyard_at(self.placement)
@@ -358,6 +375,9 @@ pub struct Pad {
     /// Pad "number" (name), e.g. `1`, `A3`.
     pub number: String,
     pub net: NetId,
+    /// What its pin does, if the board file says so.
+    #[serde(default)]
+    pub pin: Option<rails::PinKind>,
     /// Position relative to the footprint anchor in the footprint's *unrotated* frame.
     pub local_pos: Point,
     /// Pad rotation relative to the footprint (KiCad stores the absolute angle; the
@@ -746,6 +766,8 @@ pub enum IslandRemoval {
 /// when `yields` is set (see `ferroute_drc::refill`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Zone {
+    #[serde(default)]
+    pub name: String,
     pub net: NetId,
     pub layers: LayerSet,
     pub outline: Polygon,
@@ -792,34 +814,6 @@ impl Zone {
 
     const fn default_thermal_bridge_width() -> Coord {
         Self::DEFAULT_THERMAL_BRIDGE_WIDTH
-    }
-
-    /// Connection, gap and spoke width of `pad` in this zone. KiCad's resolution order:
-    /// pad override, then footprint override, then the zone. The overrides are about pours,
-    /// not about drawn copper.
-    #[must_use]
-    pub fn thermal_for(&self, board: &Board, pad: PadId) -> ThermalSpec {
-        let p = board.pad(pad);
-        let fp = &board.footprints[p.footprint.idx()];
-        ThermalSpec {
-            connection: p
-                .zone_connect
-                .or(fp.zone_connect)
-                .filter(|_| !self.fixed)
-                .unwrap_or(self.pad_connection)
-                .for_pad(p.drill.is_some()),
-            gap: p.thermal_gap.or(fp.thermal_gap).unwrap_or(self.thermal_gap),
-            bridge_width: p
-                .thermal_bridge_width
-                .or(fp.thermal_bridge_width)
-                .unwrap_or(self.thermal_bridge_width),
-        }
-    }
-
-    /// `true` when `pad` (of the zone's net) joins this zone's fill.
-    #[must_use]
-    pub fn joins_pad(&self, board: &Board, pad: PadId) -> bool {
-        self.thermal_for(board, pad).connection != PadConnection::None
     }
 
     /// `true` for a filled pour, which can be cut anew around other copper; drawn copper

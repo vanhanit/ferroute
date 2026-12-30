@@ -283,6 +283,7 @@ fn plane_pads_drop_into_their_pour() {
     let mut board = b.build();
     let r = Polygon::new(vec![pt10(10, 10), pt10(290, 10), pt10(290, 190), pt10(10, 190)]);
     board.zones.push(Zone {
+        name: String::new(),
         net: gnd,
         layers: LayerSet::single(LayerId(1)),
         outline: r.clone(),
@@ -477,6 +478,7 @@ fn plane_drops_of_a_ball_grid_share_their_dog_bone_vias() {
     let r = Polygon::new(vec![pt10(5, 5), pt10(195, 5), pt10(195, 195), pt10(5, 195)]);
     for (net, layer) in [(gnd, LayerId(1)), (vcc, LayerId(2))] {
         board.zones.push(Zone {
+            name: String::new(),
             net,
             layers: LayerSet::single(layer),
             outline: r.clone(),

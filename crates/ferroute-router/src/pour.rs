@@ -310,6 +310,7 @@ mod tests {
         let poly =
             Polygon::from_rect(Rect::new(Point::new(2_000, 2_000), Point::new(8_000, 8_000)));
         Zone {
+            name: String::new(),
             net,
             layers: LayerSet::single(LayerId(layer)),
             outline: poly.clone(),
