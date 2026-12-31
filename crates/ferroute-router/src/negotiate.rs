@@ -221,6 +221,8 @@ pub struct NegotiationConfig {
     pub fewest_give_way: bool,
     /// See [`crate::RouterConfig::swaps`].
     pub swaps: crate::Swaps,
+    /// Boards of at most this many connections are small ([`crate::lns::LnsConfig`]).
+    pub small_board: usize,
     /// Stops the negotiation before its next iteration once expired.
     pub deadline: crate::deadline::Deadline,
 }
@@ -240,6 +242,9 @@ pub struct NegotiationStats {
     pub trimmed_for_legality: usize,
     /// Up to 32 lattice sites `(i, j, layer)` still overused after negotiation.
     pub overused_sites: Vec<(u32, u32, u32)>,
+    /// Swaps tried for the connections the rounds left open ([`crate::Swaps`]).
+    #[serde(default)]
+    pub swaps: usize,
     /// Nets whose route was shortened / straightened by the smoothing pass.
     pub smoothed_nets: usize,
     /// Batched-search statistics (only in batched mode).
@@ -541,9 +546,9 @@ fn hole_sites<'a>(
     })
 }
 
-/// A run is in haste where less time is left than this many times what the negotiation took
-/// ([`crate::Swaps::InHaste`]): a second routing of the board would not be finished in time.
-const HASTE: u32 = 3;
+/// A small board is swapped only where less time is left than this many times what the
+/// negotiation took. With more, routing it again in other ways and orders ends better.
+const ONCE_MORE: u32 = 3;
 
 /// Rounds without progress after which a negotiation counts as stalled, the share of the nets
 /// in conflict (in percent) that counts as progress, and the fewest nets for it to matter.
@@ -1154,7 +1159,7 @@ pub fn negotiate(
     let mut pres_fac = cfg.pres_fac_first;
     let mut rounds: Vec<usize> = Vec::new();
     // Swaps get more out of the second half of a short time than more rounds do.
-    let half = (cfg.swaps == crate::Swaps::InHaste).then(|| cfg.deadline.half());
+    let half = (cfg.swaps == crate::Swaps::Timed).then(|| cfg.deadline.half());
     for iter in 0..cfg.max_iterations {
         let late = || cfg.deadline.expired() || half.as_ref().is_some_and(|h| h.wraps_up());
         if iter > 0 && late() {
@@ -1364,12 +1369,17 @@ pub fn negotiate(
     }
     let swaps = match cfg.swaps {
         crate::Swaps::Off => false,
-        crate::Swaps::InHaste => cfg.deadline.short_of(began.elapsed() * HASTE),
+        crate::Swaps::Timed => {
+            let connections: usize = jobs.iter().map(|j| j.islands.len().max(1) - 1).sum();
+            cfg.deadline.is_timed()
+                && (connections > cfg.small_board
+                    || cfg.deadline.short_of(began.elapsed() * ONCE_MORE))
+        }
         crate::Swaps::Always => true,
     };
     if swaps {
         let problem = swap::Problem { grid, legal, plan, jobs, stubs, cfg };
-        st = swap::improve(&problem, &margins, order, st, &mut routes);
+        (st, stats.swaps) = swap::improve(&problem, &margins, order, st, &mut routes);
     }
     // Smoothing: straighten each route on the lattice; keep only conflict-free results.
     for _pass in 0..2 {

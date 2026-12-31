@@ -233,8 +233,7 @@ through the centre:
 ### 4.3a Swaps (`negotiate::swap`)
 On a board without room for everything PathFinder stalls: at 90 % of the nets in conflict the
 present factor has outgrown the history, and what then gives way takes many connections along.
-When the whole board is routed for the first time under a time limit, and less is left than three
-times what the negotiation took, so that it could not be routed again (`Swaps::InHaste`), ejection
+When the whole board is routed for the first time under a time limit (`Swaps::Timed`), ejection
 chains go on from the legal routing (rip-up and re-route with the growing prices of the breakout
 method). Such a negotiation ends at half of its time, or the swaps would find none left; the pair
 stage before it takes half of the time at most, too:
@@ -251,9 +250,13 @@ stage before it takes half of the time at most, too:
   goals over free nodes (`search::boxed_in`, at most 3000 nodes) settles most of them, without
   changing any result.
 
-Given time, the windows that follow get further without swaps: a fuller routing leaves them less
-room to move, and cuts the pours into more pieces (`docs/HANDROUTED.md`). So runs without a time
-limit have none, and neither do later passes and re-routes of some nets.
+What the swaps leave open goes straight to the windows. The stages that stand between the two
+without a time limit are left out: other ways to negotiate, the whole board once more with its worst
+nets first, and the re-routes of whole neighbourhoods, which come later, once nothing is open. They
+take minutes on a big board and close few connections (`docs/HANDROUTED.md`). A board of at most 100
+connections has the time for them and ends better with them, so it is swapped only where less is
+left than three times what the negotiation took. Runs without a time limit have no swaps, and
+neither do later passes and re-routes of some nets.
 
 ### 4.3b Lattice-preserving smoothing
 After negotiation, each route (in priority order, two passes) is straightened: a

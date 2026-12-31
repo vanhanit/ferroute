@@ -2860,11 +2860,11 @@ fn finish(staged: Staged) -> Result<PipelineResult, RouteError> {
 mod tests {
     use super::*;
 
-    /// Swaps under a time limit are for boards that can only be routed once.
+    /// Swaps under a time limit are for the first routing of the board.
     #[test]
     fn only_the_first_pass_may_swap() {
         let cfg = PipelineConfig::default();
-        assert_eq!(cfg.router.swaps, ferroute_router::Swaps::InHaste);
+        assert_eq!(cfg.router.swaps, ferroute_router::Swaps::Timed);
         assert_eq!(later_pass(&cfg).router.swaps, ferroute_router::Swaps::Off);
     }
 

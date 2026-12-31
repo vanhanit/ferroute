@@ -1165,6 +1165,17 @@ pub fn improve(
     if lc.rounds == 0 {
         return Ok(out);
     }
+    // These rounds tidy the copper and seldom close a connection. After swaps, which come with
+    // a time limit, the windows go first.
+    let out = if out.swapped() && lc.window_rounds > 0 && !out.failed.is_empty() {
+        let out = crate::window::improve_windows(board, cfg, out)?;
+        if !out.failed.is_empty() {
+            return Ok(out);
+        }
+        out
+    } else {
+        out
+    };
     let (mut out, m) =
         rounds(board, cfg, out, 0x4C4E_5332, &KINDS, Grafts::None, |_, _| Some(Accept::Pareto))?;
     let Some(m) = m else { return Ok(out) };

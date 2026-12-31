@@ -122,21 +122,23 @@ impl Core {
 pub enum Swaps {
     /// Never: for re-routes of a few nets, which have little to swap and run many times.
     Off,
-    /// After the first routing of the whole board, where a time limit leaves too little time to
-    /// route it again. Swaps close connections much faster than the windows that come later.
-    /// Given the time, those get further from a routing that is not as full.
+    /// After the first routing of the whole board, where there is a time limit. Swaps close
+    /// connections faster than anything else that comes later, so they stand in for the other
+    /// routings of the whole board, and what they leave open goes straight to the windows.
+    /// Small boards ([`lns::LnsConfig::small_board`]) are swapped only where there is no time
+    /// for those routings: they end better.
     #[default]
-    InHaste,
+    Timed,
     /// Always.
     Always,
 }
 
 impl Swaps {
-    /// The setting for every routing after the first one: there was time for another.
+    /// The setting for every routing after the first one.
     #[must_use]
     pub const fn later(self) -> Self {
         match self {
-            Self::InHaste | Self::Off => Self::Off,
+            Self::Timed | Self::Off => Self::Off,
             Self::Always => Self::Always,
         }
     }
@@ -583,6 +585,13 @@ pub struct RouteOutcome {
     pub failed: Vec<NetId>,
 }
 
+impl RouteOutcome {
+    /// Whether swaps went on from what the negotiation left open ([`Swaps`]).
+    const fn swapped(&self) -> bool {
+        self.stats.negotiation.swaps > 0
+    }
+}
+
 /// Router errors.
 #[derive(Debug, thiserror::Error)]
 pub enum RouteError {
@@ -859,14 +868,16 @@ fn route_passes(board: &Board, cfg: &RouterConfig) -> Result<RouteOutcome, Route
     let mut best = route_prepared(&prep, cfg)?;
     let mut chosen = cfg.clone();
     let whole = cfg.nets.is_none() && cfg.batch.is_none();
-    if whole && cfg.order_rounds > 0 && !best.failed.is_empty() {
+    // Routing the whole board again takes long and rarely gets as far as swaps do.
+    let order_rounds = if best.swapped() { 0 } else { cfg.order_rounds };
+    if whole && order_rounds > 0 && !best.failed.is_empty() {
         (prep, best, chosen) = other_ways(board, cfg, prep, best)?;
     }
     let cfg = &chosen;
     let first_ms = t0.elapsed().as_secs_f64() * 1e3 - prepare_ms;
     let mut best_q = detour::quality(board, &best);
     let mut run = 0u32;
-    for _ in 0..cfg.order_rounds {
+    for _ in 0..order_rounds {
         if cfg.deadline.expired() {
             break;
         }
@@ -1664,6 +1675,7 @@ pub(crate) fn route_prepared_if(
         // Late in a run with a limit time is always short, but re-routes of some nets are not
         // what the finishing depends on.
         swaps: if cfg.nets.is_some() { cfg.swaps.later() } else { cfg.swaps },
+        small_board: cfg.lns.small_board,
         deadline: cfg.deadline.clone(),
         max_iterations: cfg.max_iterations,
         pres_fac_first: cfg.pres_fac_first,

@@ -90,6 +90,12 @@ impl Deadline {
         half
     }
 
+    /// `true` where the time is limited.
+    #[must_use]
+    pub const fn is_timed(&self) -> bool {
+        self.left.is_some()
+    }
+
     /// `true` when a check is installed (it may still never fire).
     #[must_use]
     pub const fn is_set(&self) -> bool {
@@ -146,6 +152,8 @@ mod tests {
         clock.store(20, Ordering::Relaxed);
         assert_eq!((state(&stage), state(&all)), ((true, false), (false, false)));
         assert!(!Deadline::never().half().is_set());
+        // A signal to stop is no time limit.
+        assert!(stopped.is_timed() && !Deadline::new(|| true).is_timed());
         // The nearer of two clocks counts.
         assert_eq!(state(&at(30).or(at(5))), (true, false));
     }

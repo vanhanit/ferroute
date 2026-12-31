@@ -1158,15 +1158,17 @@ fn one_net_across_three_gives_way_to_them() {
 
 // ---- swaps (`negotiate::swap`) ------------------------------------------------------
 
-/// One negotiation of a board with one layer for its traces, with and without swaps.
+/// One negotiation of a board with one layer for its traces, with and without swaps. No board
+/// counts as small.
 fn on_one_layer(board: &Board, swaps: Swaps, deadline: Deadline) -> RouteOutcome {
-    let cfg = RouterConfig {
-        swaps,
-        deadline,
-        layers: Some(ferroute_board::LayerSet::single(ferroute_board::LayerId(0))),
-        ..no_lns()
-    };
-    route_once(board, &cfg).expect("route")
+    route_once(board, &one_layer(swaps, deadline)).expect("route")
+}
+
+fn one_layer(swaps: Swaps, deadline: Deadline) -> RouterConfig {
+    let layers = Some(ferroute_board::LayerSet::single(ferroute_board::LayerId(0)));
+    let mut cfg = RouterConfig { swaps, deadline, layers, ..no_lns() };
+    cfg.lns.small_board = 0;
+    cfg
 }
 
 #[test]
@@ -1195,29 +1197,75 @@ fn swaps_do_not_depend_on_the_number_of_threads() {
     assert_eq!(run(1).edit, run(4).edit);
 }
 
-/// Swaps come in where time is short next to what the negotiation took, and only where the
-/// whole board is routed.
+/// Swaps come in where there is a time limit, and only where the whole board is routed.
 #[test]
-fn swaps_are_for_runs_in_haste() {
+fn swaps_are_for_runs_with_a_time_limit() {
     let board = random_board(2, 26);
-    let left = |t: std::time::Duration| Deadline::timed(move || t, std::time::Duration::ZERO);
-    let (short, long) = (std::time::Duration::from_micros(2), std::time::Duration::from_secs(3600));
     let run = |swaps, deadline| on_one_layer(&board, swaps, deadline).edit;
     let (with, without) =
         (run(Swaps::Always, Deadline::never()), run(Swaps::Off, Deadline::never()));
     assert_ne!(with, without);
-    assert_eq!(run(Swaps::InHaste, left(short)), with);
-    assert_eq!(run(Swaps::InHaste, left(long)), without);
-    assert_eq!(run(Swaps::InHaste, Deadline::never()), without);
+    assert_eq!(run(Swaps::Timed, an_hour()), with);
+    assert_eq!(run(Swaps::Timed, Deadline::never()), without);
+    // A signal to stop is no time limit.
+    assert_eq!(run(Swaps::Timed, Deadline::new(|| false)), without);
     let some = |swaps, deadline| {
         let nets = Some((0..board.nets.len()).map(|n| NetId(n as u32)).collect());
         let cfg = RouterConfig { swaps, nets, deadline, ..no_lns() };
         route_once(&board, &cfg).expect("route").edit
     };
-    assert_eq!(some(Swaps::InHaste, left(short)), some(Swaps::Off, Deadline::never()));
-    // A board that is routed again had the time for it.
-    let later = [Swaps::Off, Swaps::InHaste, Swaps::Always].map(Swaps::later);
+    assert_eq!(some(Swaps::Timed, an_hour()), some(Swaps::Off, Deadline::never()));
+    let later = [Swaps::Off, Swaps::Timed, Swaps::Always].map(Swaps::later);
     assert_eq!(later, [Swaps::Off, Swaps::Off, Swaps::Always]);
+}
+
+/// A time limit with `micros` left, whenever one looks.
+fn left(micros: u64) -> Deadline {
+    let left = std::time::Duration::from_micros(micros);
+    Deadline::timed(move || left, std::time::Duration::ZERO)
+}
+
+fn an_hour() -> Deadline {
+    left(3_600_000_000)
+}
+
+/// A small board has the time to be routed again in other ways and orders, which ends better.
+#[test]
+fn small_boards_are_swapped_only_in_haste() {
+    let board = random_board(2, 26);
+    let run = |swaps, deadline| {
+        let mut cfg = one_layer(swaps, deadline);
+        cfg.lns.small_board = 1000;
+        route_once(&board, &cfg).expect("route").edit
+    };
+    assert_eq!(run(Swaps::Timed, an_hour()), run(Swaps::Off, Deadline::never()));
+    assert_eq!(run(Swaps::Timed, left(2)), run(Swaps::Always, Deadline::never()));
+}
+
+/// Swaps get further than routing the whole board again, in other ways or in another order:
+/// that is left out after them. What they leave open goes straight to the windows, and
+/// neighbourhoods are tidied only once nothing is open.
+#[test]
+fn what_swaps_leave_open_goes_to_the_windows() {
+    let after_swaps = |seed| {
+        let board = random_board(seed, 14);
+        let mut cfg = RouterConfig { order_rounds: 2, ..one_layer(Swaps::Timed, an_hour()) };
+        let once = route_once(&board, &cfg).expect("route");
+        assert!(once.stats.negotiation.swaps > 0 && !once.failed.is_empty());
+        let out = route(&board, &cfg).expect("route");
+        assert_eq!((out.stats.order_rounds_run, &out.edit), (0, &once.edit));
+        cfg.lns.rounds = crate::lns::LnsConfig::default().rounds;
+        (cfg.lns.window_rounds, cfg.lns.window_sideways) = (2, 0);
+        let windows = crate::window::improve_windows(&board, &cfg, once.clone()).expect("windows");
+        (windows, crate::lns::improve(&board, &cfg, once).expect("improve"))
+    };
+    let (windows, out) = after_swaps(1);
+    assert!(!windows.failed.is_empty());
+    let result = |r: &RouteOutcome| (r.stats.lns_rounds_run, r.edit.clone());
+    assert_eq!(result(&out), result(&windows));
+    let (windows, out) = after_swaps(2);
+    assert!(windows.failed.is_empty() && out.failed.is_empty());
+    assert!(out.stats.lns_rounds_run > windows.stats.lns_rounds_run);
 }
 
 /// A clock that goes on by a microsecond at each look: `of` microseconds, and the looks so far.
@@ -1231,11 +1279,11 @@ pub(crate) fn ticking(of: u64) -> (Deadline, std::sync::Arc<std::sync::atomic::A
 
 /// Rounds that would take all the time there is stop at half of it, and swaps get the rest.
 #[test]
-fn a_negotiation_in_haste_leaves_time_for_swaps() {
+fn a_negotiation_with_a_time_limit_leaves_time_for_swaps() {
     let board = random_board(2, 26);
     let open = |swaps, deadline| missing(&board, &on_one_layer(&board, swaps, deadline).edit);
     let without = open(Swaps::Off, Deadline::never());
-    assert!(open(Swaps::InHaste, ticking(60).0) < without, "{without}");
+    assert!(open(Swaps::Timed, ticking(60).0) < without, "{without}");
 }
 
 /// A critical net across three others, on one layer: it keeps its way, the others give up one

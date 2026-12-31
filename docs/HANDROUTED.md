@@ -134,27 +134,56 @@ What it took:
 Tried on rp2350-pico2-bb48 without gain (600 s): tracks of 0.127 mm (62 open), signals allowed on the
 ground layer (66), both (62). Its 80-pin chip has pins 0.4 mm apart, and vias must be 0.7 mm wide.
 
-## Swaps: more connections when time is short
+## Swaps: more connections under a time limit
 
 Once a negotiation stalls, connections can be swapped one move at a time (ejection chains, RFC
 §4.3a). Six random boards with one layer go from 188 to 66 open connections that way. On finished
-boards that helps only where the time limit leaves no time to route the board again. Open
-connections (ferroute's own count), two threads, the same limit without and with swaps:
+boards it matters what follows. v0.56 and v0.57 swapped only where less than three times what the
+negotiation took was left; now every run with a time limit does, and what stays open goes straight
+to the windows. Open connections (ferroute's own count), two threads per run:
 
-| Board | Limit | Seed | Without | With |
+| Board | Limit | Seed | v0.57 | Now |
 |---|---|---|---|---|
-| video | 600 s | 1 | 555 | 203 |
-| stm32h7-hdmi-sodimm | 150 s | 1, 2 | 394, 302 | 189, 125 |
-| discretesim-hwtest | 150 s | 1, 2 | 199, 88 | 107, 86 |
-| seven | 60 s | 1, 2 | 92, 45 | 49, 44 |
-| rp2350-pico2-bb48 | 30 s | 1, 2 | 101, 102 | 86, 79 |
+| stm32h7-hdmi-sodimm | 600 s | 1, 2 | 123, 69 | 38, 16 |
+| | 1200 s | 1 | 16 | 12 |
+| scalenode-cm4 | 600 s | 1, 2 | 90, 101 | 56, 86 |
+| | 1200 s | 1 | 69 | 53 |
+| xerxes | 600 s | 1 | 47 | 51 |
+| discretesim-hwtest | 600 s | 2 | 58 | 56 |
+| | 1200 s | 1 | 30 | 31 |
+| rp2350-pico2-bb48 | 300 s | 1 | 61 | 55 |
+| | 900 s | 1 | 54 | 46 |
+| seven | 300 s | 2 | 17 | 22 |
+| | 900 s | 1 | 10 | 7 |
+| video | 1200 s | 1 | 113 | 131 |
+| CM5 Minima | 600 s | 1 | 49 | 17 |
+| One-Air-Max | 600 s | 1 | 29 | 6 |
+| Coldfire | 600 s | 1 | 14 | 15 |
+| StickHub | 600 s | 1, 2 | 22, 18 | 21, 23 |
 
-With more time they end worse, even if only the last of several passes swaps. The windows that
-follow need room to move, and a fuller routing has less; it also cuts the pours into more pieces.
-So swaps come in only after the first routing, and only where less than three times what it took
-is left (v0.56.0: six times, and after every pass: `video` at 1200 s 87–92 → 114 open). Measured at
-1200 s, seed 1, with swaps after every pass whatever the time: video 87 → 160, discretesim-hwtest
-30 → 40, scalenode-cm4 64 → 73, stm32h7-hdmi-sodimm 16 → 7.
+The last four rows are KiCad's demo boards, which had no part in choosing what comes after the
+swaps. KiCad counts 44 → 15 on CM5 Minima, 28 → 5 on One-Air-Max and 14 → 15 on Coldfire.
+
+The six-layer board of 1130 connections (408 open, limit 2400 s) is complete either way, but
+sooner and with fewer vias: seed 1 319 vias in 1263 s → 293 in 857 s, seed 3 (with its given vias as
+vias) 304 in 1285 s → 277 in 1231 s.
+
+What the steps gave, open connections on the nine cases up to 600 s and `video` at 1200 s:
+
+| Variant | Open |
+|---|---|
+| Swaps only where time is short (v0.57) | 679 |
+| Always swaps, everything else as before | 703 |
+| … without other ways to negotiate | 663 |
+| … nor the whole board once more, worst nets first | 570 |
+| … nor re-routes of neighbourhoods (now) | 511 |
+| The same, with swaps for at most as long as the negotiation took | 541 |
+
+* Swaps alone do not help where there is time: the stages after them were made for a routing with
+  room, and took 100 to 500 s without closing much. On stm32h7-hdmi-sodimm three rounds of
+  neighbourhoods took 330 s and closed nothing; the windows then closed 30 connections in 15 s.
+* Small boards end better without swaps where there is time for everything else (the random boards of
+  the benchmark on one layer: 5 instead of 3 open), so nothing changes up to 100 connections.
 
 Results under a time limit depend on what the clock cuts off: the same routing left 4 and 9
 connections open on xerxes (1200 s, seed 1), and 75 and 93 on discretesim-hwtest (300 s, seed 1).

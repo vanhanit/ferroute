@@ -242,14 +242,14 @@ impl Problem<'_> {
 }
 
 /// Moves on from the legal `routes` until no move has closed a connection for a while.
-/// Returns the state that belongs to them.
+/// Returns the state that belongs to them and the number of moves tried.
 pub(super) fn improve(
     pb: &Problem<'_>,
     margins: &[u32],
     order: &[usize],
     st: State,
     routes: &mut [NetRoute],
-) -> State {
+) -> (State, usize) {
     let (grid, plan, jobs) = (pb.grid, pb.plan, pb.jobs);
     let mut now = Standing {
         open: (0..jobs.len()).map(|j| pb.open(j, &routes[j])).collect(),
@@ -260,7 +260,7 @@ pub(super) fn improve(
     // What follows needs time too: smoothing, the pours, the windows.
     let deadline = pb.cfg.deadline.half();
     if queue.is_empty() || deadline.wraps_up() {
-        return st;
+        return (st, 0);
     }
     let before: usize = now.open.iter().sum();
     let mut wider = vec![0u8; jobs.len()];
@@ -328,7 +328,7 @@ pub(super) fn improve(
     }
     let after: usize = now.open.iter().sum();
     tracing::info!(before, after, steps, "swaps");
-    states.swap_remove(0)
+    (states.swap_remove(0), steps)
 }
 
 /// Leaves the largest connected part of the paths of `r`.
