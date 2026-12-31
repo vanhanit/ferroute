@@ -371,7 +371,8 @@ impl Net {
         self.replace(k, end.at, new);
     }
 
-    /// Places on track `k`, between `root` and `end`, where other copper of the net ends.
+    /// Places on track `k`, between `root` and `end`, where other copper of the net ends, or
+    /// nearest to the middle of a pad it runs over.
     fn junctions(&self, k: usize, root: Point, end: Point) -> Vec<(Point, bool)> {
         let layer = self.board.tracks[k].layer;
         let on = |p: &Point| orient(root, end, *p) == 0 && (*p - root).dot(*p - end) < 0;
@@ -379,10 +380,20 @@ impl Net {
         let tracks = tracks.filter(|(j, o)| *j != k && o.layer == layer);
         let arcs = self.board.arcs.iter().filter(|a| a.layer == layer);
         let vias = self.board.vias.iter().filter(|v| v.layers.contains(layer));
+        let net = self.board.tracks[k].net;
+        let pads = self.board.pad_ids().filter(|&p| {
+            let pad = self.board.pad(p);
+            pad.net == net && pad.layers.contains(layer)
+        });
+        let pads = pads.filter_map(|p| {
+            let at = Segment::new(root, end).nearest_to(self.board.pad_position(p));
+            self.board.pad_hull(p).contains_disk(at, 0).then_some(at)
+        });
         tracks
             .flat_map(|(_, o)| [o.start, o.end])
             .chain(arcs.flat_map(|a| [a.start, a.end]))
             .chain(vias.map(|v| v.pos))
+            .chain(pads)
             .filter(on)
             .map(|p| (p, false))
             .collect()
@@ -614,5 +625,16 @@ mod tests {
         let left: Vec<_> = changes.iter().flat_map(|c| &c.new).map(|t| t.end).collect();
         assert_eq!(left.len(), 2, "{left:?}");
         assert!(left.iter().all(|p| (pt10(0, 80).y..pt10(0, 90).y).contains(&p.y)), "{left:?}");
+    }
+
+    /// A trace that joins a pad on its way, a little off its middle, and runs on for nothing.
+    #[test]
+    fn a_trace_ends_in_the_last_pad_it_joins() {
+        let y = mm(5) + 2_000;
+        let mut b = board(&[[50, 50, 180, 50, 0]], &[], None);
+        (b.tracks[0].start.y, b.tracks[0].end.y) = (y, y);
+        let (out, _) = settled(&b);
+        let ends: Vec<_> = out.tracks.iter().map(|t| (t.start, t.end)).collect();
+        assert_eq!(ends, [(Point::new(mm(5), y), Point::new(mm(15), y))]);
     }
 }

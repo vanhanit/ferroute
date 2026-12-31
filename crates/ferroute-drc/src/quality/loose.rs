@@ -4,7 +4,7 @@
 
 use crate::{BucketGrid, CopperItem, ItemRef, copper_items};
 use ferroute_board::{Board, LayerId, LayerSet, NetId};
-use ferroute_geom::{Coord, Hull, Point, Rect};
+use ferroute_geom::{Coord, Hull, Point, Rect, Segment};
 use serde::{Deserialize, Serialize};
 
 /// What is at a loose end.
@@ -62,9 +62,19 @@ pub fn loose_ends(board: &Board) -> Vec<LooseEnd> {
     for (me, net, layer, width, at) in ends.filter(|e| e.1 != NetId::NONE) {
         for (at, root) in [(at[0], at[1]), (at[1], at[0])] {
             let [spot, other] = [at, root].map(|p| Hull::disk(p, touch(width)));
-            // What a short piece hangs on is near its end, too, and counts only if it covers it.
+            // What a short piece hangs on is near its end, too, and counts only if it covers it,
+            // a track only if the piece does not lead away from it.
             let holds = |i: &&CopperItem| {
-                i.hull.clearance_violated(&Hull::disk(at, 0), 1)
+                let leads_away = match i.item {
+                    ItemRef::Track(k) => {
+                        let on = &board.tracks[k as usize];
+                        let off =
+                            |p: Point| (Segment::new(on.start, on.end).nearest_to(p) - p).norm2();
+                        off(at) > off(root)
+                    }
+                    _ => false,
+                };
+                i.hull.clearance_violated(&Hull::disk(at, 0), 1) && !leads_away
                     || !i.hull.clearance_violated(&other, 1)
             };
             if !on(me, net, LayerSet::single(layer), &spot).iter().any(holds) {
@@ -144,6 +154,20 @@ mod tests {
         b.track(pt10(150, 100), jog, 250_000, 0, n, Origin::Routed);
         b.header("C", jog + Point::new(0, mm(5)), 0.0, &[n]);
         b.track(jog, jog + Point::new(0, mm(5)), 250_000, 0, n, Origin::Routed);
+        let found: Vec<_> = loose_ends(&b.build()).iter().map(|l| l.at).collect();
+        assert_eq!(found, [tip]);
+    }
+
+    /// The last piece of a trace lies within the width of the one before it: neither holds the
+    /// other's end.
+    #[test]
+    fn a_tiny_last_piece_leads_nowhere() {
+        let mut b = BoardBuilder::new(mm(30), mm(20), 2);
+        let n = b.net("N");
+        b.header("A", pt10(50, 50), 0.0, &[n]);
+        let (last, tip) = (pt10(50, 80), pt10(50, 80) + Point::new(25_000, 25_000));
+        b.track(pt10(50, 50), last, 250_000, 0, n, Origin::Routed);
+        b.track(tip, last, 250_000, 0, n, Origin::Routed);
         let found: Vec<_> = loose_ends(&b.build()).iter().map(|l| l.at).collect();
         assert_eq!(found, [tip]);
     }

@@ -91,20 +91,30 @@ pub(super) fn settle_ends(res: &mut PipelineResult, deadline: &Deadline) {
     (res.board_after, res.edit) = (board, edit);
 }
 
-/// `changes` for ends in the open, which everybody sees, and then those for ends inside a pour.
-fn by_need(board: &Board, changes: Vec<Change>) -> [Vec<Change>; 2] {
+/// `changes` of nets without a pour, which nothing else hangs on, then those for other ends in
+/// the open, which everybody sees, and then those for ends inside a pour.
+fn by_need(board: &Board, changes: Vec<Change>) -> [Vec<Change>; 3] {
     let ends = loose_ends(board);
     let bare: Vec<ItemRef> =
         ends.iter().filter(|e| e.kind != LooseKind::InPour).map(|e| e.item).collect();
-    let (bare, poured) = changes.into_iter().partition(|c| {
+    let pours: BTreeSet<NetId> = board.zones.iter().map(|z| z.net).collect();
+    let mut out = [const { Vec::new() }; 3];
+    for c in changes {
+        let tracks = c.gone.iter().map(|&k| board.tracks[k].net);
+        let mut nets = tracks.chain(c.gone_vias.iter().map(|&k| board.vias[k].net));
         let gone = |i: &ItemRef| match *i {
             ItemRef::Track(k) => c.gone.contains(&(k as usize)),
             ItemRef::Via(k) => c.gone_vias.contains(&(k as usize)),
             _ => false,
         };
-        bare.iter().any(gone)
-    });
-    [bare, poured]
+        let group = match (nets.any(|n| pours.contains(&n)), bare.iter().any(gone)) {
+            (false, _) => 0,
+            (true, true) => 1,
+            (true, false) => 2,
+        };
+        out[group].push(c);
+    }
+    out
 }
 
 /// Which of `changes`, the last ones made on a board of `tracks` tracks, `drc` finds at fault: a
@@ -289,19 +299,21 @@ mod tests {
         assert!(after(31, 3, true) && !after(32, 3, true));
     }
 
-    /// A stray trace in the open comes before one that ends in its pour.
+    /// First stray traces of nets without a pour, whose changes nothing else hangs on, then
+    /// others in the open, and then those that end in their pour.
     #[test]
     fn ends_in_the_open_come_first() {
         let (mut res, [gnd, a, _]) = routed();
         let first = [res.board_after.tracks.len(), res.board_after.vias.len()];
         let back = Track { layer: LayerId(1), ..track(gnd, pt10(50, 60), pt10(50, 160)) };
-        add(&mut res, &[back, track(a, pt10(80, 160), pt10(110, 160))]);
+        let stray = [(gnd, 180), (a, 160)].map(|(n, y)| track(n, pt10(80, y), pt10(110, y)));
+        add(&mut res, &[&[back], &stray[..]].concat());
         let pour = &mut res.board_after.zones[0];
         pour.fills = vec![ZoneFill { layer: LayerId(1), polys: vec![pour.outline.clone()] }];
         let changes = settle(&res.board_after, first[0], first[1]);
-        let [bare, poured] = by_need(&res.board_after, changes);
-        let gone = |c: &[Change]| c.iter().flat_map(|c| c.gone.clone()).collect::<Vec<_>>();
-        assert_eq!((gone(&poured), gone(&bare)), (vec![first[0]], vec![first[0] + 1]));
+        let gone = by_need(&res.board_after, changes)
+            .map(|c| c.iter().flat_map(|c| c.gone.clone()).collect::<Vec<_>>());
+        assert_eq!(gone, [2, 1, 0].map(|k| vec![first[0] + k]));
     }
 
     #[test]
