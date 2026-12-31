@@ -184,6 +184,9 @@ What the steps gave, open connections on the nine cases up to 600 s and `video` 
   neighbourhoods took 330 s and closed nothing; the windows then closed 30 connections in 15 s.
 * Small boards end better without swaps where there is time for everything else (the random boards of
   the benchmark on one layer: 5 instead of 3 open), so nothing changes up to 100 connections.
+* Without a time limit the same way is faster, but not better: the four dense boards are complete either
+  way in 150, 172, 20 and 134 s instead of 182, 236, 38 and 244 s (`bga_256_4l`, `bga_484_6l`,
+  `qfn_dense_2l`, `mixed_8l`, parts may move), with 14.3, 1.2, 0.6 and 0.1 % more track. Not used there.
 
 Results under a time limit depend on what the clock cuts off: the same routing left 4 and 9
 connections open on xerxes (1200 s, seed 1), and 75 and 93 on discretesim-hwtest (300 s, seed 1).
