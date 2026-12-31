@@ -204,8 +204,12 @@ through the centre:
   to a lattice node. Only this last approach leaves the lattice.
 * **Exactness:** each stub segment is checked against fixed obstacles exactly. The part of
   the stub inside the pad copper (exact erosion test) needs no reservation; the outside
-  part reserves lattice nodes within `max(track requirement + pitch/√2, via/hole
-  requirement)`. Stub-vs-stub conflicts between nets are precomputed exactly and
+  part keeps other nets' tracks off the nodes that are too close to it and, of each lattice
+  step that comes too close between two nodes that do not, off the nearer one
+  (`ring::guard`). Nodes where only a via would be too close are kept free of vias alone. A
+  blanket margin of half a diagonal, as used before, made the pins of a 0.5 mm row exclude
+  each other. A search also pays for the node it starts from, or two nets whose stubs exclude
+  each other would never make way. Stub-vs-stub conflicts between nets are precomputed exactly and
   negotiated like any other resource (present cost, history, rip-up).
 * **No pad crossing:** lattice nodes inside pad copper are blocked, so routes never cut
   across a pad.
@@ -278,7 +282,7 @@ route never runs back along its own break-out. The oracle check
 
 ### 4.4 Deterministic parallelism
 Consecutive nets (in priority order) whose *footprint regions* — search window ∪ old route,
-inflated by the largest reservation radius — are pairwise disjoint form a batch; members
+inflated by the largest reach of a ring — are pairwise disjoint form a batch; members
 are searched in parallel against the batch-start snapshot and committed in order. Since
 members cannot read or write each other's cells, the result equals sequential routing
 (INV-DET-1, tested across 1/3/4-thread pools).
@@ -572,30 +576,46 @@ option.
 | **INV-TOPO-2** | The topological sketch is planar: same-layer wires of different nets never cross | Combinatorial chord test; `sketch_stays_planar_under_commits_and_rip_ups` |
 
 ### 5.3 Lattice separation theorem (INV-ROUTE-1)
-Every routed element `e` (track node, the two *side nodes* of a diagonal step, a via site on
-every layer) has a base node and reserves the Chebyshev ball of radius `ρ(e)` around it.
-**Rule:** no base node of one net may lie inside another net's reserved ring.
+A net's *base* is the set of lattice nodes its copper is on: those of its tracks, and those
+of its vias on each layer they pass. Its *rings* are the nodes it keeps other nets off, one
+set for tracks and one for vias (`ferroute_router::ring`).
+**Rule:** no base node of one net may lie in another net's ring for that kind of copper.
 
-*Claim.* For elements `e, f` of different nets, every point of `e`'s centre-line is at
-Euclidean distance ≥ `(max(ρ(e), ρ(f)) + 1)·p` from every point of `f`'s centre-line.
+*Lemma.* Two pieces of copper centre-line (nodes, orthogonal steps, diagonal steps) that do
+not intersect come closest at a node of one of them, and there either at a node of the other
+or at the middle of a diagonal step of the other.
 
-*Proof.* The rule gives Chebyshev distance ≥ `max(ρ(e),ρ(f)) + 1` between base nodes of
-different nets. Lattice centre-lines are unions of nodes, unit orthogonal segments and unit
-diagonals; each lies in a closed (possibly degenerate) unit cell whose corners are all base
-nodes of its net (diagonals contribute their side nodes). For two such cells, the minimum
-Chebyshev distance between their points equals that between their corners, and Euclidean
-distance dominates Chebyshev distance. ∎
+*Proof.* The distance between two disjoint segments is attained at an end of one of them, and
+the ends of steps are nodes. The foot of the perpendicular from a node to the line of an
+orthogonal step has lattice coordinates, so within the step it is one of its ends. On the
+line of a diagonal step, feet are half a diagonal apart, so within the step it is an end or
+the middle. ∎
 
-The reservation plan (`ferroute_router::plan`) picks the smallest integers ρ with
-`(max(ρa, ρb) + 1)·p ≥ D(a, b)` for every element-kind pair (track/track, via/track,
-via/via including hole clearance); a separate net-independent *hole channel* guarantees
-hole-to-hole spacing even between vias of the same net.
+*Claim.* Let two nets have to keep the distance `D` between kinds of copper `e` and `f`. The
+rule guarantees that if (a) both hold the nodes closer than `D` to their nodes and to the
+middles of their diagonal steps, or (b) one of them does and also takes, of every lattice step
+that comes closer than `D` to a node of its own between two nodes that do not, the nearer end.
+
+*Proof.* (a) By the lemma the closest approach involves a node of one net and a node or a
+middle of the other, which the rule keeps `D` apart. (b) The same where the node belongs to
+the other net; where it is the holder's own, a step of the other net closer than `D` has an
+end in the holder's ring. Two steps that intersect away from nodes are the two diagonals of
+one cell, and each has its ends beside the other's middle, which is always in the ring. ∎
+
+Nets of equal width use (a), which refuses nothing that the clearance allows
+(`plan::tests::rings_are_safe_and_waste_nothing` checks both directions against exact
+distances). The reservation plan (`ferroute_router::plan`) gives (b) to the fatter class of an
+unequal pair, so thin nets do not spread out for its sake. Vias have no steps, so one ring of
+either net does. Hole-to-hole spacing is counted between all vias, also those of one net.
 
 Where rules keep a group of net classes farther from another group than from its own members
 (1.5 mm between USB and all else), `D` for that pair would widen the rings against everyone.
 Such groups (at most four) get a second set of rings each, reserved by both sides and
-compared only between them; the theorem holds for each set on its own, and the ordinary
-rings then need only the clearances that are left. Fixed obstacles are handled by
+compared only between them; the ordinary rings then need only the clearances that are left.
+These larger rings are plain Chebyshev balls of radius `ρ`, with the two *side nodes* of a
+diagonal step counted as base nodes too: every point of a centre-line then lies in a cell
+whose corners are base nodes, and two such cells are at least as far apart as their nearest
+corners, `(ρ + 1)·p`. Fixed obstacles are handled by
 exact legality, stubs by their reservation radius, and the oracle checks everything again.
 
 ---

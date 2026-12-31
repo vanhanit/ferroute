@@ -638,20 +638,7 @@ pub fn tables(ctx: &Ctx<'_>) -> Option<Tables> {
     let loc = move |ii: u32, jj: u32, l: u32| ((l * h + jj) * w + ii) as usize;
     // Planar step costs (exactly the f32 terms of `search::astar`, quantised once).
     let pres = ctx.pres_fac;
-    let ring = |i: u32, j: u32, l: u32| -> u32 {
-        let mut s = 0u32;
-        for &(di, dj) in ctx.k_offs {
-            let (x, y) = (i64::from(i) + i64::from(di), i64::from(j) + i64::from(dj));
-            if x >= 0 && y >= 0 && x < i64::from(g.nx) && y < i64::from(g.ny) {
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                {
-                    s += u32::from(ctx.nb[g.idx(x as u32, y as u32, l) as usize]);
-                }
-            }
-        }
-        let c = g.idx(i, j, l) as usize;
-        s + u32::from(ctx.occ[c]) + u32::from(ctx.sextra[c])
-    };
+    let crowd = crate::search::Crowd::new(ctx);
     let edge_ok = |a: NodeIdx, b: NodeIdx, d: Dir8| -> bool {
         let st = match forward_slot(d) {
             Some(s) => ctx.leg.edge_state(a, s),
@@ -674,8 +661,7 @@ pub fn tables(ctx: &Ctx<'_>) -> Option<Tables> {
                     continue;
                 }
                 let x = loc(mi - i0, mj - j0, l);
-                #[allow(clippy::cast_precision_loss)]
-                let cong0 = ring(mi, mj, l) as f32;
+                let cong0 = crowd.track(mi, mj, l);
                 for d in Dir8::ALL {
                     let (di, dj) = d.delta();
                     let (pi, pj) = (i64::from(mi) - i64::from(di), i64::from(mj) - i64::from(dj));
@@ -694,9 +680,7 @@ pub fn tables(ctx: &Ctx<'_>) -> Option<Tables> {
                     }
                     let mut cong = cong0;
                     let len = if d.is_diagonal() {
-                        let s1 = g.idx(mi, j, l);
-                        let s2 = g.idx(i, mj, l);
-                        cong += f32::from(ctx.occ[s1 as usize]) + f32::from(ctx.occ[s2 as usize]);
+                        cong += crowd.beside((i, j), (mi, mj), l);
                         std::f32::consts::SQRT_2
                     } else {
                         1.0
@@ -718,35 +702,9 @@ pub fn tables(ctx: &Ctx<'_>) -> Option<Tables> {
                 if !allows(ctx.leg.via[(j * g.nx + i) as usize], ctx.net) {
                     continue;
                 }
-                let mut hole = 0u32;
-                for &(di, dj) in ctx.rh_offs {
-                    let (x, y) = (i64::from(i) + i64::from(di), i64::from(j) + i64::from(dj));
-                    if x >= 0 && y >= 0 && x < i64::from(g.nx) && y < i64::from(g.ny) {
-                        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                        {
-                            hole += u32::from(ctx.hole_occ[(y as u32 * g.nx + x as u32) as usize]);
-                        }
-                    }
-                }
-                #[allow(clippy::cast_precision_loss)]
-                let mut cong = hole as f32;
+                let mut cong = crowd.holes(i, j);
                 for ll in 0..nl {
-                    let mut s = 0u32;
-                    for &(di, dj) in ctx.rv_offs {
-                        let (x, y) = (i64::from(i) + i64::from(di), i64::from(j) + i64::from(dj));
-                        if x >= 0 && y >= 0 && x < i64::from(g.nx) && y < i64::from(g.ny) {
-                            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                            {
-                                s += u32::from(ctx.nb[g.idx(x as u32, y as u32, ll) as usize]);
-                            }
-                        }
-                    }
-                    let c = g.idx(i, j, ll) as usize;
-                    s += u32::from(ctx.occ[c]) + u32::from(ctx.sextra[c]);
-                    #[allow(clippy::cast_precision_loss)]
-                    {
-                        cong += s as f32;
-                    }
+                    cong += crowd.via(i, j, ll);
                 }
                 let pen = ctx.pour.map_or(0.0, |p| {
                     (0..nl).map(|x| p.via_pen(g.idx(i, j, x), x, i, j)).sum::<f32>()

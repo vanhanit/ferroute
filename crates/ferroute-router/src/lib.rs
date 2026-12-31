@@ -49,6 +49,7 @@ pub mod plane;
 pub mod pour;
 pub mod progress;
 pub mod returnvia;
+pub mod ring;
 pub mod search;
 pub mod shorten;
 pub mod smooth;
@@ -1329,7 +1330,7 @@ pub(crate) fn route_prepared_if(
         let cp = &plan.classes[class];
         // One per trace width, where custom rules make it differ between layers.
         let by_width: Vec<plan::ClassPlan> =
-            cp.geom.by_width().map(|geom| plan::ClassPlan { geom, ..*cp }).collect();
+            cp.geom.by_width().map(|geom| plan::ClassPlan { geom, ..cp.clone() }).collect();
         let on_plane = &island_on_plane[net.idx()];
         let given = |k: &usize| board.tracks[*k].net == net;
         let old: Vec<&ferroute_board::Track> =
@@ -1837,8 +1838,8 @@ pub(crate) fn route_prepared_if(
     let stats = RouteStats {
         pitch,
         grid: (grid.nx, grid.ny, grid.nl()),
-        reservation: plan.classes.iter().map(|c| (c.k, c.rv)).collect(),
-        hole_channel: plan.rh,
+        reservation: plan.classes.iter().map(plan::ClassPlan::extents).collect(),
+        hole_channel: plan.via_gap,
         nets_attempted: jobs.len(),
         nets_routed: per_net.iter().filter(|e| e.3).count(),
         nets_failed: failed.len(),
@@ -2139,3 +2140,5 @@ mod policy_tests;
 mod batch_tests;
 #[cfg(test)]
 mod lean_tests;
+#[cfg(test)]
+mod pin_row_tests;

@@ -4,6 +4,8 @@
 use crate::access::Entry;
 use crate::grid::{Grid, NodeIdx, forward_slot};
 use crate::legality::{ClassLegality, allows};
+use crate::plan::Rings;
+use crate::ring::Offset;
 use ferroute_board::NetId;
 use ferroute_geom::Dir8;
 
@@ -32,7 +34,7 @@ pub struct ApartView<'a> {
     /// Rings those nets hold against this one, and their copper.
     pub occ: &'a [u16],
     pub nb: &'a [u16],
-    /// This net's rings against them, without its usual ones (tracks, vias).
+    /// This net's rings against them (tracks, vias).
     pub k_offs: &'a [(i32, i32)],
     pub rv_offs: &'a [(i32, i32)],
 }
@@ -42,16 +44,19 @@ pub struct ApartView<'a> {
 pub struct Ctx<'a> {
     pub grid: &'a Grid,
     pub leg: &'a ClassLegality,
-    /// Ring occupancy (nets holding the node in a ring).
+    /// Ring occupancy (nets holding the node in a ring), for tracks and for vias.
     pub occ: &'a [u16],
-    /// Base occupancy (nets with copper on the node).
+    pub via_occ: &'a [u16],
+    /// Base occupancy: nets with a track or with a via on the node.
     pub nb: &'a [u16],
+    pub via_nb: &'a [u16],
+    /// Vias per planar node.
+    pub hole_nb: &'a [u16],
     /// Per node: conflicting in-use stubs of other nets (stub-vs-stub congestion).
     pub sextra: &'a [u16],
     /// The net's own stub keep-out (nodes / canonical `(min, max)` edges it must avoid).
     pub own_nodes: &'a rustc_hash::FxHashSet<NodeIdx>,
     pub own_edges: &'a rustc_hash::FxHashSet<(NodeIdx, NodeIdx)>,
-    pub hole_occ: &'a [u16],
     /// Nets it keeps farther from. The batched search does without.
     pub apart: &'a [ApartView<'a>],
     pub hist: &'a [f32],
@@ -59,12 +64,9 @@ pub struct Ctx<'a> {
     pub costs: Costs,
     pub net: NetId,
     pub region: IBox,
-    /// Track reservation offsets (Chebyshev ball of radius k).
-    pub k_offs: &'a [(i32, i32)],
-    /// Via copper reservation offsets (radius rv), applied on every layer.
-    pub rv_offs: &'a [(i32, i32)],
-    /// Hole-channel offsets (radius rh), planar.
-    pub rh_offs: &'a [(i32, i32)],
+    /// What the net's copper reserves, and the nodes round a via that must have no other.
+    pub rings: &'a Rings,
+    pub holes: &'a [Offset],
     /// Which via kinds exist and what they cost.
     pub vm: &'a crate::vspan::ViaModel,
     /// Pour-continuity costs (`None` = free).
@@ -112,78 +114,21 @@ pub fn ball(r: u32) -> Vec<(i32, i32)> {
 }
 
 impl Ctx<'_> {
-    /// Congestion seen by a base node at `(i, j, l)` with ring `offs`: other nets' rings
-    /// covering the node plus other nets' base nodes inside the ring.
-    fn sum_occ(&self, i: u32, j: u32, l: u32, offs: &[(i32, i32)]) -> f32 {
-        let g = self.grid;
-        let mut s = 0u32;
-        for &(di, dj) in offs {
-            let (x, y) = (i64::from(i) + i64::from(di), i64::from(j) + i64::from(dj));
-            if x >= 0 && y >= 0 && x < i64::from(g.nx) && y < i64::from(g.ny) {
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                {
-                    s += u32::from(self.nb[g.idx(x as u32, y as u32, l) as usize]);
-                }
-            }
+    /// What standing on `n` costs because of other nets, now and in earlier rounds; `None`
+    /// where only free nodes will do and `n` is not one.
+    ///
+    /// A search pays for every node it steps on, so it has to be told what the one it starts
+    /// from costs. Without that price, nets that start from the same node, or from break-outs
+    /// that exclude each other, never make way: neither sees the conflict.
+    #[must_use]
+    pub fn standing(&self, n: NodeIdx) -> Option<f32> {
+        let (i, j, l) = self.grid.coords(n);
+        let cong = Crowd::new(self).track(i, j, l);
+        if self.free_only && cong > 0.0 {
+            return None;
         }
-        let c = g.idx(i, j, l) as usize;
-        s += u32::from(self.occ[c]) + u32::from(self.sextra[c]);
-        #[allow(clippy::cast_precision_loss)]
-        let f = s as f32;
-        f
-    }
-
-    /// Congestion at `(i, j, l)` with the nets that keep [apart](ApartView), given their
-    /// arrays and the ring of the net itself.
-    fn sum_apart<'o>(
-        &self,
-        i: u32,
-        j: u32,
-        l: u32,
-        rings: impl Iterator<Item = (&'o ApartView<'o>, &'o Offs<'o>)>,
-    ) -> f32 {
-        let g = self.grid;
-        let c = g.idx(i, j, l) as usize;
-        let mut s = 0u32;
-        for (a, o) in rings {
-            s += u32::from(a.occ[c]);
-            if o.interior(g, i, j) {
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let at = |d: &i64| u32::from(a.nb[(c as i64 + d) as usize]);
-                s += o.lin.iter().map(at).sum::<u32>();
-            } else {
-                for &(di, dj) in o.list {
-                    let x = u32::try_from(i64::from(i) + i64::from(di));
-                    let y = u32::try_from(i64::from(j) + i64::from(dj));
-                    if let (Ok(x), Ok(y)) = (x, y)
-                        && x < g.nx
-                        && y < g.ny
-                    {
-                        s += u32::from(a.nb[g.idx(x, y, l) as usize]);
-                    }
-                }
-            }
-        }
-        #[allow(clippy::cast_precision_loss)]
-        let f = s as f32;
-        f
-    }
-
-    fn sum_hole(&self, i: u32, j: u32) -> f32 {
-        let g = self.grid;
-        let mut s = 0u32;
-        for &(di, dj) in self.rh_offs {
-            let (x, y) = (i64::from(i) + i64::from(di), i64::from(j) + i64::from(dj));
-            if x >= 0 && y >= 0 && x < i64::from(g.nx) && y < i64::from(g.ny) {
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                {
-                    s += u32::from(self.hole_occ[(y as u32 * g.nx + x as u32) as usize]);
-                }
-            }
-        }
-        #[allow(clippy::cast_precision_loss)]
-        let f = s as f32;
-        f
+        let hist = self.hist_scale * self.hist[n as usize];
+        Some((1.0 + hist) * (1.0 + self.pres_fac * cong) - 1.0)
     }
 
     fn edge_ok(&self, a: NodeIdx, b: NodeIdx, d: Dir8) -> bool {
@@ -275,14 +220,7 @@ pub fn boxed_in(
     let g = ctx.grid;
     let (i0, j0, i1, j1) = ctx.region;
     let from: rustc_hash::FxHashSet<NodeIdx> = sources.iter().map(|s| s.node).collect();
-    let k_offs = Offs::new(ctx.k_offs, g.nx);
-    let rv_offs = Offs::new(ctx.rv_offs, g.nx);
-    let rh_offs = Offs::new(ctx.rh_offs, g.nx);
-    let apart: Vec<(Offs<'_>, Offs<'_>)> =
-        ctx.apart.iter().map(|a| (Offs::new(a.k_offs, g.nx), Offs::new(a.rv_offs, g.nx))).collect();
-    let rings = || ctx.apart.iter().zip(&apart);
-    let used =
-        |n: NodeIdx| ctx.occ[n as usize] > 0 || ctx.apart.iter().any(|a| a.occ[n as usize] > 0);
+    let crowd = Crowd::new(ctx);
     let mut seen: rustc_hash::FxHashSet<NodeIdx> = rustc_hash::FxHashSet::default();
     let mut open: Vec<NodeIdx> = Vec::new();
     // The targets go first. One that lies on the way to another comes up again without its
@@ -310,9 +248,7 @@ pub fn boxed_in(
             continue;
         }
         let (i, j, l) = g.coords(m);
-        let taken = ctx.sum_occ_fast(&k_offs, i, j, l)
-            + ctx.sum_apart(i, j, l, rings().map(|(a, (k, _))| (a, k)));
-        if taken <= 0.0 && ctx.layer_factor(l).is_finite() {
+        if crowd.track(i, j, l) <= 0.0 && ctx.layer_factor(l).is_finite() {
             for d in Dir8::ALL {
                 if heading.is_some_and(|h| turn_cost(&ctx.costs, Some(d), h).is_none()) {
                     continue;
@@ -330,7 +266,7 @@ pub fn boxed_in(
                 if seen.contains(&n)
                     || !ctx.edge_ok(n, m, d)
                     || ctx.own_edges.contains(&(n.min(m), n.max(m)))
-                    || d.is_diagonal() && (used(g.idx(i, y, l)) || used(g.idx(x, j, l)))
+                    || d.is_diagonal() && crowd.beside((x, y), (i, j), l) > 0.0
                 {
                     continue;
                 }
@@ -345,13 +281,7 @@ pub fn boxed_in(
         {
             continue;
         }
-        let taken = ctx.sum_hole_fast(&rh_offs, i, j)
-            + (0..g.nl())
-                .map(|x| {
-                    ctx.sum_occ_fast(&rv_offs, i, j, x)
-                        + ctx.sum_apart(i, j, x, rings().map(|(a, (_, rv))| (a, rv)))
-                })
-                .sum::<f32>();
+        let taken = crowd.holes(i, j) + (0..g.nl()).map(|x| crowd.via(i, j, x)).sum::<f32>();
         if taken <= 0.0 {
             open.extend((0..g.nl()).map(|x| g.idx(i, j, x)).filter(|&n| seen.insert(n)));
         }
@@ -548,6 +478,7 @@ thread_local! {
 }
 
 /// Reservation offsets with their linear index deltas for the interior fast path.
+#[derive(Debug)]
 struct Offs<'a> {
     list: &'a [(i32, i32)],
     lin: Vec<i64>,
@@ -569,45 +500,110 @@ impl<'a> Offs<'a> {
     }
 }
 
-impl Ctx<'_> {
-    /// [`Ctx::sum_occ`] with an interior fast path (no per-offset bounds checks).
-    fn sum_occ_fast(&self, o: &Offs<'_>, i: u32, j: u32, l: u32) -> f32 {
-        let g = self.grid;
-        if !o.interior(g, i, j) {
-            return self.sum_occ(i, j, l, o.list);
+/// How many other nets are in the way of copper of the net that `ctx` is for. Nets that are in
+/// each other's rings count twice.
+#[derive(Debug)]
+pub struct Crowd<'c> {
+    ctx: &'c Ctx<'c>,
+    track: Offs<'c>,
+    track_via: Offs<'c>,
+    via_track: Offs<'c>,
+    via: Offs<'c>,
+    holes: Offs<'c>,
+    apart: Vec<(Offs<'c>, Offs<'c>)>,
+}
+
+impl<'c> Crowd<'c> {
+    #[must_use]
+    pub fn new(ctx: &'c Ctx<'c>) -> Self {
+        let offs = |list: &'c [Offset]| Offs::new(list, ctx.grid.nx);
+        let r = ctx.rings;
+        Self {
+            ctx,
+            track: offs(&r.track),
+            track_via: offs(&r.track_via),
+            via_track: offs(&r.via_track),
+            via: offs(&r.via),
+            holes: offs(ctx.holes),
+            apart: ctx.apart.iter().map(|a| (offs(a.k_offs), offs(a.rv_offs))).collect(),
         }
-        let c = g.idx(i, j, l) as usize;
-        let mut s = 0u32;
-        for &d in &o.lin {
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            {
-                s += u32::from(self.nb[(c as i64 + d) as usize]);
-            }
-        }
-        s += u32::from(self.occ[c]) + u32::from(self.sextra[c]);
-        #[allow(clippy::cast_precision_loss)]
-        let f = s as f32;
-        f
     }
 
-    /// [`Ctx::sum_hole`] with an interior fast path.
-    fn sum_hole_fast(&self, o: &Offs<'_>, i: u32, j: u32) -> f32 {
-        let g = self.grid;
-        if !o.interior(g, i, j) {
-            return self.sum_hole(i, j);
-        }
-        let c = j as usize * g.nx as usize + i as usize;
-        let mut s = 0u32;
-        for &d in &o.lin {
+    /// Sum of `counts` over the nodes `o` round `(i, j, l)`.
+    fn sum(&self, counts: &[u16], o: &Offs<'_>, (i, j, l): (u32, u32, u32)) -> u32 {
+        let g = self.ctx.grid;
+        if o.interior(g, i, j) {
+            let c = i64::from(g.idx(i, j, l));
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            {
-                s += u32::from(self.hole_occ[(c as i64 + d) as usize]);
-            }
+            return o.lin.iter().map(|d| u32::from(counts[(c + d) as usize])).sum();
         }
-        #[allow(clippy::cast_precision_loss)]
-        let f = s as f32;
-        f
+        o.list
+            .iter()
+            .filter_map(|&(di, dj)| Some((i.checked_add_signed(di)?, j.checked_add_signed(dj)?)))
+            .filter(|&(x, y)| x < g.nx && y < g.ny)
+            .map(|(x, y)| u32::from(counts[g.idx(x, y, l) as usize]))
+            .sum()
     }
+
+    /// Nets that keep [apart](ApartView): copper in the rings `mine` round the node, and rings.
+    fn far<'o>(
+        &'o self,
+        at: (u32, u32, u32),
+        mine: impl Fn(&'o (Offs<'c>, Offs<'c>)) -> &'o Offs<'c>,
+    ) -> u32 {
+        let c = self.ctx.grid.idx(at.0, at.1, at.2) as usize;
+        let of = |(a, o): (&ApartView<'_>, &'o (Offs<'c>, Offs<'c>))| {
+            u32::from(a.occ[c]) + self.sum(a.nb, mine(o), at)
+        };
+        self.ctx.apart.iter().zip(&self.apart).map(of).sum()
+    }
+
+    /// For a track on a node.
+    #[must_use]
+    pub fn track(&self, i: u32, j: u32, l: u32) -> f32 {
+        let (ctx, at) = (self.ctx, (i, j, l));
+        let c = ctx.grid.idx(i, j, l) as usize;
+        let usual = self.sum(ctx.nb, &self.track, at)
+            + self.sum(ctx.via_nb, &self.track_via, at)
+            + u32::from(ctx.occ[c])
+            + u32::from(ctx.sextra[c]);
+        count(usual + self.far(at, |o| &o.0))
+    }
+
+    /// For the middle of the diagonal step from `n` to `m` on layer `l`.
+    #[must_use]
+    pub fn beside(&self, n: (u32, u32), m: (u32, u32), l: u32) -> f32 {
+        let (g, r) = (self.ctx.grid, self.ctx.rings);
+        let of = |counts: &[u16], most: u32| -> u32 {
+            let nodes = crate::ring::beside(g, n, m, most);
+            nodes.map(|(i, j)| u32::from(counts[g.idx(i, j, l) as usize])).sum()
+        };
+        let far = self.ctx.apart.iter().map(|a| of(a.occ, 1)).sum::<u32>();
+        count(of(self.ctx.nb, r.beside_track) + of(self.ctx.via_nb, r.beside_via) + far)
+    }
+
+    /// For a via, on one of its layers.
+    #[must_use]
+    pub fn via(&self, i: u32, j: u32, l: u32) -> f32 {
+        let (ctx, at) = (self.ctx, (i, j, l));
+        let c = ctx.grid.idx(i, j, l) as usize;
+        let usual = self.sum(ctx.nb, &self.via_track, at)
+            + self.sum(ctx.via_nb, &self.via, at)
+            + u32::from(ctx.via_occ[c])
+            + u32::from(ctx.sextra[c]);
+        count(usual + self.far(at, |o| &o.1))
+    }
+
+    /// For the hole of a via.
+    #[must_use]
+    pub fn holes(&self, i: u32, j: u32) -> f32 {
+        count(self.sum(self.ctx.hole_nb, &self.holes, (i, j, 0)))
+    }
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn count(n: u32) -> f32 {
+    n as f32
 }
 
 /// Finds a least-cost path from any source to any target, restricted to `ctx.region`
@@ -710,20 +706,7 @@ fn astar_in(
         }
     }
     let costs = ctx.costs;
-    let k_offs = Offs::new(ctx.k_offs, g.nx);
-    let rv_offs = Offs::new(ctx.rv_offs, g.nx);
-    let rh_offs = Offs::new(ctx.rh_offs, g.nx);
-    let apart: Vec<(Offs<'_>, Offs<'_>)> =
-        ctx.apart.iter().map(|a| (Offs::new(a.k_offs, g.nx), Offs::new(a.rv_offs, g.nx))).collect();
-    let rings = || ctx.apart.iter().zip(&apart);
-    let track_cong = |i, j, l| {
-        ctx.sum_occ_fast(&k_offs, i, j, l)
-            + ctx.sum_apart(i, j, l, rings().map(|(a, (k, _))| (a, k)))
-    };
-    let via_cong = |i, j, l| {
-        ctx.sum_occ_fast(&rv_offs, i, j, l)
-            + ctx.sum_apart(i, j, l, rings().map(|(a, (_, rv))| (a, rv)))
-    };
+    let crowd = Crowd::new(ctx);
     let has_own = !ctx.own_nodes.is_empty() || !ctx.own_edges.is_empty();
     let rest = |i: u32, j: u32| match ctx.ahead {
         Some(t) => t[((j - j0) * w + (i - i0)) as usize],
@@ -832,17 +815,12 @@ fn astar_in(
                 bend += costs.via_turn;
             }
             if !recs[lm].has_cong {
-                recs[lm].cong = track_cong(mi, mj, l);
+                recs[lm].cong = crowd.track(mi, mj, l);
                 recs[lm].has_cong = true;
             }
             let mut cong = recs[lm].cong;
             let len = if d.is_diagonal() {
-                let s1 = g.idx(mi, j, l);
-                let s2 = g.idx(i, mj, l);
-                cong += f32::from(ctx.occ[s1 as usize]) + f32::from(ctx.occ[s2 as usize]);
-                for a in ctx.apart {
-                    cong += f32::from(a.occ[s1 as usize]) + f32::from(a.occ[s2 as usize]);
-                }
+                cong += crowd.beside((i, j), (mi, mj), l);
                 std::f32::consts::SQRT_2
             } else {
                 1.0
@@ -866,7 +844,7 @@ fn astar_in(
             // Span-aware layer changes: the kind (and so the layers it occupies and its
             // cost) follows from the span, see `ViaModel::resolve`.
             let planar = g.planar(n);
-            let hole = ctx.sum_hole_fast(&rh_offs, i, j);
+            let hole = crowd.holes(i, j);
             for ll in (0..nl).filter(|&x| x != l) {
                 let m = g.idx(i, j, ll);
                 if !allows(ctx.leg.node[m as usize], ctx.net) || ctx.own_nodes.contains(&m) {
@@ -886,7 +864,7 @@ fn astar_in(
                 };
                 let mut cong = hole;
                 for x in lo..=hi {
-                    cong += via_cong(i, j, x);
+                    cong += crowd.via(i, j, x);
                 }
                 if ctx.free_only && cong > 0.0 {
                     continue;
@@ -916,9 +894,9 @@ fn astar_in(
         {
             let col = ((j - j0) * w + (i - i0)) as usize;
             if vstamp[col] != generation {
-                let mut cong = ctx.sum_hole_fast(&rh_offs, i, j);
+                let mut cong = crowd.holes(i, j);
                 for ll in 0..nl {
-                    cong += via_cong(i, j, ll);
+                    cong += crowd.via(i, j, ll);
                 }
                 vstamp[col] = generation;
                 vcong[col] = cong;
@@ -1050,7 +1028,8 @@ mod tests {
         let zeros16 = vec![0u16; len];
         let zeros_plane = vec![0u16; grid.plane()];
         let hist = vec![0.0f32; len];
-        let (k, rv, rh) = (ball(1), ball(1), ball(1));
+        let rings = Rings { track: ball(1), via_track: ball(1), ..Rings::default() };
+        let holes = ball(1);
         let none_nodes = rustc_hash::FxHashSet::default();
         let none_edges = rustc_hash::FxHashSet::default();
         let vm = crate::vspan::ViaModel::through_only();
@@ -1062,16 +1041,17 @@ mod tests {
             sextra: &zeros16,
             own_nodes: &none_nodes,
             own_edges: &none_edges,
-            hole_occ: &zeros_plane,
+            via_nb: &zeros16,
+            via_occ: &zeros16,
+            hole_nb: &zeros_plane,
             apart: &[],
             hist: &hist,
             pres_fac: 1.0,
             costs: base(),
             net: NetId(3),
             region,
-            k_offs: &k,
-            rv_offs: &rv,
-            rh_offs: &rh,
+            rings: &rings,
+            holes: &holes,
             vm: &vm,
             pour: None,
             near: None,

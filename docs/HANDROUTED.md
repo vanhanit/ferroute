@@ -213,6 +213,17 @@ Open connections, seed 1, two threads.
   Asking for those vias from the start leaves 27 instead of 44 open after the first routing on seven,
   but the pours are cut again afterwards, into other pieces: finished boards after 300 s end between
   6 better and 8 worse. So does routing every net again after the first cut.
+* Repair by large neighbourhoods (after MAPF-LNS2: all nets stay routed, and 1 to 8 of those in
+  conflict are routed anew as long as fewer pairs of nets are in conflict then). Eight random boards
+  with one layer: 236 open without, 84 with swaps, 207–228 with it, 81–91 with it and then swaps, in
+  2 to 4 times the time. On seven the pairs in conflict fall from 72 to 34, and 24 connections are
+  still open.
+* On seven, before the break-outs were fixed: signals allowed on the ground layer (18 instead of 14
+  open after 500 s), the supplies allowed there (14), all nets allowed there (12); half the pitch in
+  the second round of windows for every open connection (10 and 10); the topological core alone (47);
+  a price for traces that run along a row of pins (25–29 instead of 24 after the first routing).
+* A price on a break-out for the traces inside its ring: rp2350-pico2-bb48 60 → 67 open after the
+  first routing. The traces pay already.
 * One more stitching round without rip-up, no windows until only a fortieth of the board is open, and
   matched lengths as the last stage (1200 s): seeds 1, 2, 3 of xerxes 3, 8, 8 → 9, 8, 13 and of
   discretesim-hwtest 30, 42, 33 → 34, 37, 37.

@@ -16,7 +16,7 @@
 
 use super::{
     IBox, NegotiationConfig, NetJob, NetRoute, State, clear_paths, commit, conflicts, disjoint,
-    ends_at, inflate, joined_islands, near_field, overused, reserve, route_one, union_box,
+    ends_at, held, inflate, joined_islands, near_field, overused, reserve, route_one, union_box,
 };
 use crate::access::Stub;
 use crate::grid::{Grid, NodeIdx};
@@ -157,7 +157,7 @@ impl Problem<'_> {
     /// Nets (without `j`) that `r`, just added to `st`, is in conflict with.
     fn victims(&self, st: &State, routes: &[NetRoute], j: usize, r: &NetRoute) -> Vec<usize> {
         let Some(at) = r.bbox else { return Vec::new() };
-        let by = self.plan.rh + 1;
+        let by = self.plan.max_radius() + 1;
         let at = inflate(at, by, self.grid);
         (0..routes.len())
             .filter(|&v| v != j)
@@ -171,32 +171,32 @@ impl Problem<'_> {
     fn attempt(&self, st: &mut State, routes: &[NetRoute], j: usize, now: &Standing) -> Move {
         let (grid, plan) = (self.grid, self.plan);
         let mut mv = Move::default();
-        commit(st, grid, plan, &routes[j], -1);
+        commit(st, &routes[j], -1);
         let mut kept = routes[j].clone();
         one_tree(&self.jobs[j], &st.snode, &mut kept);
         let through = Search { margin: now.margins[j], price: PRICE, most: 1 };
         let mut r = self.route(st, routes, j, &kept, through);
         if r.paths.len() == kept.paths.len() {
-            commit(st, grid, plan, &routes[j], 1);
+            commit(st, &routes[j], 1);
             mv.no_way = true;
             return mv;
         }
-        commit(st, grid, plan, &r, 1);
+        commit(st, &r, 1);
         if conflicts(st, grid, plan, &r) {
-            mv.fought = r.reserved.iter().copied().filter(|&n| overused(st, n as usize)).collect();
+            mv.fought = held(&r).filter(|&n| overused(st, n as usize)).collect();
             for v in self.victims(st, routes, j, &r) {
                 let mut left = self.clear_part(st, v, &routes[v]);
-                commit(st, grid, plan, &routes[v], -1);
-                commit(st, grid, plan, &left, 1);
+                commit(st, &routes[v], -1);
+                commit(st, &left, 1);
                 if left.paths.is_empty() || conflicts(st, grid, plan, &left) {
-                    commit(st, grid, plan, &left, -1);
+                    commit(st, &left, -1);
                     left = NetRoute::default();
                 }
                 mv.changes.push((v, left));
             }
             // In conflict with itself (two of its own holes too close).
             if conflicts(st, grid, plan, &r) {
-                commit(st, grid, plan, &r, -1);
+                commit(st, &r, -1);
                 r = NetRoute::default();
             }
         }
@@ -210,14 +210,14 @@ impl Problem<'_> {
                 break;
             }
             let v = *v;
-            commit(st, grid, plan, route, -1);
+            commit(st, route, -1);
             let free = Search { margin: now.margins[v], price: f32::INFINITY, most: usize::MAX };
             let mut new = self.route(st, routes, v, route, free);
-            commit(st, grid, plan, &new, 1);
+            commit(st, &new, 1);
             if conflicts(st, grid, plan, &new) {
-                commit(st, grid, plan, &new, -1);
+                commit(st, &new, -1);
                 new = std::mem::take(route);
-                commit(st, grid, plan, &new, 1);
+                commit(st, &new, 1);
             }
             let open = self.open(v, &new);
             if open > now.open[v] {
@@ -228,8 +228,8 @@ impl Problem<'_> {
         }
         mv.changes.push((j, r));
         for (v, r) in &mv.changes {
-            commit(st, grid, plan, r, -1);
-            commit(st, grid, plan, &routes[*v], 1);
+            commit(st, r, -1);
+            commit(st, &routes[*v], 1);
             for b in r.bbox.iter().chain(&routes[*v].bbox) {
                 mv.area = Some(mv.area.map_or(*b, |a| union_box(a, *b)));
             }
@@ -292,7 +292,7 @@ pub(super) fn improve(
             states.par_iter_mut().for_each(|st| {
                 mv.fought.iter().for_each(|&n| st.hist[n as usize] += HISTORY);
             });
-            let area = mv.area.map(|a| inflate(a, plan.max_radius() + plan.rh + 1, grid));
+            let area = mv.area.map(|a| inflate(a, 2 * plan.max_radius() + 1, grid));
             if !mv.changes.is_empty()
                 && area.is_some_and(|a| areas.iter().any(|&b| !disjoint(a, b)))
             {
@@ -307,8 +307,8 @@ pub(super) fn improve(
             }
             states.par_iter_mut().for_each(|st| {
                 for (v, r) in &mv.changes {
-                    commit(st, grid, plan, &routes[*v], -1);
-                    commit(st, grid, plan, r, 1);
+                    commit(st, &routes[*v], -1);
+                    commit(st, r, 1);
                 }
             });
             for (v, r) in mv.changes {

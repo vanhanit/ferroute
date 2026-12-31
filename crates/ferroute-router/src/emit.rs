@@ -150,6 +150,7 @@ mod tests {
             path: vec![at, at],
             layer: LayerId(layer),
             reserved: Vec::new(),
+            via_reserved: Vec::new(),
             apart: Vec::new(),
             node: grid.idx(5, 5, u32::from(layer)),
             net,

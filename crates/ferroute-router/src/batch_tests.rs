@@ -26,6 +26,8 @@ struct Instance {
     occ: Vec<u16>,
     nb: Vec<u16>,
     sextra: Vec<u16>,
+    via_nb: Vec<u16>,
+    via_occ: Vec<u16>,
     hole: Vec<u16>,
     hist: Vec<f32>,
     own_nodes: rustc_hash::FxHashSet<NodeIdx>,
@@ -76,6 +78,8 @@ fn instance(seed: u64) -> Instance {
     let occ = small(&mut r, len);
     let nb = small(&mut r, len);
     let sextra = small(&mut r, len);
+    let via_nb = small(&mut r, len);
+    let via_occ = small(&mut r, len);
     let hole = small(&mut r, grid.plane());
     let hist: Vec<f32> = (0..len).map(|_| (r.below(8) as f32) * 0.25).collect();
     let costs = Costs {
@@ -127,6 +131,8 @@ fn instance(seed: u64) -> Instance {
         occ,
         nb,
         sextra,
+        via_nb,
+        via_occ,
         hole,
         hist,
         own_nodes,
@@ -142,14 +148,21 @@ fn instance(seed: u64) -> Instance {
 }
 
 struct Offsets {
-    k: Vec<(i32, i32)>,
-    rv: Vec<(i32, i32)>,
-    rh: Vec<(i32, i32)>,
+    rings: crate::plan::Rings,
+    holes: Vec<(i32, i32)>,
     vm: ViaModel,
 }
 
 fn offsets() -> Offsets {
-    Offsets { k: ball(1), rv: ball(1), rh: ball(0), vm: ViaModel::through_only() }
+    let rings = crate::plan::Rings {
+        track: ball(1),
+        track_via: ball(0),
+        via_track: ball(1),
+        via: ball(1),
+        beside_track: 1,
+        beside_via: 2,
+    };
+    Offsets { rings, holes: ball(0), vm: ViaModel::through_only() }
 }
 
 fn ctx<'a>(x: &'a Instance, o: &'a Offsets) -> Ctx<'a> {
@@ -159,18 +172,19 @@ fn ctx<'a>(x: &'a Instance, o: &'a Offsets) -> Ctx<'a> {
         occ: &x.occ,
         nb: &x.nb,
         sextra: &x.sextra,
+        via_nb: &x.via_nb,
+        via_occ: &x.via_occ,
         own_nodes: &x.own_nodes,
         own_edges: &x.own_edges,
-        hole_occ: &x.hole,
+        hole_nb: &x.hole,
         apart: &[],
         hist: &x.hist,
         pres_fac: x.pres,
         costs: x.costs,
         net: NET,
         region: x.region,
-        k_offs: &o.k,
-        rv_offs: &o.rv,
-        rh_offs: &o.rh,
+        rings: &o.rings,
+        holes: &o.holes,
         vm: &o.vm,
         pour: None,
         near: None,
@@ -266,7 +280,7 @@ fn a_boxed_in_goal_has_no_way() {
         let mut x = instance(seed);
         // Mostly free, or hardly anything has a way over free nodes.
         let mut r = Rng::new(seed);
-        for v in [&mut x.occ, &mut x.hole] {
+        for v in [&mut x.occ, &mut x.via_occ, &mut x.hole] {
             v.iter_mut().for_each(|n| *n *= u16::from(r.below(8) == 0));
         }
         let c = Ctx { free_only: true, ..ctx(&x, &o) };
@@ -307,7 +321,7 @@ fn straight_run_on_free_grid() {
         via: vec![FREE; x.grid.plane()],
         via_span: Vec::new(),
     };
-    for v in [&mut x.occ, &mut x.nb, &mut x.sextra] {
+    for v in [&mut x.occ, &mut x.via_occ, &mut x.via_nb, &mut x.nb, &mut x.sextra] {
         v.iter_mut().for_each(|o| *o = 0);
     }
     x.hist.iter_mut().for_each(|h| *h = 0.0);

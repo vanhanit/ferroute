@@ -682,7 +682,7 @@ fn topological_windows_close_what_lattice_windows_leave_open() {
         a.apply(e);
         check(&a, &DrcConfig::default()).connectivity.connections_missing
     };
-    let board = random_board(31, 14, 2);
+    let board = random_board(3, 14, 2);
     let base = RouterConfig {
         accel: Accel::Cpu,
         max_iterations: 4,
@@ -717,7 +717,7 @@ fn sideways_windows_complete_what_gaining_windows_alone_cannot() {
         a.apply(e);
         check(&a, &DrcConfig::default()).connectivity.connections_missing
     };
-    let board = random_board(10, 14, 1);
+    let board = random_board(31, 14, 1);
     let off = lns::LnsConfig { rounds: 0, window_sideways: 0, ..lns::LnsConfig::default() };
     let base =
         RouterConfig { accel: Accel::Cpu, max_iterations: 8, lns: off, ..RouterConfig::default() };
@@ -730,7 +730,7 @@ fn sideways_windows_complete_what_gaining_windows_alone_cannot() {
         let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().expect("pool");
         pool.install(|| window::improve_windows(&board, &cfg, start.clone()).expect("windows"))
     };
-    assert_eq!(open(&board, &run(0, 4).edit), 2);
+    assert_eq!(open(&board, &run(0, 4).edit), 1);
     let (out, again) = (run(8, 1), run(8, 4));
     assert_eq!(open(&board, &out.edit), 0);
     assert!(out.failed.is_empty(), "{:?}", out.failed);
@@ -738,8 +738,8 @@ fn sideways_windows_complete_what_gaining_windows_alone_cannot() {
     assert_eq!(out.edit, again.edit, "deterministic across thread counts");
 }
 
-/// Detours: the windows of this board gain nothing, not even a result with as many
-/// connections open. By way of one with two open, all of them are completed.
+/// Detours: the windows of this board leave two connections open. By way of results with one
+/// more open, all of them are completed.
 #[test]
 fn detours_complete_what_sideways_windows_cannot() {
     use crate::{lns, window};
@@ -748,7 +748,7 @@ fn detours_complete_what_sideways_windows_cannot() {
         a.apply(e);
         check(&a, &DrcConfig::default()).connectivity.connections_missing
     };
-    let board = random_board(28, 12, 1);
+    let board = random_board(33, 16, 1);
     let on = lns::LnsConfig {
         rounds: 0,
         window_local: true,
@@ -769,7 +769,7 @@ fn detours_complete_what_sideways_windows_cannot() {
         let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().expect("pool");
         pool.install(|| window::improve_windows(&board, &cfg, start.clone()).expect("windows"))
     };
-    assert_eq!(open(&board, &run(0, 4).edit), 1);
+    assert_eq!(open(&board, &run(0, 4).edit), 2);
     let (out, again) = (run(30, 1), run(30, 4));
     assert_eq!(open(&board, &out.edit), 0);
     assert!(out.failed.is_empty(), "{:?}", out.failed);

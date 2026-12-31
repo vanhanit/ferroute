@@ -17,6 +17,7 @@ use crate::giveway::{self, Claim};
 use crate::grid::{Grid, NodeIdx};
 use crate::legality::ClassLegality;
 use crate::plan::Plan;
+use crate::ring::beside;
 use crate::search::{ApartView, Costs, Ctx, Endpoint, IBox, TargetInfo, astar, ball, stub_penalty};
 use crate::vspan::{ViaModel, ViaSite};
 use ferroute_board::{NetId, ViaKind};
@@ -179,11 +180,17 @@ pub fn path_vias(grid: &Grid, path: &[NodeIdx]) -> u32 {
 pub struct NetRoute {
     pub paths: Vec<Vec<NodeIdx>>,
     pub stubs: Vec<u32>,
-    /// Deduplicated base nodes (actual copper sites incl. diagonal side nodes).
+    /// The nodes of its tracks, and those it keeps other nets' tracks off (its own among them);
+    /// each list sorted, without duplicates.
     pub base: Vec<NodeIdx>,
-    /// Deduplicated ring nodes (base nodes dilated by their reservation radius, plus
-    /// stub reservations). `base ⊆ ring`.
     pub reserved: Vec<NodeIdx>,
+    /// The same for vias: where it has one, on every layer it occupies, and the nodes it keeps
+    /// other nets' vias off.
+    pub via_base: Vec<NodeIdx>,
+    pub via_reserved: Vec<NodeIdx>,
+    /// What the rings of nets that keep [apart](Plan::apart) must not hold: its tracks with the
+    /// nodes beside diagonal steps, and its vias.
+    pub far_base: Vec<NodeIdx>,
     /// Per group of [`Plan::apart`] the net is in: its side, and the ring nodes that only
     /// nets of the other side must keep off.
     pub apart: Vec<(usize, u8, Vec<NodeIdx>)>,
@@ -262,11 +269,14 @@ struct State {
     /// Stubs of the same net whose copper overlaps ([`crate::access::stub_clashes`]).
     sclash: Vec<Vec<u32>>,
     snode: Vec<NodeIdx>,
-    /// Number of nets whose base set contains the node.
+    /// Per node: nets with a track there, and nets that keep others' tracks off it.
     nb: Vec<u16>,
-    /// Number of nets whose ring set contains the node.
     occ: Vec<u16>,
-    hole_occ: Vec<u16>,
+    /// The same for vias.
+    via_nb: Vec<u16>,
+    via_occ: Vec<u16>,
+    /// Vias per planar node.
+    hole_nb: Vec<u16>,
     /// Per group of [`Plan::apart`].
     apart: Vec<Sides>,
     hist: Vec<f32>,
@@ -316,99 +326,99 @@ fn reserve(
     stubs: &[Stub],
     r: &mut NetRoute,
 ) {
-    let cp = &plan.classes[class];
-    let k_offs = ball(cp.k);
-    let rv_offs = ball(cp.rv);
-    let mut set: Vec<NodeIdx> = Vec::new();
-    let mut base: Vec<NodeIdx> = Vec::new();
+    let rings = &plan.classes[class].rings;
+    // Nodes round `(i, j)` on layer `l`.
+    let round = |out: &mut Vec<NodeIdx>, (i, j): (u32, u32), l: u32, offs: &[(i32, i32)]| {
+        out.extend(offs.iter().filter_map(|&(di, dj)| {
+            let (x, y) = (i.checked_add_signed(di)?, j.checked_add_signed(dj)?);
+            (x < grid.nx && y < grid.ny).then(|| grid.idx(x, y, l))
+        }));
+    };
+    let tidy = |mut nodes: Vec<NodeIdx>| {
+        nodes.sort_unstable();
+        nodes.dedup();
+        nodes
+    };
+    let (mut base, mut set) = (Vec::new(), Vec::new());
+    let (mut via_base, mut via_set) = (Vec::new(), Vec::new());
+    // Beside the middles of diagonal steps.
+    let mut sides: Vec<NodeIdx> = Vec::new();
     let mut vias: Vec<u32> = Vec::new();
     let mut sites: Vec<ViaSite> = Vec::new();
-    let push_ball = |set: &mut Vec<NodeIdx>, i: u32, j: u32, l: u32, offs: &[(i32, i32)]| {
-        for &(di, dj) in offs {
-            let (x, y) = (i64::from(i) + i64::from(di), i64::from(j) + i64::from(dj));
-            if x >= 0 && y >= 0 && x < i64::from(grid.nx) && y < i64::from(grid.ny) {
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                set.push(grid.idx(x as u32, y as u32, l));
-            }
-        }
-    };
     for path in &r.paths {
         for (k, &n) in path.iter().enumerate() {
             let (i, j, l) = grid.coords(n);
             base.push(n);
-            push_ball(&mut set, i, j, l, &k_offs);
+            round(&mut set, (i, j), l, &rings.track);
+            round(&mut via_set, (i, j), l, &rings.track_via);
             if let Some(&m) = path.get(k + 1) {
                 let (mi, mj, ml) = grid.coords(m);
                 if ml != l {
                     vias.push(grid.planar(n));
                     sites.push(vm.site(leg, net, grid.planar(n), l, ml));
                 } else if mi != i && mj != j {
-                    base.push(grid.idx(mi, j, l));
-                    base.push(grid.idx(i, mj, l));
-                    push_ball(&mut set, mi, j, l, &k_offs);
-                    push_ball(&mut set, i, mj, l, &k_offs);
+                    sides.extend([grid.idx(mi, j, l), grid.idx(i, mj, l)]);
+                    let nodes = |count| {
+                        beside(grid, (i, j), (mi, mj), count).map(|(x, y)| grid.idx(x, y, l))
+                    };
+                    set.extend(nodes(rings.beside_track));
+                    via_set.extend(nodes(rings.beside_via));
                 }
             }
         }
     }
-    vias.sort_unstable();
-    vias.dedup();
+    let vias = tidy(vias);
     sites.sort_unstable();
     sites.dedup();
-    // Where the tracks are (`base` gets the vias too).
-    let mut track_base = if plan.apart.is_empty() { Vec::new() } else { base.clone() };
-    track_base.sort_unstable();
-    track_base.dedup();
-    let mut via_nodes: Vec<(u32, u32, u32)> = Vec::new();
     for s in &sites {
         let (i, j) = (s.planar % grid.nx, s.planar / grid.nx);
         // Through vias occupy every grid layer, the others only the layers they span.
         let (lo, hi) = if s.kind == ViaKind::Through { (0, grid.nl() - 1) } else { (s.lo, s.hi) };
         for l in lo..=hi {
-            base.push(grid.idx(i, j, l));
-            via_nodes.push((i, j, l));
-            push_ball(&mut set, i, j, l, &rv_offs);
+            via_base.push(grid.idx(i, j, l));
+            round(&mut set, (i, j), l, &rings.via_track);
+            round(&mut via_set, (i, j), l, &rings.via);
         }
     }
     for &s in &r.stubs {
         set.extend_from_slice(&stubs[s as usize].reserved);
+        via_set.extend_from_slice(&stubs[s as usize].via_reserved);
     }
-    set.sort_unstable();
-    set.dedup();
+    let (base, set) = (tidy(base), tidy(set));
+    let (via_base, via_set) = (tidy(via_base), tidy(via_set));
     r.apart.clear();
+    r.far_base.clear();
     for (g, group) in plan.apart.iter().enumerate() {
         let Some(side) = group.side[class] else { continue };
+        let tracks = tidy(base.iter().chain(&sides).copied().collect());
         let mut ring: Vec<NodeIdx> = Vec::new();
-        if group.k[class] > 0 {
-            let offs = ball(group.k[class]);
-            for &n in &track_base {
-                let (i, j, l) = grid.coords(n);
-                push_ball(&mut ring, i, j, l, &offs);
-            }
-        }
-        if group.rv[class] > 0 {
-            let offs = ball(group.rv[class]);
-            for &(i, j, l) in &via_nodes {
-                push_ball(&mut ring, i, j, l, &offs);
+        for (nodes, radius) in [(&tracks, group.k[class]), (&via_base, group.rv[class])] {
+            if radius > 0 {
+                let offs = ball(radius);
+                for &n in nodes {
+                    let (i, j, l) = grid.coords(n);
+                    round(&mut ring, (i, j), l, &offs);
+                }
             }
         }
         for &s in &r.stubs {
             let own = stubs[s as usize].apart.iter().filter(|(k, _)| *k == g);
             own.for_each(|(_, nodes)| ring.extend_from_slice(nodes));
         }
-        ring.sort_unstable();
-        ring.dedup();
-        r.apart.push((g, side, ring));
+        r.apart.push((g, side, tidy(ring)));
+        if r.far_base.is_empty() {
+            r.far_base = tidy(tracks.into_iter().chain(via_base.iter().copied()).collect());
+        }
     }
-    base.sort_unstable();
-    base.dedup();
-    r.base = base;
     let rings = r.apart.iter().flat_map(|(_, _, ring)| ring);
-    r.bbox = set.iter().chain(rings).fold(None, |acc: Option<IBox>, &n| {
+    r.bbox = set.iter().chain(&via_set).chain(rings).fold(None, |acc: Option<IBox>, &n| {
         let (i, j, _) = grid.coords(n);
         Some(acc.map_or((i, j, i, j), |b| union_box(b, (i, j, i, j))))
     });
+    r.base = base;
     r.reserved = set;
+    r.via_base = via_base;
+    r.via_reserved = via_set;
     r.vias = vias;
     r.via_sites = sites;
 }
@@ -422,7 +432,9 @@ struct Counts<'a> {
     sextra: &'a mut [u16],
     nb: &'a mut [u16],
     occ: &'a mut [u16],
-    hole_occ: &'a mut [u16],
+    via_nb: &'a mut [u16],
+    via_occ: &'a mut [u16],
+    hole_nb: &'a mut [u16],
 }
 
 /// Adds (`sign > 0`) or removes the occupancy of route `r` to / from `c`.
@@ -430,8 +442,6 @@ fn apply_counts(
     c: &mut Counts<'_>,
     sconf: &[Vec<u32>],
     snode: &[NodeIdx],
-    grid: &Grid,
-    plan: &Plan,
     r: &NetRoute,
     sign: i32,
 ) {
@@ -446,35 +456,35 @@ fn apply_counts(
     for &n in &r.reserved {
         bump(&mut c.occ[n as usize], sign);
     }
-    let rh = ball(plan.rh);
+    for &n in &r.via_base {
+        bump(&mut c.via_nb[n as usize], sign);
+    }
+    for &n in &r.via_reserved {
+        bump(&mut c.via_occ[n as usize], sign);
+    }
     for &v in &r.vias {
-        let (i, j) = (v % grid.nx, v / grid.nx);
-        for &(di, dj) in &rh {
-            let (x, y) = (i64::from(i) + i64::from(di), i64::from(j) + i64::from(dj));
-            if x >= 0 && y >= 0 && x < i64::from(grid.nx) && y < i64::from(grid.ny) {
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                bump(&mut c.hole_occ[(y as u32 * grid.nx + x as u32) as usize], sign);
-            }
-        }
+        bump(&mut c.hole_nb[v as usize], sign);
     }
 }
 
-fn commit(st: &mut State, grid: &Grid, plan: &Plan, r: &NetRoute, sign: i32) {
+fn commit(st: &mut State, r: &NetRoute, sign: i32) {
     for &s in &r.stubs {
         bump(&mut st.stub_used[s as usize], sign);
     }
     for (g, side, ring) in &r.apart {
         let (sides, s) = (&mut st.apart[*g], usize::from(*side));
-        r.base.iter().for_each(|&n| bump(&mut sides.nb[s][n as usize], sign));
+        r.far_base.iter().for_each(|&n| bump(&mut sides.nb[s][n as usize], sign));
         ring.iter().for_each(|&n| bump(&mut sides.occ[s][n as usize], sign));
     }
     let mut c = Counts {
         sextra: &mut st.sextra,
         nb: &mut st.nb,
         occ: &mut st.occ,
-        hole_occ: &mut st.hole_occ,
+        via_nb: &mut st.via_nb,
+        via_occ: &mut st.via_occ,
+        hole_nb: &mut st.hole_nb,
     };
-    apply_counts(&mut c, &st.sconf, &st.snode, grid, plan, r, sign);
+    apply_counts(&mut c, &st.sconf, &st.snode, r, sign);
 }
 
 /// Batched mode: the frozen snapshot as one net sees it -- the current occupancy without
@@ -483,26 +493,49 @@ struct Snapshot {
     sextra: Vec<u16>,
     nb: Vec<u16>,
     occ: Vec<u16>,
-    hole_occ: Vec<u16>,
+    via_nb: Vec<u16>,
+    via_occ: Vec<u16>,
+    hole_nb: Vec<u16>,
 }
 
-fn snapshot_without(st: &State, grid: &Grid, plan: &Plan, own: &NetRoute) -> Snapshot {
+fn snapshot_without(st: &State, own: &NetRoute) -> Snapshot {
     let mut s = Snapshot {
         sextra: st.sextra.clone(),
         nb: st.nb.clone(),
         occ: st.occ.clone(),
-        hole_occ: st.hole_occ.clone(),
+        via_nb: st.via_nb.clone(),
+        via_occ: st.via_occ.clone(),
+        hole_nb: st.hole_nb.clone(),
     };
-    let mut c =
-        Counts { sextra: &mut s.sextra, nb: &mut s.nb, occ: &mut s.occ, hole_occ: &mut s.hole_occ };
-    apply_counts(&mut c, &st.sconf, &st.snode, grid, plan, own, -1);
+    let mut c = Counts {
+        sextra: &mut s.sextra,
+        nb: &mut s.nb,
+        occ: &mut s.occ,
+        via_nb: &mut s.via_nb,
+        via_occ: &mut s.via_occ,
+        hole_nb: &mut s.hole_nb,
+    };
+    apply_counts(&mut c, &st.sconf, &st.snode, own, -1);
     s
 }
 
 /// A node is overused when some net has a base node there and at least two nets
-/// (hence another net) hold it in a ring.
+/// (hence another net) hold it in a ring; or a via there is too close to another net's stub.
 fn overused(st: &State, n: usize) -> bool {
+    crowded(st, n) || via_crowded(st, n)
+}
+
+fn crowded(st: &State, n: usize) -> bool {
     st.nb[n] >= 1 && st.occ[n] >= 2
+}
+
+fn via_crowded(st: &State, n: usize) -> bool {
+    st.via_nb[n] >= 1 && st.via_occ[n] >= 2
+}
+
+/// The nodes a route has or reserves, for tracks and for vias; some come twice.
+fn held(r: &NetRoute) -> impl Iterator<Item = NodeIdx> {
+    r.reserved.iter().chain(&r.via_reserved).copied()
 }
 
 /// [`overused`], or copper of one side of a group stands in a ring of the other.
@@ -518,32 +551,41 @@ fn conflicts(st: &State, grid: &Grid, plan: &Plan, r: &NetRoute) -> bool {
     if r.stubs.iter().any(|&s| stub_conflict(st, s)) {
         return true;
     }
-    if r.reserved.iter().any(|&n| overused(st, n as usize)) {
+    if held(r).any(|n| overused(st, n as usize)) {
         return true;
     }
     if r.apart.iter().any(|(g, side, ring)| {
         let (sides, other) = (&st.apart[*g], usize::from(1 - *side));
-        r.base.iter().any(|&n| sides.occ[other][n as usize] > 0)
+        r.far_base.iter().any(|&n| sides.occ[other][n as usize] > 0)
             || ring.iter().any(|&n| sides.nb[other][n as usize] > 0)
     }) {
         return true;
     }
-    let rh = ball(plan.rh);
-    r.vias.iter().any(|&v| hole_sites(grid, &rh, v).any(|s| st.hole_occ[s] > 1))
+    r.vias.iter().any(|&v| holes_near(st, grid, plan, v) > 1)
 }
 
-/// Lattice sites (of one layer) inside the hole clearance `rh` round the via at `v`.
-fn hole_sites<'a>(
-    grid: &'a Grid,
-    rh: &'a [(i32, i32)],
-    v: NodeIdx,
-) -> impl Iterator<Item = usize> + 'a {
-    let (i, j) = (i64::from(v % grid.nx), i64::from(v / grid.nx));
-    rh.iter().filter_map(move |&(di, dj)| {
-        let (x, y) = (i + i64::from(di), j + i64::from(dj));
-        let inside = (0..i64::from(grid.nx)).contains(&x) && (0..i64::from(grid.ny)).contains(&y);
-        inside.then(|| usize::try_from(y * i64::from(grid.nx) + x).unwrap_or(0))
+/// The planar nodes whose vias would be too close to one at `v` for their holes, itself
+/// included.
+fn hole_sites<'a>(grid: &'a Grid, plan: &'a Plan, v: u32) -> impl Iterator<Item = u32> + 'a {
+    let (i, j) = (v % grid.nx, v / grid.nx);
+    plan.holes.iter().filter_map(move |&(di, dj)| {
+        let (x, y) = (i.checked_add_signed(di)?, j.checked_add_signed(dj)?);
+        (x < grid.nx && y < grid.ny).then_some(y * grid.nx + x)
     })
+}
+
+/// How many vias, of any net, are that close to the planar node `v`.
+fn holes_near(st: &State, grid: &Grid, plan: &Plan, v: u32) -> u16 {
+    hole_sites(grid, plan, v).map(|s| st.hole_nb[s as usize]).sum()
+}
+
+/// The planar nodes of vias too close to others for their holes, each with how many others.
+fn crowded_holes(st: &State, grid: &Grid, plan: &Plan) -> Vec<(usize, u16)> {
+    let drilled = (0u32..).zip(&st.hole_nb).filter(|(_, n)| **n > 0);
+    drilled
+        .map(|(v, _)| (v as usize, holes_near(st, grid, plan, v) - 1))
+        .filter(|&(_, others)| others > 0)
+        .collect()
 }
 
 /// A small board is swapped only where less time is left than this many times what the
@@ -564,32 +606,41 @@ fn stalled(todo: &[usize]) -> bool {
     let (Some(&best), Some(&now)) = (before.iter().min(), recent.iter().min()) else {
         return false;
     };
-    now >= STALL_NETS && now * 100 > best * (100 - STALL_PROGRESS)
+    let least = STALL_NETS;
+    now >= least && now * 100 > best * (100 - STALL_PROGRESS)
 }
 
 /// Side and index of the nets with copper on a node, and of those with a ring there.
 type Disputants = [Vec<(u8, usize)>; 2];
 
+/// What nets can be at odds over on a node ([`clashes`]).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Claimed {
+    Track,
+    Via,
+}
+
 /// Per net, the nets it shares an overused node, a hole clearance or conflicting stubs with.
 fn clashes(st: &State, grid: &Grid, plan: &Plan, routes: &[NetRoute]) -> Vec<BTreeSet<usize>> {
-    let rh = ball(plan.rh);
     // Per group that keeps apart and node in dispute: the nets with copper and with rings.
     let mut apart: BTreeMap<(usize, NodeIdx), Disputants> = BTreeMap::new();
-    // Users of an overused node, or (`true`) of a hole site.
-    let mut users: BTreeMap<(bool, usize), Vec<usize>> = BTreeMap::new();
+    // Users of an overused node, as tracks or as vias see it, and of vias.
+    let mut users: BTreeMap<(Claimed, usize), Vec<usize>> = BTreeMap::new();
+    let mut drilled: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
     let mut by_stub: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
     for (j, r) in routes.iter().enumerate() {
-        for &n in r.reserved.iter().filter(|&&n| overused(st, n as usize)) {
-            users.entry((false, n as usize)).or_default().push(j);
+        for &n in r.reserved.iter().filter(|&&n| crowded(st, n as usize)) {
+            users.entry((Claimed::Track, n as usize)).or_default().push(j);
+        }
+        for &n in r.via_reserved.iter().filter(|&&n| via_crowded(st, n as usize)) {
+            users.entry((Claimed::Via, n as usize)).or_default().push(j);
         }
         for &v in &r.vias {
-            for site in hole_sites(grid, &rh, v).filter(|&s| st.hole_occ[s] > 1) {
-                users.entry((true, site)).or_default().push(j);
-            }
+            drilled.entry(v).or_default().push(j);
         }
         for (g, side, ring) in &r.apart {
             let clash = |n: &&NodeIdx| st.apart[*g].clash(**n as usize);
-            for (kind, nodes) in [&r.base, ring].into_iter().enumerate() {
+            for (kind, nodes) in [&r.far_base, ring].into_iter().enumerate() {
                 for &n in nodes.iter().filter(clash) {
                     apart.entry((*g, n)).or_default()[kind].push((*side, j));
                 }
@@ -609,6 +660,11 @@ fn clashes(st: &State, grid: &Grid, plan: &Plan, routes: &[NetRoute]) -> Vec<BTr
     for nets in users.values() {
         for (k, &a) in nets.iter().enumerate() {
             nets[k + 1..].iter().for_each(|&b| join(a, b));
+        }
+    }
+    for (&v, nets) in &drilled {
+        for others in hole_sites(grid, plan, v).filter_map(|s| drilled.get(&s)) {
+            nets.iter().for_each(|&a| others.iter().for_each(|&b| join(a, b)));
         }
     }
     for [copper, rings] in apart.values() {
@@ -707,7 +763,9 @@ fn plane_sources(job: &NetJob, connected: &[bool]) -> Vec<Endpoint> {
 
 /// Search sources for the next connection of a net: every lattice node of the tree built
 /// so far (with the departures that would create an acid trap forbidden) plus the
-/// terminals of connected islands (arriving with their stub heading).
+/// terminals of connected islands (arriving with their stub heading). A terminal that is not
+/// part of the tree yet also costs what `standing` says ([`Ctx::standing`]).
+#[allow(clippy::too_many_arguments)]
 fn tree_sources(
     grid: &Grid,
     job: &NetJob,
@@ -716,6 +774,7 @@ fn tree_sources(
     stub_heads: &[(NodeIdx, Dir8)],
     blocked: &dyn Fn(Option<u32>) -> bool,
     penalty: &dyn Fn(Option<u32>) -> f32,
+    standing: &dyn Fn(NodeIdx) -> Option<f32>,
 ) -> Vec<Endpoint> {
     let inc = crate::junction::incident(grid, paths, stub_heads);
     let mut out: Vec<Endpoint> = Vec::new();
@@ -724,11 +783,15 @@ fn tree_sources(
             continue;
         }
         for t in ts.iter().filter(|t| !blocked(t.stub)) {
+            let on_tree = inc.contains_key(&t.node);
+            let Some(price) = (if on_tree { Some(0.0) } else { standing(t.node) }) else {
+                continue;
+            };
             // Starting here uses this terminal's stub, so its copper counts too.
             let mask =
                 inc.get(&t.node).copied().unwrap_or(0) | t.heading.map_or(0, crate::junction::bit);
             out.push(Endpoint {
-                cost: penalty(t.stub),
+                cost: penalty(t.stub) + price,
                 node: t.node,
                 heading: t.heading.map(Dir8::opposite),
                 forbid: crate::junction::forbidden_departures(mask),
@@ -766,25 +829,17 @@ fn route_one(
     // Batched mode (`own_prev` = the net's route in the frozen snapshot): search against
     // the snapshot without the net's own previous copper.
     let batched = own_prev.is_some();
-    let snap = own_prev.map(|r| snapshot_without(st, grid, plan, r));
+    let snap = own_prev.map(|r| snapshot_without(st, r));
     let mut bstats = crate::batch::BatchStats::default();
     // The net's step costs, shared by its searches (the snapshot is frozen meanwhile).
     let mut tables: Option<crate::batch::Tables> = None;
-    let cp = &plan.classes[job.class];
-    let k_offs = ball(cp.k);
-    let rv_offs = ball(cp.rv);
-    let rh_offs = ball(plan.rh);
-    // Rings against the nets it keeps farther from, without the usual ones inside.
-    let beyond = |r: u32, usual: u32| -> Vec<(i32, i32)> {
-        let far = |&(i, j): &(i32, i32)| i.unsigned_abs().max(j.unsigned_abs()) > usual;
-        if r == 0 { Vec::new() } else { ball(r).into_iter().filter(far).collect() }
-    };
+    // Rings against the nets it keeps farther from.
+    let far = |r: u32| if r == 0 { Vec::new() } else { ball(r) };
     let groups = plan.apart.iter().zip(&st.apart);
     let mine: Vec<_> = groups
         .filter_map(|(g, sides)| {
             let other = usize::from(1 - g.side[job.class]?);
-            let (k, rv) = (beyond(g.k[job.class], cp.k), beyond(g.rv[job.class], cp.rv));
-            Some((sides, other, k, rv))
+            Some((sides, other, far(g.k[job.class]), far(g.rv[job.class])))
         })
         .collect();
     let apart: Vec<ApartView<'_>> = mine
@@ -806,21 +861,22 @@ fn route_one(
         occ: snap.as_ref().map_or(&st.occ, |s| &s.occ),
         nb: snap.as_ref().map_or(&st.nb, |s| &s.nb),
         sextra: snap.as_ref().map_or(&st.sextra, |s| &s.sextra),
-        hole_occ: snap.as_ref().map_or(&st.hole_occ, |s| &s.hole_occ),
+        via_nb: snap.as_ref().map_or(&st.via_nb, |s| &s.via_nb),
+        via_occ: snap.as_ref().map_or(&st.via_occ, |s| &s.via_occ),
+        hole_nb: snap.as_ref().map_or(&st.hole_nb, |s| &s.hole_nb),
         apart: &apart,
         hist: &st.hist,
         pres_fac: if pres_fac.is_infinite() { 1.0 } else { pres_fac * job.cong_scale.max(0.0) },
         costs: job.costs,
         net: job.net,
         region: inflate(job.tbox, margin, grid),
-        k_offs: &k_offs,
-        rv_offs: &rv_offs,
-        rh_offs: &rh_offs,
+        rings: &plan.classes[job.class].rings,
+        holes: &plan.holes,
         vm,
         pour: pour.map(|c| crate::pour::PourView::new(c, job.net)),
         near,
         lean,
-        via_gap: u8::try_from((2 * plan.rh + 1).min(7)).unwrap_or(7),
+        via_gap: u8::try_from(plan.via_gap.min(7)).unwrap_or(7),
         layer_mul: &job.layer_mul,
         hist_scale: job.cong_scale.max(0.0),
         no_via: job.no_via,
@@ -958,7 +1014,9 @@ fn route_one(
         let sources = if !job.plane.is_empty() {
             plane_sources(job, &connected)
         } else {
-            tree_sources(grid, job, &connected, &route.paths, &stub_heads, &blocked, &penalty)
+            let price = |n: NodeIdx| ctx.standing(n);
+            let paths = &route.paths;
+            tree_sources(grid, job, &connected, paths, &stub_heads, &blocked, &penalty, &price)
         };
         // Targets: terminals of unconnected islands; the route must continue into the stub.
         let target = |n: NodeIdx| {
@@ -1117,7 +1175,9 @@ pub fn negotiate(
         snode: stubs.iter().map(|s| s.node).collect(),
         nb: vec![0; grid.len()],
         occ: vec![0; grid.len()],
-        hole_occ: vec![0; grid.plane()],
+        via_nb: vec![0; grid.len()],
+        via_occ: vec![0; grid.len()],
+        hole_nb: vec![0; grid.plane()],
         apart: plan
             .apart
             .iter()
@@ -1231,7 +1291,7 @@ pub fn negotiate(
             if cfg.batch.is_none() {
                 for &j in &batch {
                     let old = std::mem::take(&mut routes[j]);
-                    commit(&mut st, grid, plan, &old, -1);
+                    commit(&mut st, &old, -1);
                 }
             }
             if let Some(b) = bstats.as_mut() {
@@ -1264,9 +1324,9 @@ pub fn negotiate(
                 if let Some(b) = bstats.as_mut() {
                     b.merge(&bs);
                     let old = std::mem::take(&mut routes[j]);
-                    commit(&mut st, grid, plan, &old, -1);
+                    commit(&mut st, &old, -1);
                 }
-                commit(&mut st, grid, plan, &r, 1);
+                commit(&mut st, &r, 1);
                 attempted[j] = true;
                 if !r.complete {
                     margins[j] = margins[j].saturating_mul(3).max(margins[j].saturating_add(8));
@@ -1284,18 +1344,17 @@ pub fn negotiate(
         // History update on overused resources.
         for n in 0..st.occ.len() {
             if overused(&st, n) {
-                st.hist[n] += cfg.hist_fac * f32::from(st.occ[n] - 1);
+                let others = st.occ[n].max(st.via_occ[n]) - 1;
+                st.hist[n] += cfg.hist_fac * f32::from(others);
             }
             if st.apart.iter().any(|g| g.clash(n)) {
                 st.hist[n] += cfg.hist_fac;
             }
         }
         let plane = grid.plane();
-        for (p, &o) in st.hole_occ.iter().enumerate() {
-            if o > 1 {
-                for l in 0..grid.layers.len() {
-                    st.hist[l * plane + p] += cfg.hist_fac * f32::from(o - 1);
-                }
+        for (v, others) in crowded_holes(&st, grid, plan) {
+            for l in 0..grid.layers.len() {
+                st.hist[l * plane + v] += cfg.hist_fac * f32::from(others);
             }
         }
         pres_fac *= cfg.pres_fac_mult;
@@ -1307,7 +1366,7 @@ pub fn negotiate(
                 st.stub_used[k] > 0 && stub_conflict(&st, u32::try_from(k).unwrap_or(u32::MAX))
             })
             .count()
-        + st.hole_occ.iter().filter(|&&o| o > 1).count();
+        + crowded_holes(&st, grid, plan).len();
     stats.overused_sites = (0..st.occ.len())
         .filter(|&n| disputed(&st, n))
         .take(32)
@@ -1357,10 +1416,10 @@ pub fn negotiate(
         left.stubs.retain(|&s| ends_at(&left.paths, st.snode[s as usize]));
         left.complete = false;
         sized(&mut left);
-        commit(&mut st, grid, plan, &old, -1);
-        commit(&mut st, grid, plan, &left, 1);
+        commit(&mut st, &old, -1);
+        commit(&mut st, &left, 1);
         if left.paths.is_empty() || conflicts(&st, grid, plan, &left) {
-            commit(&mut st, grid, plan, &left, -1);
+            commit(&mut st, &left, -1);
             stats.ripped_for_legality += 1;
         } else {
             stats.trimmed_for_legality += 1;
@@ -1435,11 +1494,11 @@ pub fn negotiate(
                 continue;
             }
             reserve(grid, plan, &cfg.vm, &legal[job.class], job.net, job.class, stubs, &mut cand);
-            commit(&mut st, grid, plan, &routes[j], -1);
-            commit(&mut st, grid, plan, &cand, 1);
+            commit(&mut st, &routes[j], -1);
+            commit(&mut st, &cand, 1);
             if conflicts(&st, grid, plan, &cand) {
-                commit(&mut st, grid, plan, &cand, -1);
-                commit(&mut st, grid, plan, &routes[j], 1);
+                commit(&mut st, &cand, -1);
+                commit(&mut st, &routes[j], 1);
             } else {
                 routes[j] = cand;
                 stats.smoothed_nets += 1;
@@ -1447,7 +1506,7 @@ pub fn negotiate(
         }
     }
     debug_assert!(
-        (0..st.occ.len()).all(|n| !disputed(&st, n)) && st.hole_occ.iter().all(|&o| o <= 1)
+        (0..st.occ.len()).all(|n| !disputed(&st, n)) && crowded_holes(&st, grid, plan).is_empty()
     );
     (routes, stats)
 }

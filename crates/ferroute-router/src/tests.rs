@@ -1345,7 +1345,7 @@ fn weak_start(seed: u64) -> (Board, RouterConfig, RouteOutcome) {
 
 #[test]
 fn window_reroute_completes_a_connection_only_a_neighbour_rip_up_frees() {
-    let (board, cfg, start) = weak_start(14);
+    let (board, cfg, start) = weak_start(28);
     let before = missing(&board, &start.edit);
     assert!(before > 0, "the weak pass must leave connections open");
     let out = window::improve_windows(&board, &cfg, start).expect("windows");
@@ -1409,7 +1409,7 @@ fn window_reroute_never_loses_connections() {
 
 #[test]
 fn window_reroute_is_deterministic_across_thread_counts() {
-    let (board, cfg, start) = weak_start(14);
+    let (board, cfg, start) = weak_start(28);
     let run = |threads: usize| {
         let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().expect("pool");
         pool.install(|| window::improve_windows(&board, &cfg, start.clone()).expect("windows"))
@@ -1446,7 +1446,7 @@ fn windows_side_by_side_close_as_much_as_in_turn() {
 
 #[test]
 fn window_reroute_is_off_with_zero_rounds() {
-    let (board, mut cfg, start) = weak_start(14);
+    let (board, mut cfg, start) = weak_start(28);
     cfg.lns.window_rounds = 0;
     let out = window::improve_windows(&board, &cfg, start.clone()).expect("windows");
     assert_eq!(out.edit, start.edit);
