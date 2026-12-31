@@ -4,13 +4,23 @@
 
 use super::{PipelineResult, grown_nets, missing_per_net, refilled_zones};
 use ferroute_board::{Board, BoardEdit, NetId};
+use ferroute_drc::quality::{LooseKind, loose_ends};
 use ferroute_drc::{DrcConfig, DrcReport, ItemRef, ViolationKind, check};
 use ferroute_router::deadline::Deadline;
 use ferroute_router::ends::{Change, settle};
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
 
-/// Boards checked at most to find the changes that can be made, and once the time is up.
-const MAX_CHECKS: [usize; 2] = [32, 10];
+/// Boards checked at most to find the changes that can be made.
+const MAX_CHECKS: usize = 32;
+/// Once the time is up: this many, and more only while they have taken no longer than this.
+const LATE_CHECKS: usize = 10;
+const LATE: Duration = Duration::from_secs(15);
+
+/// Whether another board may be checked after `checks` of them, which took `spent`.
+const fn may_check(checks: usize, spent: Duration, late: bool) -> bool {
+    checks < MAX_CHECKS && (!late || checks < LATE_CHECKS || spent.as_nanos() < LATE.as_nanos())
+}
 
 /// Settles the loose ends of the run's copper: all of them, or else those that the oracle
 /// accepts, without what it blames, or by halves (with fewer tries once `deadline` has expired).
@@ -22,41 +32,45 @@ pub(super) fn settle_ends(res: &mut PipelineResult, deadline: &Deadline) {
     if b.tracks[t0..] != e.new_tracks || b.vias[v0..] != e.new_vias {
         return;
     }
-    let mut open: Vec<Vec<Change>> = vec![settle(b, t0, v0)];
-    let found = open[0].len();
+    let changes = settle(b, t0, v0);
+    let found = changes.len();
     let mut gate = Gate { refilled: refilled_zones(res), once_cut: None };
     let mut done: Vec<Change> = Vec::new();
     let mut checks = 0;
-    while let Some(group) = open.pop() {
-        if group.is_empty() || checks >= MAX_CHECKS[usize::from(deadline.expired())] {
-            continue;
-        }
-        checks += 1;
-        let size = group.len();
-        let all: Vec<Change> = done.iter().chain(&group).cloned().collect();
-        let next = with_changes(res, [t0, v0], &all);
-        let drc = check(&next.0, &DrcConfig::default());
-        let nets = gate.worse_nets(res, &next.0, &drc);
-        if nets.is_empty() && fewer_faults(res, &drc) {
-            done = all;
-            continue;
-        }
-        let blamed = blamed(res, &group, &nets, &drc, next.0.tracks.len());
-        let of = |bad: bool| -> Vec<Change> {
-            let marked = group.iter().zip(&blamed).filter(|&(_, &b)| b == bad);
-            marked.map(|(c, _)| c.clone()).filter(|c| !relieves(res, c, &drc)).collect()
-        };
-        let (bad, good) = (of(true), of(false));
-        // What is to blame gets its tries last.
-        if bad.is_empty() || good.is_empty() {
-            let one = [bad, good].concat();
-            if one.len() < size || one.len() > 1 {
-                let (a, b) = one.split_at(if one.len() < size { 0 } else { one.len() / 2 });
-                open.extend([a.to_vec(), b.to_vec()]);
+    let began = Instant::now();
+    for first in by_need(b, changes) {
+        let mut open: Vec<Vec<Change>> = vec![first];
+        while let Some(group) = open.pop() {
+            if group.is_empty() || !may_check(checks, began.elapsed(), deadline.expired()) {
+                continue;
             }
-        } else {
-            open.insert(0, bad);
-            open.push(good);
+            checks += 1;
+            let size = group.len();
+            let all: Vec<Change> = done.iter().chain(&group).cloned().collect();
+            let next = with_changes(res, [t0, v0], &all);
+            let drc = check(&next.0, &DrcConfig::default());
+            let nets = gate.worse_nets(res, &next.0, &drc);
+            if nets.is_empty() && fewer_faults(res, &drc) {
+                done = all;
+                continue;
+            }
+            let blamed = blamed(res, &group, &nets, &drc, next.0.tracks.len());
+            let of = |bad: bool| -> Vec<Change> {
+                let marked = group.iter().zip(&blamed).filter(|&(_, &b)| b == bad);
+                marked.map(|(c, _)| c.clone()).filter(|c| !relieves(res, c, &drc)).collect()
+            };
+            let (bad, good) = (of(true), of(false));
+            // What is to blame gets its tries last.
+            if bad.is_empty() || good.is_empty() {
+                let one = [bad, good].concat();
+                if one.len() < size || one.len() > 1 {
+                    let (a, b) = one.split_at(if one.len() < size { 0 } else { one.len() / 2 });
+                    open.extend([a.to_vec(), b.to_vec()]);
+                }
+            } else {
+                open.insert(0, bad);
+                open.push(good);
+            }
         }
     }
     tracing::debug!(done = done.len(), of = found, checks, "loose ends");
@@ -75,6 +89,22 @@ pub(super) fn settle_ends(res: &mut PipelineResult, deadline: &Deadline) {
     res.metrics.total_violations = res.drc.violations.len();
     res.metrics.constraint_issues = res.constraint_issues.len();
     (res.board_after, res.edit) = (board, edit);
+}
+
+/// `changes` for ends in the open, which everybody sees, and then those for ends inside a pour.
+fn by_need(board: &Board, changes: Vec<Change>) -> [Vec<Change>; 2] {
+    let ends = loose_ends(board);
+    let bare: Vec<ItemRef> =
+        ends.iter().filter(|e| e.kind != LooseKind::InPour).map(|e| e.item).collect();
+    let (bare, poured) = changes.into_iter().partition(|c| {
+        let gone = |i: &ItemRef| match *i {
+            ItemRef::Track(k) => c.gone.contains(&(k as usize)),
+            ItemRef::Via(k) => c.gone_vias.contains(&(k as usize)),
+            _ => false,
+        };
+        bare.iter().any(gone)
+    });
+    [bare, poured]
 }
 
 /// Which of `changes`, the last ones made on a board of `tracks` tracks, `drc` finds at fault: a
@@ -198,8 +228,9 @@ mod tests {
     use super::*;
     use crate::{PipelineConfig, run};
     use ferroute_board::builder::{BoardBuilder, mm, pt10};
-    use ferroute_board::{IslandRemoval, LayerId, LayerSet, Origin, PadConnection, Track, Zone};
-    use ferroute_drc::quality::loose_ends;
+    use ferroute_board::{
+        IslandRemoval, LayerId, LayerSet, Origin, PadConnection, Track, Zone, ZoneFill,
+    };
     use ferroute_geom::{Point, Polygon, Rect};
 
     fn track(net: NetId, from: Point, to: Point) -> Track {
@@ -247,6 +278,30 @@ mod tests {
         res.board_after.tracks.extend_from_slice(tracks);
         res.edit.new_tracks.extend_from_slice(tracks);
         res.metrics.wirelength_mm += tracks.iter().map(|t| t.start.dist(t.end)).sum::<f64>() / 1e6;
+    }
+
+    /// Once the time is up a big board gets few checks, but a quick one all it needs.
+    #[test]
+    fn late_checks_go_on_while_they_are_quick() {
+        let after = |checks, secs, late| may_check(checks, Duration::from_secs(secs), late);
+        assert!(after(31, 600, false) && !after(32, 0, false));
+        assert!(after(9, 600, true) && !after(10, 600, true));
+        assert!(after(31, 3, true) && !after(32, 3, true));
+    }
+
+    /// A stray trace in the open comes before one that ends in its pour.
+    #[test]
+    fn ends_in_the_open_come_first() {
+        let (mut res, [gnd, a, _]) = routed();
+        let first = [res.board_after.tracks.len(), res.board_after.vias.len()];
+        let back = Track { layer: LayerId(1), ..track(gnd, pt10(50, 60), pt10(50, 160)) };
+        add(&mut res, &[back, track(a, pt10(80, 160), pt10(110, 160))]);
+        let pour = &mut res.board_after.zones[0];
+        pour.fills = vec![ZoneFill { layer: LayerId(1), polys: vec![pour.outline.clone()] }];
+        let changes = settle(&res.board_after, first[0], first[1]);
+        let [bare, poured] = by_need(&res.board_after, changes);
+        let gone = |c: &[Change]| c.iter().flat_map(|c| c.gone.clone()).collect::<Vec<_>>();
+        assert_eq!((gone(&poured), gone(&bare)), (vec![first[0]], vec![first[0] + 1]));
     }
 
     #[test]
