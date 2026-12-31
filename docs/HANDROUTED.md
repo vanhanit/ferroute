@@ -107,14 +107,14 @@ committed. All their tracks and vias are ripped up (`--ripup-all`); the pours an
 rules stay. Seed 1, `--time-limit 20m`, two threads, KiCad 10 with refilled zones. Published results
 of other routers take the pours off first, so they do not compare directly.
 
-| Board | Connections | Open, v0.53.0 | Open now | New KiCad errors |
+| Board | Connections | Open, v0.53.0 | Open, v0.59.0 | New KiCad errors |
 |---|---|---|---|---|
-| stm32h7-hdmi-sodimm | 567 | 382 | 16 | none |
-| scalenode-cm4 | 454 | 80 | 64 | none found (10 left, 22 in the original) |
-| seven | 240 | 26 | 10 | none |
-| discretesim-hwtest | 582 | 34 | 30 | none |
-| xerxes | 314 | 9 | 3 | none |
-| rp2350-pico2-bb48 | 269 | 53 | 49 | none |
+| stm32h7-hdmi-sodimm | 567 | 382 | 0 | none |
+| scalenode-cm4 | 454 | 80 | 54 | none found (10 left, 22 in the original) |
+| seven | 240 | 26 | 5 | none |
+| discretesim-hwtest | 582 | 34 | 16 | none |
+| xerxes | 314 | 9 | 10 | none |
+| rp2350-pico2-bb48 | 269 | 53 | 37 | none |
 
 (For xerxes only open pads count; KiCad also lists its loose locked vias: 49 and 42 items.)
 
@@ -195,6 +195,74 @@ One run each says little about small differences.
 * **No re-routes for matched lengths while a tenth of a large board is open.** They took minutes and
   their copper changed again anyway: scalenode-cm4 (1200 s, seeds 1, 2, 3) 67, 76, 90 → 64, 59, 73
   open, xerxes 3, 9, 6 → 3, 8, 8.
+
+## Exact spacing: room that was there all along
+
+A net on the lattice keeps other nets off the nodes round its own. Until v0.58 that was a square block,
+sized by the worst case (diagonals, half a step of margin), so in a row of 0.5 mm pins each pin's way out
+shut the ways out of its neighbours, although the clearances leave room for all of them. Now it is
+exactly the nodes that would come too close (`router::ring`, RFC §5.3; the proof is in the RFC, and a test
+compares every pair of offsets with exact distances). Nothing else about the search changed. Two
+threads per run, open connections (ferroute's own count):
+
+| Board | Limit | Seed | v0.58 | Now |
+|---|---|---|---|---|
+| video | 1200 s | 1 | 131 | 2 |
+| stm32h7-hdmi-sodimm | 600 s | 1, 2 | 38, 16 | 0, 0 (after 271 and 293 s) |
+| | 1200 s | 1 | 12 | 0 (after 290 s) |
+| scalenode-cm4 | 600 s | 1, 2 | 56, 86 | 56, 57 |
+| | 1200 s | 1 | 53 | 54 |
+| xerxes | 600 s | 1 | 51 | 12 |
+| | 1200 s | 1, 2 | 10, 11 | 10, 11 |
+| discretesim-hwtest | 600 s | 2 | 56 | 22 |
+| | 1200 s | 1 | 31 | 16 |
+| rp2350-pico2-bb48 | 300 s | 1 | 55 | 56 |
+| | 900 s | 1 | 46 | 44 |
+| seven | 300 s | 2 | 22 | 9 |
+| | 900 s | 1 | 7 | 5 |
+| CM5 Minima | 600 s | 1, 2, 3 | 17, 19, 16 | 20, 15, 13 |
+| One-Air-Max | 600 s | 1 | 6 | 3 |
+| Coldfire | 600 s | 1 | 15 | 6 |
+| StickHub | 600 s | 1, 2 | 21, 23 | 12, 12 |
+
+Runs with a time limit vary with the clock: repeats of the same program gave 56 and 59 open on
+scalenode-cm4 (600 s) and 22 and 27 on discretesim-hwtest (600 s).
+
+The last four are KiCad's demo boards, which had no part in the choices. The six-layer board of 1130
+connections (408 open) is complete on seeds 1, 2 and 3, with and without its given vias as parts, in
+915 to 1662 s on two threads; a four-layer board of 352 connections goes from 5, 7, 4 to 3, 2, 3 open
+(600 s). scalenode-cm4 and rp2350-pico2-bb48 gain little, and xerxes nothing with 20 minutes: there
+v0.57, which still negotiated in other ways instead of swapping, left 3, 8 and 8 open.
+
+What came with it:
+
+* **Pairs found by their names stayed together only at first.** Re-routes took their halves for
+  ordinary nets and tore coupled pairs apart, also without a time limit.
+* **A via costs a pair half as much as another fast net**, since both halves pay.
+* **With a time limit, open connections come before matched lengths** on boards of more than 200
+  connections: no re-routes for them, and meanders get a sixteenth of the time left at first.
+
+Where a project assigns no net to its classes (scalenode-cm4 has three classes for its pairs, but the
+assignments stayed in the schematic), every trace gets the width of the default class, there 0.254 mm;
+by hand many are 0.15 mm. `--board-minimums` (900 s) is made for that: rp2350-pico2-bb48 40, 35, 35 → 30,
+37, 34 open (seeds 1, 2, 3, v0.57 → now), scalenode-cm4 68 → 48, discretesim-hwtest 38 → 23.
+
+Tried and left out:
+
+* Letting pairs found by their names and other critical nets give way to the last open pads, in a
+  window stage of its own at the end. It closes the case it was made for (a pair coupled down the
+  middle of a lane), but in ten runs on five boards nothing was gained: xerxes 10, 11 → 10, 11 open,
+  the four-layer board 3, 2, 3 → 3, 2, 3, CM5 Minima 20, 15 → 21, 13, scalenode-cm4 56 → 59,
+  discretesim-hwtest 22 → 27.
+* `--board-minimums` for every net from the first routing on, widened again at the end where there is
+  room, instead of only for the nets the windows leave open (900 s, seed 1): discretesim-hwtest 23 → 14
+  open, but rp2350-pico2-bb48 30 → 30 with 14 % more track and scalenode-cm4 48 → 49. One seed each,
+  so worth another look for boards like the first.
+* Making room for meanders by moving the traces beside a net that is too short. On CM5 Minima it took
+  190 of the 600 s, no more rules were met (19 against 18 unmet), and 24 connections stayed open.
+* Taking a negotiation for stalled from 20 instead of 40 nets in conflict on; a quarter of the time for
+  shortening matched nets; counting coupled pairs before open connections when the pairs' lead-ins are
+  judged. Each was better on some boards and worse on others.
 
 ## Tried on the public benchmark boards without gain
 

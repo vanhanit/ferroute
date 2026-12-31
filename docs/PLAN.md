@@ -48,6 +48,7 @@ Not looked at today, although an expert would check them on every board:
 | B3 | **Fine-pitch escape** (#12) | Order and layer of all pins of a part solved at once as a minimum-cost flow, instead of net by net |
 | B4 | **Exact small windows** (#23) | The last open connections solved exactly (SAT or ILP) in a small window. It also proves when a window has no solution, so a part must move |
 | B6 | ✅ **Swaps** (`negotiate::swap`, RFC §4.3a) | Ejection chains with breakout prices after a stalled negotiation. Runs with a time limit use them after the first routing, and then go straight to the windows (`HANDROUTED.md`) |
+| B7 | ✅ **Exact spacing** (`router::ring`, RFC §5.3) | A net keeps others off exactly the lattice nodes that would come too close, instead of a square block round each of its own. The nine timed cases of the public benchmark boards: 511 → 214 connections open (`HANDROUTED.md`) |
 | B5 | **Global prices** | Coarse multi-commodity flow over the whole board; its dual prices seed the congestion history, so negotiation starts with the bottlenecks known |
 
 ## Track C: speed
