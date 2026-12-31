@@ -174,6 +174,27 @@ fn a_spoke_reaches_a_strip_barely_wider_than_the_minimum() {
     clean(&after);
 }
 
+/// KiCad keeps the spokes of two pads that reach into each other, even where the gap between the
+/// pads has no other fill. A pad with that spoke alone is starved.
+#[test]
+fn spokes_that_reach_each_other_join_two_pads() {
+    let mut board = thermal_board(0.0);
+    let pads: Vec<Point> = board.pad_ids().map(|p| board.pad_position(p)).collect();
+    let hulls: Vec<_> = board.pad_ids().map(|p| board.pad_hull(p).bbox()).collect();
+    let between = Point::new((pads[0].x + pads[1].x) / 2, pads[0].y);
+    let gap = hulls[1].min.x - hulls[0].max.x;
+    // The reliefs overlap: nothing is left of the pour between the pads.
+    board.zones[0].thermal_gap = gap / 2 + 10_000;
+    assert!(hits(&generated(&board), 0, between));
+    // Farther apart than the spokes reach, with the pour kept out by other copper.
+    board.zones[0].thermal_gap = gap / 4;
+    let other = NetId(u32::try_from(board.nets.len()).unwrap());
+    board.nets.push(ferroute_board::Net { name: "A".into(), ..board.nets[1].clone() });
+    let at = |y: i64| Point::new(between.x, between.y + y);
+    board.tracks.push(track(at(-1_000_000), at(1_000_000), other));
+    assert!(!hits(&generated(&board), 0, between));
+}
+
 #[test]
 fn solid_pads_touch_the_fill_and_none_pads_are_isolated() {
     let mut b = BoardBuilder::new(mm(30), mm(20), 2);

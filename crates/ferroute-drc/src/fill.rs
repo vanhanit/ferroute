@@ -12,10 +12,11 @@
 //! 3. **Clearance negatives**: other-net copper (pads, tracks, arcs, vias, fixed copper
 //!    graphics) grown by the zone clearance rule, foreign holes ⊕ hole clearance, fresh
 //!    fills of higher-priority other-net zones (outlines at equal priority).
-//! 4. **Thermal spokes** are added back for thermal pads whose spoke end reaches the
-//!    fill, then the clearance negatives are subtracted again.
-//! 5. Min-thickness opening (with the spokes in, since other copper may pare one down), island policy, vertex thinning and hole bridging reuse the
-//!    code of [`crate::refill`] (KiCad's DRC needs the same vertex hygiene).
+//! 4. **Thermal spokes** are added back for thermal pads where a spoke ends in the fill or
+//!    meets that of another pad, then the clearance negatives are subtracted again.
+//! 5. Min-thickness opening (with the spokes in, since other copper may pare one down), island
+//!    policy, vertex thinning and hole bridging reuse the code of [`crate::refill`] (KiCad's DRC
+//!    needs the same vertex hygiene).
 //!
 //! All negatives are conservative supersets (`circumscribed`, mitred `offset`), so the
 //! fill is a subset of the legal fill. Pure and deterministic.
@@ -239,22 +240,15 @@ fn layer_fill(
             spokes_of(ctx, layer, k, &mut spokes);
         }
         let in_fill = ctx.opened(&uncut);
-        let mut kept = vec![false; spokes.len()];
-        loop {
-            let mut progress = false;
-            for i in 0..spokes.len() {
-                if !kept[i]
-                    && (in_fill(spokes[i].1)
-                        || (0..spokes.len()).any(|j| kept[j] && spokes[j].0.contains(spokes[i].1)))
-                {
-                    kept[i] = true;
-                    progress = true;
-                }
-            }
-            if !progress {
-                break;
-            }
-        }
+        // A spoke stays if it ends in the fill, or if it and the spoke of another pad end in each
+        // other.
+        let boxes: Vec<Option<Rect>> = spokes.iter().map(|(p, _)| p.bbox()).collect();
+        let ends_in = |i: usize, j: usize| {
+            boxes[j].is_some_and(|b| b.contains(spokes[i].1)) && spokes[j].0.contains(spokes[i].1)
+        };
+        let met = |i: usize| (0..spokes.len()).any(|j| j != i && ends_in(i, j) && ends_in(j, i));
+        let kept: Vec<bool> =
+            spokes.iter().enumerate().map(|(i, s)| in_fill(s.1) || met(i)).collect();
         let polys: Vec<Polygon> =
             spokes.iter().zip(&kept).filter(|&(_, &k)| k).map(|((p, _), _)| p.clone()).collect();
         if !polys.is_empty() {
