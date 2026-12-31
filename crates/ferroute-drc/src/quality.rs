@@ -235,7 +235,7 @@ fn turn_units(u: Point, v: Point) -> i32 {
 /// * it doubles back: after leaving the pad copper along its stub axis it returns across
 ///   the pad's edge line (the line through the exit point perpendicular to the stub), so
 ///   the connection reaches the pad from the far side of where it heads, passing beside
-///   the pad's own footprint.
+///   the pad's own footprint. Beyond the examined radius it may.
 ///
 /// Exact integer arithmetic, deterministic order.
 #[must_use]
@@ -295,7 +295,7 @@ pub fn pad_wraps(board: &Board) -> Vec<PadWrap> {
                     }
                     (cur, piece) = (next, n);
                 }
-                if let Some(at) = wrap_hit(board, id, &pts) {
+                if let Some((at, true)) = wrap_at(board, id, &pts) {
                     out.push(PadWrap { pad: id, layer, net: pad.net, at });
                 }
             }
@@ -318,9 +318,16 @@ fn wrap_radius(board: &Board, id: ferroute_board::PadId) -> Coord {
 
 /// Does the polyline `pts` (starting at the centre of pad `id`) wrap around the pad
 /// (see [`pad_wraps`])? Returns where the wrap is detected. Vertices beyond the examined
-/// radius are ignored, so `pts` may be longer than needed.
+/// radius are ignored, so `pts` may be longer than needed. Stricter than the report: a way
+/// back that starts within the radius counts wherever it crosses the pad's edge line, since
+/// the next change may move it closer.
 #[must_use]
 pub fn wrap_hit(board: &Board, id: ferroute_board::PadId, pts: &[Point]) -> Option<Point> {
+    wrap_at(board, id, pts).map(|(at, _)| at)
+}
+
+/// [`wrap_hit`], and whether it wraps within the examined radius.
+fn wrap_at(board: &Board, id: ferroute_board::PadId, pts: &[Point]) -> Option<(Point, bool)> {
     let c = board.pad_position(id);
     let hull = board.pad_hull(id);
     let radius = wrap_radius(board, id);
@@ -335,15 +342,11 @@ pub fn wrap_hit(board: &Board, id: ferroute_board::PadId, pts: &[Point]) -> Opti
         if let Some(u) = prev_dir {
             turn += turn_units(u, dir);
             if turn.abs() >= 4 {
-                return Some(cur);
+                return Some((cur, true));
             }
         }
-        if let Some(e) = edge {
-            if (next - c).dot(u0) < e {
-                return Some(next);
-            }
-        } else if !inside(next) {
-            // Where this leg leaves the pad copper (the pad is convex).
+        // The first point of this leg, whose start has `holds`, that has not.
+        let first_without = |holds: &dyn Fn(Point) -> bool| {
             let at = |t: i128| {
                 let d = next - cur;
                 cur + Point::new(
@@ -354,9 +357,18 @@ pub fn wrap_hit(board: &Board, id: ferroute_board::PadId, pts: &[Point]) -> Opti
             let (mut lo, mut hi) = (0i128, 1i128 << 20);
             while hi - lo > 1 {
                 let mid = (lo + hi) / 2;
-                if inside(at(mid)) { lo = mid } else { hi = mid }
+                if holds(at(mid)) { lo = mid } else { hi = mid }
             }
-            edge = Some((at(hi) - c).dot(u0));
+            at(hi)
+        };
+        if let Some(e) = edge {
+            let ahead = |q: Point| (q - c).dot(u0) >= e;
+            if !ahead(next) {
+                return Some((next, within(first_without(&ahead), c, radius)));
+            }
+        } else if !inside(next) {
+            // The pad is convex.
+            edge = Some((first_without(&inside) - c).dot(u0));
         }
         if !within(next, c, radius) {
             break;
@@ -943,6 +955,9 @@ mod tests {
         // The same dip whose return lies beyond the examined radius is not reported.
         let far = pad_board(&[(92, 100), (92, 106), (96, 110), (140, 110), (146, 104), (170, 104)]);
         assert!(pad_wraps(&far).is_empty());
+        // Nor is one whose last bend lies within it.
+        let past = pad_board(&[(92, 100), (92, 106), (96, 110), (111, 110), (131, 90), (170, 90)]);
+        assert!(pad_wraps(&past).is_empty(), "{:?}", pad_wraps(&past));
     }
 
     #[test]
