@@ -59,7 +59,7 @@ impl DiffPair {
 /// The pair `net` belongs to.
 #[must_use]
 pub fn pair_of(board: &Board, net: NetId) -> Option<&DiffPair> {
-    board.diff_pairs.iter().find(|p| p.contains(net))
+    crate::autopair::all_pairs(board).find(|p| p.contains(net))
 }
 
 /// Trace width of a pair: the widest of the pair rule's width and both nets' required
@@ -69,10 +69,12 @@ pub fn pair_width(board: &Board, pair: &DiffPair) -> Coord {
     pair.width.unwrap_or(0).max(required_width(board, pair.p)).max(required_width(board, pair.n))
 }
 
-/// Explicit pair width demanded for `net` (0 when it is in no pair or the pair sets none).
+/// Width that an explicit `[[pair]]` demands for all of `net` (0 without one). The width of a pair
+/// found by name holds for its coupled part alone.
 #[must_use]
 pub fn pair_min_width(board: &Board, net: NetId) -> Coord {
-    pair_of(board, net).and_then(|p| p.width).unwrap_or(0)
+    let explicit = board.diff_pairs.iter().find(|p| p.contains(net));
+    explicit.and_then(|p| p.width).unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -104,5 +106,24 @@ mod tests {
         assert_eq!(pair_min_width(&board, NetId(0)), 0);
         assert_eq!(pair_of(&board, n).map(|d| d.name(&board)).as_deref(), Some("D+/D-"));
         assert_eq!(board.diff_pairs[0].skew(), DEFAULT_PAIR_SKEW);
+    }
+
+    #[test]
+    fn pairs_found_by_name_count_as_pairs_but_ask_for_no_width() {
+        let mut b = BoardBuilder::new(mm(10), mm(10), 2);
+        let (p, n) = (b.net("D+"), b.net("D-"));
+        let mut board = b.build();
+        board.auto_pairs.push(DiffPair {
+            p,
+            n,
+            gap: 200_000,
+            width: Some(300_000),
+            max_uncoupled: None,
+            skew_max: None,
+            route_uncoupled: false,
+            zdiff_mohm: None,
+        });
+        assert_eq!(pair_of(&board, n).map(|d| d.name(&board)).as_deref(), Some("D+/D-"));
+        assert_eq!(pair_min_width(&board, p), 0);
     }
 }

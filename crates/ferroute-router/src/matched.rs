@@ -55,6 +55,10 @@ pub fn shorten(
             if group.spread(&net_lengths(&after), &[]) <= group.skew_max || cfg.deadline.expired() {
                 break;
             }
+            // The halves of a coupled pair stay as they are.
+            if lns::coupled_free(board, &cur.out, &[net]).is_empty() {
+                break;
+            }
             let Some(region) = lns::corridor(board, &pads, net, 2 * pitch) else { break };
             let boxes = lns::copper_boxes(&cur.out.edit);
             let mode = Accept::Shorter { group: k, below: length - STEP };

@@ -247,7 +247,7 @@ fn join_pairs(board: &Board, bends: &mut [Bend]) {
     for (k, b) in bends.iter().enumerate() {
         of.entry(board.tracks[b.tracks[0]].net).or_default().push(k);
     }
-    for pair in &board.diff_pairs {
+    for pair in ferroute_board::autopair::all_pairs(board) {
         let (Some(ps), Some(ns)) = (of.get(&pair.p), of.get(&pair.n)) else { continue };
         for &i in ps {
             let near = ns.iter().copied().filter_map(|j| beside(board, bends, [i, j], pair.gap));

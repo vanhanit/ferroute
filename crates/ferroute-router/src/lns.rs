@@ -1841,4 +1841,30 @@ mod tests {
         };
         assert_eq!(Figures::of_stats(&s), Figures([1, 2, 3, 4, 5, 6, 7, 8, 1235, 9]));
     }
+
+    /// A pair found by its names is protected like one from the rules once it is coupled.
+    #[test]
+    fn coupled_pairs_are_left_out_of_re_routes() {
+        use super::coupled_free;
+        use ferroute_board::builder::{BoardBuilder, mm};
+        use ferroute_geom::Point;
+        let mut b = BoardBuilder::new(mm(10), mm(10), 2);
+        let nets = ["D+", "D-", "X"].map(|n| b.net(n));
+        for (part, x) in [("U1", 2), ("U2", 8)] {
+            b.smd2(part, Point::new(mm(x), mm(3)), 0.0, nets[0], nets[1]);
+        }
+        let mut board = b.build();
+        ferroute_board::autopair::resolve_auto_pairs(&mut board);
+        assert_eq!(board.auto_pairs.len(), 1);
+        let edit = ferroute_board::BoardEdit::default();
+        let mut out = crate::RouteOutcome {
+            edit,
+            failed: Vec::new(),
+            stats: crate::RouteStats::default(),
+            timings: crate::Timings::default(),
+        };
+        assert_eq!(coupled_free(&board, &out, &nets), nets);
+        out.stats.coupled_pairs = vec!["D+/D-".into()];
+        assert_eq!(coupled_free(&board, &out, &nets), nets[2..]);
+    }
 }
