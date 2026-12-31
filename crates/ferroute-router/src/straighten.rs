@@ -1758,7 +1758,9 @@ mod tests {
         let edit = BoardEdit { new_tracks: trk(n, 0, &pts), ..BoardEdit::default() };
         let mut before = base.clone();
         before.apply(&edit);
-        assert_eq!(ferroute_drc::quality::pad_wraps(&before).len(), 1);
+        // The report no longer counts this one, since it climbs beyond the examined radius. The
+        // router is stricter ([`wrap_hit`]).
+        assert!(ferroute_drc::quality::wrap_hit(&before, PadId(0), &pts).is_some());
         assert_clean(&base, &edit);
         let out = straighten(&base, &edit);
         assert_clean(&base, &out);

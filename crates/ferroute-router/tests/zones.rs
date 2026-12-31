@@ -216,15 +216,18 @@ fn drop_or_signal() -> Board {
     board
 }
 
-/// A pad has few places for its via to the plane; a signal may find another way later.
+/// A pad has few places for its via to the plane; a signal may find another way later. So
+/// where the first routing cannot settle a conflict between the two, the signal goes.
 #[test]
 fn a_signal_gives_way_to_the_via_that_joins_a_pad_to_its_plane() {
     let mut b = drop_or_signal();
-    let out = route(&b, &cfg()).expect("route");
-    assert!(out.failed.is_empty(), "{:?}", out.failed);
+    let mut once = cfg();
+    (once.order_rounds, once.lns.rounds) = (0, 0);
+    let (s, gnd) = (b.net_by_name("S").unwrap(), b.net_by_name("GND").unwrap());
+    let out = route(&b, &once).expect("route");
+    assert!(!out.failed.contains(&gnd), "{:?}", out.failed);
     // A critical one does not give way.
-    let s = b.net_by_name("S").unwrap();
     b.nets[s.idx()].constraints.priority = Some(1);
-    let out = route(&b, &cfg()).expect("route");
+    let out = route(&b, &once).expect("route");
     assert!(!out.failed.contains(&s), "{:?}", out.failed);
 }
