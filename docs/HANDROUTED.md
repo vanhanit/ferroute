@@ -234,6 +234,23 @@ connections (408 open) is complete on seeds 1, 2 and 3, with and without its giv
 (600 s). scalenode-cm4 and rp2350-pico2-bb48 gain little, and xerxes nothing with 20 minutes: there
 v0.57, which still negotiated in other ways instead of swapping, left 3, 8 and 8 open.
 
+The small test boards, which are complete either way, get a little better without a time limit (`ci`
+suite and fixtures, seeds 1 to 5, 115 results each):
+
+| | v0.58 | Now | Lattice alone, v0.58 | Now |
+|---|---|---|---|---|
+| Track, mm | 23 819 | 23 656 | 24 046 | 23 873 |
+| Vias | 928 | 929 | 956 | 938 |
+| Weighted cost, mm | 28 221 | 28 058 | 28 658 | 28 267 |
+| Slivers, right angles | 18, 15 | 17, 16 | 25, 20 | 33, 25 |
+| Bends beside pads | 139 | 157 | 153 | 92 |
+| Via jogs | 173 | 153 | 196 | 171 |
+| Small sideways steps | 211 | 256 | 242 | 290 |
+| Time, s | 1361 | 1595 | 278 | 309 |
+
+The weighted cost is lower on each of the five seeds. There are more small sideways steps, and it takes
+17 % longer: the lattice's results are better, so the topological core needs more attempts to beat them.
+
 What came with it:
 
 * **Pairs found by their names stayed together only at first.** Re-routes took their halves for
@@ -246,6 +263,10 @@ Where a project assigns no net to its classes (scalenode-cm4 has three classes f
 assignments stayed in the schematic), every trace gets the width of the default class, there 0.254 mm;
 by hand many are 0.15 mm. `--board-minimums` (900 s) is made for that: rp2350-pico2-bb48 40, 35, 35 → 30,
 37, 34 open (seeds 1, 2, 3, v0.57 → now), scalenode-cm4 68 → 48, discretesim-hwtest 38 → 23.
+
+* **Stray ends after the time is up.** The last step has few checks then, and it spent them on ground
+  copper: two stubs of an Ethernet pair stayed on CM5 Minima (seed 3). Nets without a pour come first
+  now. A last piece of 0.04 mm that KiCad called loose counts as a loose end here, too.
 
 Tried and left out:
 
