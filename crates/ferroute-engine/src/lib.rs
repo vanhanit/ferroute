@@ -2007,12 +2007,17 @@ fn more_open_than(share: usize, best: &Candidate) -> bool {
     let mut b = best.placed.clone();
     b.apply(&best.out.edit);
     let c = ferroute_drc::connectivity::analyse(&b, &ferroute_drc::copper_items(&b));
-    c.connections_missing * share > c.connections_total
+    c.connections_missing.saturating_mul(share) > c.connections_total
 }
 
-/// A large board with more than one in ten connections open.
-fn far_from_done(best: &Candidate) -> bool {
-    connections(&best.placed) > LARGE_BOARD_CONNECTIONS && more_open_than(10, best)
+/// While connections are open, length tuning gets one in this many parts of the time left.
+const TUNING_SHARE: u32 = 16;
+
+/// Too much of a large board is open to spend minutes on anything else: more than one in ten
+/// connections, or with a time limit a single one.
+fn far_from_done(deadline: &Deadline, best: &Candidate) -> bool {
+    let share = if deadline.is_timed() { usize::MAX } else { 10 };
+    connections(&best.placed) > LARGE_BOARD_CONNECTIONS && more_open_than(share, best)
 }
 
 /// Much of a board is open when more than one in this many connections is.
@@ -2302,7 +2307,11 @@ fn finish(staged: Staged) -> Result<PipelineResult, RouteError> {
     let (cfg, obstacle_nets) = (&cfg, obstacle_nets.as_slice());
     // The re-stitch passes route with the window re-routes off, like the nudge rounds.
     let router = PassRouters::of(cfg, &policy_board).router;
-    // Length rules (length_min, match groups): meanders, each verified by the oracle.
+    // Length rules (length_min, match groups): meanders, each verified by the oracle. The longest
+    // traces of a group with no room for them are routed shorter. Both can take minutes on a
+    // large board, so little or none of that while much of it is open: its copper changes again.
+    let open = far_from_done(&router.deadline, &best);
+    let tuning = if open { router.deadline.share(TUNING_SHARE) } else { router.deadline.clone() };
     let tuned = |out: &RouteOutcome| {
         let mut edit = BoardEdit {
             // The router's arcs (pair skew meander corners) are part of its copper.
@@ -2313,15 +2322,12 @@ fn finish(staged: Staged) -> Result<PipelineResult, RouteError> {
             zone_fills: Vec::new(),
             new_zones: Vec::new(),
         };
-        let notes =
-            ferroute_router::tune::tune_lengths_until(&policy_board, &mut edit, &router.deadline);
+        let notes = ferroute_router::tune::tune_lengths_until(&policy_board, &mut edit, &tuning);
         let short = ferroute_router::tune::shortfall(&policy_board, &edit);
         (edit, notes, short)
     };
     let (mut edit, mut notes, short) = tuned(&best.out);
-    // Where meanders find no room, the longest traces of the group are routed shorter: minutes on
-    // a large board, so not while so much of it is open that its copper changes again anyway.
-    if short.0 > 0 && !router.deadline.expired() && !far_from_done(&best) {
+    if short.0 > 0 && !router.deadline.expired() && !open {
         let pitch = router.pitch.or(Some(best.out.stats.pitch).filter(|&p| p > 0));
         let again = RouterConfig { pitch, ..router.clone() };
         if let Some(out) = ferroute_router::matched::shorten(&best.placed, &again, &best.out)? {
@@ -2997,12 +3003,15 @@ mod tests {
             ..PipelineConfig::default()
         };
         let staged = |walled| stage(&large_board(walled), &cfg, &[]).expect("routes");
+        let an_hour =
+            Deadline::timed(|| std::time::Duration::from_secs(3600), std::time::Duration::ZERO);
         for (walled, wait) in [(0, false), (3, false), (8, true)] {
             let s = staged(walled);
-            assert!(!far_from_done(&s.best), "{walled} open");
+            assert!(!far_from_done(&Deadline::never(), &s.best), "{walled} open");
+            assert_eq!(far_from_done(&an_hour, &s.best), walled > 0);
             assert_eq!((s.best.out.failed.len(), s.windows_wait), (walled, wait));
         }
-        assert!(far_from_done(&staged(40).best));
+        assert!(far_from_done(&Deadline::never(), &staged(40).best));
         let r = run(&large_board(8), &cfg).expect("runs");
         assert!(r.metrics.drc_clean);
         assert_eq!(r.metrics.connections_missing, 8);

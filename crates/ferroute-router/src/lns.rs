@@ -1165,17 +1165,21 @@ pub fn improve(
     if lc.rounds == 0 {
         return Ok(out);
     }
-    // These rounds tidy the copper and seldom close a connection. After swaps, which come with
-    // a time limit, the windows go first.
-    let out = if out.swapped() && lc.window_rounds > 0 && !out.failed.is_empty() {
-        let out = crate::window::improve_windows(board, cfg, out)?;
+    // These rounds tidy the copper and seldom close a connection. After swaps, and wherever there
+    // is a time limit, the windows go first; a small board is quick enough for both.
+    let large = || {
+        let pads = board.pads_by_net();
+        pads.iter().skip(1).map(|p| p.len().saturating_sub(1)).sum::<usize>() > lc.small_board
+    };
+    let mut out = out;
+    if !out.failed.is_empty() && (out.swapped() || cfg.deadline.is_timed() && large()) {
+        if lc.window_rounds > 0 {
+            out = crate::window::improve_windows(board, cfg, out)?;
+        }
         if !out.failed.is_empty() {
             return Ok(out);
         }
-        out
-    } else {
-        out
-    };
+    }
     let (mut out, m) =
         rounds(board, cfg, out, 0x4C4E_5332, &KINDS, Grafts::None, |_, _| Some(Accept::Pareto))?;
     let Some(m) = m else { return Ok(out) };

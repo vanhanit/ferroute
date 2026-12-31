@@ -90,6 +90,19 @@ impl Deadline {
         half
     }
 
+    /// One `nth` of the time left, for work other stages must not wait long for. Unchanged
+    /// without a clock.
+    #[must_use]
+    pub fn share(&self, nth: u32) -> Self {
+        let mut share = self.clone();
+        if let Some((left, _)) = &self.left {
+            let (now, left) = (left(), left.clone());
+            let later = now.saturating_sub(now / nth.max(1));
+            share.left = Some((Arc::new(move || left().saturating_sub(later)), Duration::ZERO));
+        }
+        share
+    }
+
     /// `true` where the time is limited.
     #[must_use]
     pub const fn is_timed(&self) -> bool {
@@ -152,6 +165,13 @@ mod tests {
         clock.store(20, Ordering::Relaxed);
         assert_eq!((state(&stage), state(&all)), ((true, false), (false, false)));
         assert!(!Deadline::never().half().is_set());
+        // Work on the side gets a share of all that is left (20 s), here 5 s.
+        let aside = all.share(4);
+        assert!(!aside.expired() && !Deadline::never().share(4).is_set());
+        clock.store(16, Ordering::Relaxed);
+        assert!(!aside.expired());
+        clock.store(15, Ordering::Relaxed);
+        assert!(aside.expired() && !all.expired());
         // A signal to stop is no time limit.
         assert!(stopped.is_timed() && !Deadline::new(|| true).is_timed());
         // The nearer of two clocks counts.

@@ -1259,13 +1259,32 @@ fn what_swaps_leave_open_goes_to_the_windows() {
         let windows = crate::window::improve_windows(&board, &cfg, once.clone()).expect("windows");
         (windows, crate::lns::improve(&board, &cfg, once).expect("improve"))
     };
-    let (windows, out) = after_swaps(1);
+    let (windows, out) = after_swaps(5);
     assert!(!windows.failed.is_empty());
     let result = |r: &RouteOutcome| (r.stats.lns_rounds_run, r.edit.clone());
     assert_eq!(result(&out), result(&windows));
-    let (windows, out) = after_swaps(2);
+    let (windows, out) = after_swaps(3);
     assert!(windows.failed.is_empty() && out.failed.is_empty());
     assert!(out.stats.lns_rounds_run > windows.stats.lns_rounds_run);
+}
+
+/// With a time limit a routing that stays incomplete goes back at once where there are no windows
+/// to try (between two stages of the engine); on a small board there is time to tidy it.
+#[test]
+fn an_incomplete_routing_is_not_tidied_against_the_clock() {
+    let board = random_board(5, 14);
+    let mut cfg = one_layer(Swaps::Off, an_hour());
+    let once = route_once(&board, &cfg).expect("route");
+    assert!(!once.failed.is_empty());
+    cfg.lns = lns::LnsConfig { rounds: 2, window_rounds: 0, ..lns::LnsConfig::default() };
+    let mut rounds = |small_board, deadline| {
+        cfg.lns.small_board = small_board;
+        cfg.deadline = deadline;
+        lns::improve(&board, &cfg, once.clone()).expect("improve").stats.lns_rounds_run
+    };
+    assert_eq!(rounds(0, an_hour()), 0);
+    assert!(rounds(0, Deadline::never()) > 0);
+    assert!(rounds(100, an_hour()) > 0);
 }
 
 /// A clock that goes on by a microsecond at each look: `of` microseconds, and the looks so far.
