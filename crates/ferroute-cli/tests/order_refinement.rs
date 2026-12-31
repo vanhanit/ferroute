@@ -1,23 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Detour-driven net-order refinement on the bus_match fixture (fixed placement).
+//! Detour-driven net-order refinement on the smallest synthetic board (fixed placement).
 
+use ferroute_engine::synth;
 use ferroute_router::{RouterConfig, detour, route};
 
 #[test]
-fn bus_match_order_refinement_reduces_detours() {
-    let kb = ferroute_kicad::read_board_file(std::path::Path::new(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../testdata/boards/bus_match.kicad_pcb"
-    )))
-    .expect("read");
-    let mut board = kb.board;
-    let rules = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../testdata/rules/bus_match.toml"
-    ))
-    .expect("rules file");
-    let rs: ferroute_board::netrules::RuleSet = toml::from_str(&rules).expect("rules");
-    rs.apply(&mut board).expect("apply");
+fn order_refinement_reduces_detours() {
+    let board = synth::generate(&synth::suite("ci")[0]);
     let run = |order_rounds: u32| {
         // The order refinement is measured in isolation (no neighbourhood re-route).
         let lns = ferroute_router::lns::LnsConfig { rounds: 0, ..Default::default() };

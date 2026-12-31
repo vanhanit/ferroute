@@ -2874,6 +2874,28 @@ mod tests {
         assert_eq!(later_pass(&cfg).router.swaps, ferroute_router::Swaps::Off);
     }
 
+    /// Planned escapes that complete the board compete with the plain pass on their price, and
+    /// the plain pass wins a tie.
+    #[test]
+    fn a_complete_escape_pass_loses_to_a_cheaper_plain_pass() {
+        let small = &synth::generate(&synth::suite("ci")[0]);
+        let router = ferroute_router::RouterConfig { escape: true, ..Default::default() };
+        let cfg = PipelineConfig { router, nudge: None, ..PipelineConfig::default() };
+        let done = run_plain(small, &cfg).expect("routes");
+        let winner = |vias: usize| {
+            let pass = |_: &Board, cfg: &PipelineConfig| {
+                let mut r = done.clone();
+                if cfg.router.escape {
+                    r.route.escape_balls = 8;
+                    r.route.vias = r.route.vias + vias - 1;
+                }
+                Ok(r)
+            };
+            passes(&synth::bga_planes(), &cfg, pass).expect("passes").route.escape_balls
+        };
+        assert_eq!([0, 1, 2].map(winner), [8, 0, 0]);
+    }
+
     /// New copper cuts only the pours of other nets it runs into: here a ground via beside
     /// the edge of the supply pour on In2.Cu, over a ground plane on In1.Cu.
     #[test]

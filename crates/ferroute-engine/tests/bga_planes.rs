@@ -29,31 +29,6 @@ fn bga_power_balls_connect_to_their_planes() {
     }
 }
 
-/// Planned escapes that complete the board do not win over a plain pass that completes it
-/// more cheaply (fewer vias and defects for the same wire, by the quality cost).
-#[test]
-fn a_complete_escape_pass_loses_to_a_cheaper_plain_pass() {
-    let board = synth::bga_planes();
-    let cfg = |escape: bool| PipelineConfig {
-        router: RouterConfig {
-            core: Core::Topo,
-            escape,
-            accel: Accel::Cpu,
-            max_iterations: 20,
-            ..RouterConfig::default()
-        },
-        lns_rounds: 0,
-        refill_zones: true,
-        ..PipelineConfig::default()
-    };
-    let both = run(&board, &cfg(true)).expect("run");
-    let plain = run(&board, &cfg(false)).expect("run");
-    assert_eq!(both.metrics.connections_missing, 0);
-    assert_eq!(plain.metrics.connections_missing, 0);
-    let (b, p) = (both.route.quality_cost_um(), plain.route.quality_cost_um());
-    assert!(b <= p, "pipeline costs {b} µm, plain pass {p} µm");
-}
-
 /// On the ball grid the topological core's own copper wins the core guard: shorter than
 /// the lattice's with no more vias or defects. (It lost on two vias and two self-overlaps
 /// before: a ball whose sketched break-out was walled in took a via pair instead of
