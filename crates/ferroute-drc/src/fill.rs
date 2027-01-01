@@ -30,7 +30,8 @@ use ferroute_geom::boolean::{
     simplify, union,
 };
 use ferroute_geom::{Angle, Coord, Point, Polygon, Rect};
-use std::collections::BTreeMap;
+use rayon::prelude::*;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// KiCad draws the relief gap this much wider before it measures its spokes.
 const RELIEF_TOLERANCE_NM: Coord = 5_000;
@@ -51,20 +52,45 @@ pub fn fill_zones(board: &Board) -> Refill {
     let items = crate::zones::pour_obstacles(board);
     let boxes: Vec<Rect> = items.iter().map(|it| it.bbox).collect();
     let grid = crate::BucketGrid::new(&boxes, 2_000_000);
-    let mut fresh: BTreeMap<(usize, u8), Vec<Region>> = BTreeMap::new();
-    for zi in order {
-        let zone = &board.zones[zi];
-        let ctx = Ctx { board, zone, items: &items, boxes: &boxes, grid: &grid };
-        let mut fills = Vec::with_capacity(zone.fills.len());
-        for f in &zone.fills {
-            let (polys, kept) = layer_fill(&ctx, zi, f.layer, &fresh, &mut out.notes);
-            fresh.insert((zi, f.layer.0), kept);
-            fills.push(ZoneFill { layer: f.layer, polys });
-        }
-        out.fills.push((u32::try_from(zi).unwrap_or(u32::MAX), fills));
+    // A fill depends on those of other zones on its own layer only: the layers run side by side.
+    let layers: BTreeSet<LayerId> =
+        order.iter().flat_map(|&zi| &board.zones[zi].fills).map(|f| f.layer).collect();
+    let layers: Vec<LayerId> = layers.into_iter().collect();
+    let filled: Vec<Vec<Filled>> = layers
+        .into_par_iter()
+        .map(|layer| {
+            let mut fresh: BTreeMap<usize, Vec<Region>> = BTreeMap::new();
+            let mut done = Vec::new();
+            for (rank, &zi) in order.iter().enumerate() {
+                let zone = &board.zones[zi];
+                let ctx = Ctx { board, zone, items: &items, boxes: &boxes, grid: &grid };
+                for (at, _) in zone.fills.iter().enumerate().filter(|(_, f)| f.layer == layer) {
+                    let mut notes = Vec::new();
+                    let (polys, kept) = layer_fill(&ctx, zi, layer, &fresh, &mut notes);
+                    fresh.insert(zi, kept);
+                    done.push(Filled { rank, at, fill: ZoneFill { layer, polys }, notes });
+                }
+            }
+            done
+        })
+        .collect();
+    let mut filled: Vec<Filled> = filled.into_iter().flatten().collect();
+    filled.sort_by_key(|f| (f.rank, f.at));
+    out.fills = order.iter().map(|&zi| (u32::try_from(zi).unwrap_or(u32::MAX), vec![])).collect();
+    for f in filled {
+        out.fills[f.rank].1.push(f.fill);
+        out.notes.extend(f.notes);
     }
     out.fills.sort_by_key(|(zi, _)| *zi);
     out
+}
+
+/// Fill `at` of the zone that is filled as number `rank`.
+struct Filled {
+    rank: usize,
+    at: usize,
+    fill: ZoneFill,
+    notes: Vec<String>,
 }
 
 /// `regions − clips − (outer − holes) of each holed region`.
@@ -94,12 +120,13 @@ fn bbox_of(regions: &[Region]) -> Option<Rect> {
     regions.iter().filter_map(Region::bbox).reduce(Rect::union)
 }
 
-/// One fill layer: polygons (bridged) and the kept regions (for lower-priority zones).
+/// One fill layer: polygons (bridged) and the kept regions (for lower-priority zones). `fresh`:
+/// those of the zones before it, on the same layer.
 fn layer_fill(
     ctx: &Ctx<'_>,
     zi: usize,
     layer: LayerId,
-    fresh: &BTreeMap<(usize, u8), Vec<Region>>,
+    fresh: &BTreeMap<usize, Vec<Region>>,
     notes: &mut Vec<String>,
 ) -> (Vec<Polygon>, Vec<Region>) {
     let (b, z) = (ctx.board, ctx.zone);
@@ -215,7 +242,7 @@ fn layer_fill(
         } else if o.is_unfilled() || !o.fills.iter().any(|f| f.layer == layer) {
             continue;
         } else if o.priority > z.priority
-            && let Some(f) = fresh.get(&(oi, layer.0))
+            && let Some(f) = fresh.get(&oi)
         {
             offset(f, req)
         } else if o.priority >= z.priority {
