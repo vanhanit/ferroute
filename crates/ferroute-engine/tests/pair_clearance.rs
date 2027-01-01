@@ -86,3 +86,28 @@ fn a_rule_whose_nets_stay_open_is_named() {
     assert!(said[0].contains("6 of the 10 nets"), "{said:?}");
     assert!(ferroute_engine::why::wide_rules(&board, &usb[..2]).is_empty(), "too few");
 }
+
+/// A class much wider than the board asks for, whose nets stay open, is named, with the
+/// narrower classes that no net belongs to: they often were meant for these nets.
+#[test]
+fn a_wide_class_whose_nets_stay_open_is_named() {
+    let mut board = board();
+    board.rules.custom.clear();
+    board.rules.min_track_width = 100_000;
+    board.rules.classes[0].track_width = 250_000;
+    let narrow = ferroute_board::NetClass {
+        name: "Signals".to_owned(),
+        track_width: 150_000,
+        ..board.rules.classes[0].clone()
+    };
+    board.rules.classes.push(narrow);
+    let open: Vec<_> = board.net_ids().filter(|n| (1..=6).contains(&n.0)).collect();
+    let said = ferroute_engine::why::wide_classes(&board, &open);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("\"USB\" (0.25 mm)"), "{said:?}");
+    assert!(said[0].contains("6 open nets") && said[0].contains("0.1 mm"), "{said:?}");
+    assert!(said[0].contains("\"Signals\" (0.15 mm)"), "{said:?}");
+    assert!(ferroute_engine::why::wide_classes(&board, &open[..2]).is_empty(), "too few");
+    board.rules.min_track_width = 230_000;
+    assert!(ferroute_engine::why::wide_classes(&board, &open).is_empty(), "hardly narrower");
+}

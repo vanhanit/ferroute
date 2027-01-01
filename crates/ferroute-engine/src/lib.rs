@@ -521,6 +521,9 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
     let mut open: Vec<NetId> = res.drc.connectivity.unconnected.iter().map(|u| u.net).collect();
     open.dedup();
     res.rule_notes.extend(why::wide_rules(&res.board_after, &open));
+    if !cfg.board_minimums {
+        res.rule_notes.extend(why::wide_classes(&res.board_after, &open));
+    }
     res.open = why::explain(
         &res.board_after,
         &res.drc.connectivity.unconnected,

@@ -5,7 +5,7 @@
 //! other nets that may move. If that finds a way, the nets whose traces it runs into are
 //! what is in the way; if it finds none, no re-routing of other nets can help.
 
-use ferroute_board::constraints::neck_width;
+use ferroute_board::constraints::{least_sizes, neck_width};
 use ferroute_board::custom::{ConstraintKind, ItemCtx, Tri};
 use ferroute_board::{Board, NetId, Origin, PadId, RemovedItems, Track};
 use ferroute_drc::{DrcConfig, ItemRef, ViolationKind, connectivity::Unconnected};
@@ -156,6 +156,50 @@ pub fn wide_rules(board: &Board, open: &[NetId]) -> Vec<String> {
                 open.len()
             ));
         }
+    }
+    out
+}
+
+/// The net classes that may be what keeps `open` from being routed: most of the open nets are
+/// theirs, and the board would let those have much narrower tracks. Narrower classes that no
+/// net belongs to are named too, since a project may lack the assignments they were made for.
+#[must_use]
+pub fn wide_classes(board: &Board, open: &[NetId]) -> Vec<String> {
+    let rules = &board.rules;
+    let open: BTreeSet<NetId> = open.iter().copied().collect();
+    let own = |n: NetId| &rules.file_class_of(board, n).name;
+    let used: BTreeSet<&String> = board.net_ids().skip(1).map(own).collect();
+    let classes =
+        || (0u16..).zip(&rules.classes).filter(|(i, _)| !rules.derived_from.contains_key(i));
+    let mut out = Vec::new();
+    for (_, c) in classes() {
+        let least: Vec<Coord> = open
+            .iter()
+            .filter(|&&n| *own(n) == c.name)
+            .filter_map(|&n| Some(least_sizes(board, n)?[0]))
+            .filter(|w| 4 * c.track_width >= 5 * w)
+            .collect();
+        let Some(w) = least.iter().max() else { continue };
+        if least.len() < FEW || 2 * least.len() < open.len() {
+            continue;
+        }
+        let idle: Vec<String> = classes()
+            .filter(|(_, o)| !used.contains(&o.name) && o.track_width < c.track_width)
+            .map(|(_, o)| format!("\"{}\" ({} mm)", o.name, mm(o.track_width)))
+            .collect();
+        let idle = if idle.is_empty() {
+            String::new()
+        } else {
+            format!("; no net belongs to the narrower {}", idle.join(", "))
+        };
+        out.push(format!(
+            "the tracks of net class \"{}\" ({} mm) may be what blocks the board: {} open nets \
+             could have them {} mm wide (--board-minimums){idle}",
+            c.name,
+            mm(c.track_width),
+            least.len(),
+            mm(*w),
+        ));
     }
     out
 }
