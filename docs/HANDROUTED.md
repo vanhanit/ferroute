@@ -285,6 +285,50 @@ Tried and left out:
   shortening matched nets; counting coupled pairs before open connections when the pairs' lead-ins are
   judged. Each was better on some boards and worse on others.
 
+## Short time limits: where the time went
+
+Four changes for boards with a time limit, found by following the clock through runs of 300 s on one
+thread, a quarter of the computing time of the tables above. Open connections, seeds 1 and 2:
+
+| Board | v0.60 | Entries on every layer | Shorter stages | Finer lattice |
+|---|---|---|---|---|
+| discretesim-hwtest | 38, 28 | 36, 57 | 35, 38 | 6, 11 |
+| scalenode-cm4 | –, 80 | –, 89 | 73, 89 | 77, 72 |
+| rp2350-pico2-bb48 | 60, 69 | 52, 47 | 45, 44 | 47, 51 |
+| xerxes | 10, 10 | 12, 13 | 7, 6 | too big for it |
+| seven | 10, 12 | 9, 10 | 10, 8 | 8, 8 |
+| stm32h7-hdmi-sodimm | –, 0 | –, 0 | 0, 0 | 0, 0 |
+
+* **Through-hole pads were entered on two or three layers only.** A pad keeps its twelve best
+  break-outs, and those of all layers were counted together, so some layers got none: a pin with room
+  on the back alone was "no room". Twelve are kept per layer now. This also holds without a time limit.
+* **The stitching after the cut of the pours could take all the time.** What the cut opens was routed
+  again in every other way to negotiate, for up to 310 s, and no windows came after it. On boards of
+  more than 100 connections it is one routing with swaps now, in half of the time left.
+* **Coupled pairs take a quarter of the time at most**, not half.
+* **The pours are cut before the first windows.** Where less than one in 40 connections was open, the
+  windows came first and could use the time up; the cut then opened 15 to 25 ground pads with no time
+  left to join them.
+* **A lattice with half the pitch** (`--finer 2`, the default for boards of more than 200 connections
+  whose lattice has at most a million nodes then). Prices keep their lengths. Traces find the room
+  between two lines: the first routing leaves 3 and 8 instead of 15 and 16 nets open on
+  discretesim-hwtest, 14 and 16 instead of 25 and 29 on scalenode-cm4. It is the fineness that helps, not how the vias fit: a *wider* pitch matched to the
+  distance between two vias changed nothing (40, 41 against 36, 47 open; xerxes 15, 17 against 3, 7).
+  Without a time limit the small boards get 1 % cheaper on it in 2.6 times the time (`ci`, lattice alone,
+  seeds 1 to 3), so there it stays an option.
+
+KiCad 10 finds no error in these results that is not in the board file already, and the same open
+connections.
+
+**What is left on rp2350-pico2-bb48 and scalenode-cm4 is not time**: rp2350 has 48 open after 35 s and
+45 after 300 s. Nor are they full: for any rectangle, the nets that must cross its edge can be compared
+with the traces that fit between the pads there, and the tightest large one is 40 % used on both, with
+the traces as wide as the rules ask. Part of it is the rules. The designer of rp2350 drew three quarters of the
+track 0.127 mm wide, where the net class says 0.1778, and used the ground layer for signals (with both,
+19 to 32 stay open instead of about 46). On scalenode the classes for 0.15 and 0.18 mm exist, but the
+published project assigns no net to them, so everything is 0.254 mm wide. The result now says so when
+most of the open nets belong to a class much wider than the board asks for.
+
 ## Tried on the public benchmark boards without gain
 
 Open connections, seed 1, two threads.
@@ -302,6 +346,11 @@ Open connections, seed 1, two threads.
   Asking for those vias from the start leaves 27 instead of 44 open after the first routing on seven,
   but the pours are cut again afterwards, into other pieces: finished boards after 300 s end between
   6 better and 8 worse. So does routing every net again after the first cut.
+* Searches that first look backwards from their targets (perimeter search: 200 or 1000 nodes, whose
+  exact cost then guides the search and tells at once when no way leads there). On discretesim-hwtest
+  18 % fewer nodes are visited, on rp2350-pico2-bb48 half as many, but the look costs as much as it
+  saves (5.6 → 6.8 ms and 1.2 → 1.0 ms per search), and as many connections stay open. What makes the
+  searches large is the crowding all along the way, not the one round the targets.
 * Repair by large neighbourhoods (after MAPF-LNS2: all nets stay routed, and 1 to 8 of those in
   conflict are routed anew as long as fewer pairs of nets are in conflict then). Eight random boards
   with one layer: 236 open without, 84 with swaps, 207–228 with it, 81–91 with it and then swaps, in

@@ -49,6 +49,7 @@ Not looked at today, although an expert would check them on every board:
 | B4 | **Exact small windows** (#23) | The last open connections solved exactly (SAT or ILP) in a small window. It also proves when a window has no solution, so a part must move. Tried with SAT: after a whole run it closes 2 connections of 33 more than an ordinary window stage, for 1000 s of computing time; not merged (`HANDROUTED.md`) |
 | B6 | ✅ **Swaps** (`negotiate::swap`, RFC §4.3a) | Ejection chains with breakout prices after a stalled negotiation. Runs with a time limit use them after the first routing, and then go straight to the windows (`HANDROUTED.md`) |
 | B7 | ✅ **Exact spacing** (`router::ring`, RFC §5.3) | A net keeps others off exactly the lattice nodes that would come too close, instead of a square block round each of its own. The nine timed cases of the public benchmark boards: 511 → 214 connections open (`HANDROUTED.md`) |
+| B8 | ✅ **Finer lattice under a time limit** (`RouterConfig::finer`, `HANDROUTED.md`) | Half the pitch on large boards with at most a million nodes, and the stages round it shortened so that windows still get their turn: five benchmark boards, two seeds, 342 → 280 connections open. Next: the nearest target as a guide in every search (half the nodes visited on discretesim-hwtest), which would let larger boards have it too |
 | B5 | **Global prices** | Coarse multi-commodity flow over the whole board; its dual prices seed the congestion history, so negotiation starts with the bottlenecks known |
 
 ## Track C: speed
