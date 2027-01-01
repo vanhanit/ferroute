@@ -18,6 +18,7 @@ use ferroute_drc::quality::is_sliver;
 use ferroute_geom::{
     Coord, Dir8, Hull, Point, Rect, Segment, point_segment_dist_lt, segment_segment_dist_lt,
 };
+use std::collections::BTreeSet;
 
 /// How a stub enters its pad, from the way a pad should be entered to the last resort.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,9 +109,9 @@ pub struct Terminal {
     pub heading: Option<Dir8>,
 }
 
-/// Maximum number of stub alternatives kept per pad, and per entry direction.
+/// Most break-outs kept per pad and layer: a through-hole pad is entered on any of them.
 const MAX_STUBS: usize = 12;
-/// Per entry direction: best clean break-outs, plus one kinked fallback.
+/// Per layer and entry direction: best clean break-outs, plus one kinked fallback.
 const MAX_PER_DIR: usize = 2;
 const MAX_KINK_PER_DIR: usize = 1;
 
@@ -249,31 +250,29 @@ pub fn pad_terminals(
             }
         }
     }
-    // Drop sliver-forming variants when another variant exists; else keep them as kinks.
-    if cands.iter().any(|x| !x.7) {
-        cands.retain(|x| !x.7);
-    } else {
-        for x in &mut cands {
-            x.0 = true;
-        }
+    // On each layer, drop sliver-forming variants when another variant exists; else keep them
+    // as kinks.
+    let clean: BTreeSet<u32> = cands.iter().filter(|x| !x.7).map(|x| x.5).collect();
+    cands.retain(|x| !x.7 || !clean.contains(&x.5));
+    for x in &mut cands {
+        x.0 |= x.7;
     }
     cands.sort_by_key(|x| (x.0, x.1, x.2, x.3, x.4));
-    let mut per_dir = vec![0usize; dirs.len()];
-    let mut kinks_per_dir = vec![0usize; dirs.len()];
+    let mut kept = vec![0usize; grid.nl() as usize];
+    // Clean and kinked ones per layer and direction.
+    let mut per_dir = vec![[0usize; 2]; kept.len() * dirs.len()];
     let mut out = Vec::new();
     for (kink, _, bend, di, n, l, path, _) in cands {
-        if out.len() >= MAX_STUBS
-            || (!kink && per_dir[di] >= MAX_PER_DIR)
-            || (kink && kinks_per_dir[di] >= MAX_KINK_PER_DIR)
+        let on = l as usize;
+        let same = &mut per_dir[on * dirs.len() + di][usize::from(kink)];
+        if kept[on] >= MAX_STUBS
+            || *same >= if kink { MAX_KINK_PER_DIR } else { MAX_PER_DIR }
             || out.iter().any(|t: &Terminal| t.node == n)
         {
             continue;
         }
-        if kink {
-            kinks_per_dir[di] += 1;
-        } else {
-            per_dir[di] += 1;
-        }
+        *same += 1;
+        kept[on] += 1;
         // Reserve the lattice only around copper outside the pad: the portion of the
         // first leg up to k_in is contained in the pad copper (adds nothing).
         let (ux, uy) = dirs[di];

@@ -4,7 +4,8 @@
 use super::*;
 use ferroute_board::builder::{BoardBuilder, mm, pt10};
 use ferroute_board::{
-    IslandRemoval, LayerId, LayerSet, PadConnection, Zone, ZoneFill, constraints::NetConstraints,
+    IslandRemoval, LayerId, LayerSet, Origin, PadConnection, Zone, ZoneFill,
+    constraints::NetConstraints,
 };
 use ferroute_drc::{DrcConfig, check};
 use ferroute_geom::{Point, Polygon, Rect};
@@ -73,6 +74,35 @@ fn signals_never_use_a_gnd_plane_layer() {
     for t in &out.edit.new_tracks {
         assert!(!nets.contains(&t.net) || t.layer != LayerId(1), "signal on the GND plane: {t:?}");
     }
+    assert_eq!(check(&after, &DrcConfig::default()).introduced().count(), 0);
+}
+
+/// Two through-hole pins on a board with a GND plane below the top layer, and a trace of
+/// another net across the board on the top and the second inner layer.
+fn pins_behind_a_wall() -> (Board, NetId) {
+    let mut b = BoardBuilder::new(mm(30), mm(14), 4);
+    let (gnd, sig, wall) = (b.net("GND"), b.net("SIG"), b.net("WALL"));
+    b.header("J1", pt10(60, 70), 0.0, &[sig]);
+    b.header("J2", pt10(240, 70), 0.0, &[sig]);
+    for layer in [0, 2] {
+        b.track(pt10(150, 5), pt10(150, 135), 200_000, layer, wall, Origin::Existing);
+    }
+    let mut board = b.build();
+    board.zones.push(zone(gnd, 1, 30, 14, false));
+    (board, sig)
+}
+
+#[test]
+fn through_hole_pads_are_entered_on_every_layer() {
+    let (board, sig) = pins_behind_a_wall();
+    let (after, out) = routed(&board, &cfg());
+    assert!(out.failed.is_empty(), "{:?}", out.stats);
+    assert!(out.edit.new_vias.is_empty(), "a via beside a through-hole pin: {:?}", out.edit);
+    assert!(
+        out.edit.new_tracks.iter().all(|t| t.net == sig && t.layer == LayerId(3)),
+        "{:?}",
+        out.edit.new_tracks
+    );
     assert_eq!(check(&after, &DrcConfig::default()).introduced().count(), 0);
 }
 

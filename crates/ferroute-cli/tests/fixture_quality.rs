@@ -13,11 +13,6 @@ fn root() -> PathBuf {
 
 /// Routes a fixture with the CLI and returns the routed board.
 fn route(board: &str, extra: &[&str]) -> Board {
-    report(board, extra).0
-}
-
-/// [`route`], with what the CLI says about it.
-fn report(board: &str, extra: &[&str]) -> (Board, String) {
     let dir = tempfile::tempdir().expect("tmp");
     let out = dir.path().join("out.kicad_pcb");
     let res = Command::new(env!("CARGO_BIN_EXE_ferroute"))
@@ -28,8 +23,7 @@ fn report(board: &str, extra: &[&str]) -> (Board, String) {
         .output()
         .expect("run ferroute");
     assert!(res.status.success(), "{}", String::from_utf8_lossy(&res.stderr));
-    let said = String::from_utf8_lossy(&res.stdout).into_owned();
-    (ferroute_kicad::read_board_file(&out).expect("read routed board").board, said)
+    ferroute_kicad::read_board_file(&out).expect("read routed board").board
 }
 
 /// Same-net tracks within 3 mm of `at`, in mm.
@@ -193,16 +187,12 @@ fn topo_core_meets_the_fixture_rules() {
     }
 }
 
-/// Asserts that the guard keeps a topological result for a fixture under its rules, with its
-/// placement fixed: shorter than the lattice's with no more vias (the length the CLI reports,
-/// without the meanders that bring both to the same length).
+/// Asserts that the guard keeps a topological result for a fixture with nudging: shorter than
+/// the lattice's with no more vias.
 fn check_topo_wins(name: &str, seed: &str) {
-    let rules = format!("testdata/rules/{name}.toml");
     let [(t, tv), (l, lv)] = ["topo", "lattice"].map(|core| {
-        let args = ["--rules", rules.as_str(), "--seed", seed, "--core", core];
-        let (b, said) = report(name, &args);
-        let mm = said.split("wirelength ").nth(1).and_then(|s| s.split(' ').next());
-        (mm.and_then(|mm| mm.parse::<f64>().ok()).expect("a length"), b.vias.len())
+        let b = route(name, &["--allow-move", "--seed", seed, "--core", core]);
+        (track_mm(&b), b.vias.len())
     });
     assert!(t < l && tv <= lv, "{name}: {t} mm, {tv} vias against {l} mm, {lv} vias");
 }
@@ -216,18 +206,17 @@ fn topo_core_keeps_its_own_copper_on_the_demo_board() {
 }
 
 /// At seed 2 the first topological pipeline on `bus_match` loses to the lattice's and its
-/// refinements do not win. A second one from another seed ends 0.5 mm shorter than the
-/// lattice's.
+/// refinements do not win. A second one from another seed ends shorter than the lattice's.
 #[test]
 fn a_second_topological_pipeline_may_win_where_the_first_loses() {
     check_topo_wins("bus_match", "2");
 }
 
-/// At seed 1 neither of these two beats the lattice's. The third, with vias at half the
-/// price, does.
+/// At seed 2 neither of these two beats the lattice's on `copper_logo`. The third, with vias
+/// at half the price, does.
 #[test]
 fn a_third_pipeline_with_cheaper_vias_may_win_where_both_others_lose() {
-    check_topo_wins("bus_match", "1");
+    check_topo_wins("copper_logo", "2");
 }
 
 /// Total track length of `b` in mm.

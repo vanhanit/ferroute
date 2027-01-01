@@ -1337,6 +1337,12 @@ pub(crate) fn route_prepared_if(
             (0..prep.given_tracks).filter(given).map(|k| &board.tracks[k]).collect();
         let (old_nodes, old_edges) =
             access::trace_keepout(grid, old.iter().copied(), cp.geom.track_radius);
+        let np = crit::net_policy(
+            board,
+            grid,
+            net,
+            search::net_costs(&base_costs, &board.nets[net.idx()].constraints),
+        );
         let group_terms = |stubs: &mut Vec<Stub>, gi: usize| -> Vec<Terminal> {
             let mut ts = Vec::new();
             for &pad in &groups[gi] {
@@ -1375,6 +1381,13 @@ pub(crate) fn route_prepared_if(
                             stubs,
                         ));
                     }
+                }
+                // A through-hole pad needs no entry on a layer where the net may have no trace.
+                let price = |t: &Terminal| np.layer_mul.get(grid.coords(t.node).2 as usize);
+                let open = |t: &Terminal| price(t).is_none_or(|p| p.is_finite());
+                let mine = |t: &Terminal| t.stub.is_some_and(|s| s as usize >= first);
+                if ts.iter().any(|t| mine(t) && open(t)) {
+                    ts.retain(|t| !mine(t) || open(t));
                 }
                 // A direction already used by a direct link is not a break-out any more.
                 ts.retain(|t| {
@@ -1442,12 +1455,6 @@ pub(crate) fn route_prepared_if(
             }
             ts
         };
-        let np = crit::net_policy(
-            board,
-            grid,
-            net,
-            search::net_costs(&base_costs, &board.nets[net.idx()].constraints),
-        );
         let no_via = no_via_nets.contains(&net);
         // Vias the net already has (pair trunk, direct links, escapes, kept copper) count
         // against its limit.
