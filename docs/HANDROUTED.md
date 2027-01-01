@@ -340,3 +340,20 @@ Open connections, seed 1, two threads.
   at best, 173 at the end; four times the memory of old conflicts: 126; power traces and vias as
   small as those of signals: 91; a lattice of 0.25 mm, half the pin spacing: 100. No finished board
   got better by allowing signals on the ground plane (30 instead of 26 connections open).
+* Another order of the nets in every round of the negotiation (there and back, sweeps from two,
+  four or eight sides, at random), for rows of 8 to 20 pins at 0.4 mm whose traces all run side
+  by side on one layer. Over eight shifts against the lattice 13, 41 and 61 connections of 12, 16
+  and 20 pins stay open after the first routing; the other orders give 12–17, 34–46 and 53–65.
+  Four times the rounds leave 0, 6 and 10, the swaps 4, 13 and 19, the topological core none. On
+  two layers the lattice has no trouble with such rows.
+* Small windows laid out exactly by a SAT solver (`batsat`): each piece of trace in the window is a
+  path of lattice steps, and the clauses are the rings, holes, vias, break-outs and bends of the
+  router, so a solution is legal. A window has about 11 000 variables and 80 000 clauses on one
+  layer, 90 000 and 1.5 million on two. Straight after the first routing it closes 23 of 63 open
+  connections of twelve dense two-layer boards, but a whole run closes all of them without it. On
+  eight boards with 0.45 mm traces, of which the engine left 38 open, one more stage of ordinary
+  windows leaves 33 in half a minute and the same stage with the solver 31, for over 1000 s of
+  computing time. On one layer a window without pads seldom has a solution (the traces at its edge
+  come in an order that no plane allows), and the solver cannot prove that in 300 000 conflicts.
+  What came of it: that stage of ordinary windows was missing on boards of up to 200 connections.
+  It now takes turns with the detours (58 random boards: 196 → 161 connections open, none worse).
