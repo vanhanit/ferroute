@@ -165,6 +165,11 @@ pub struct RouterConfig {
     /// window whose connection has no way on the coarse one.
     #[serde(skip)]
     pub split_pitch: Coord,
+    /// How many times finer the lattice is than `pitch`, or the pitch chosen for the board. What
+    /// counts lattice steps (costs, search windows) keeps its length, and the coupled pairs
+    /// their own lattice. `None`: as the engine sees fit, here 1.
+    #[serde(default)]
+    pub finer: Option<u32>,
     /// Pads may also be left beside the middle of a side, the trace running on to the centre
     /// inside the pad: for a window whose connection has no way otherwise.
     #[serde(skip)]
@@ -396,6 +401,14 @@ const fn default_span_factor() -> f32 {
     vspan::SPAN_FACTOR
 }
 
+impl RouterConfig {
+    /// [`RouterConfig::finer`], at least 1.
+    #[must_use]
+    pub fn finer(&self) -> u32 {
+        self.finer.unwrap_or(1).max(1)
+    }
+}
+
 impl Default for RouterConfig {
     fn default() -> Self {
         Self {
@@ -404,6 +417,7 @@ impl Default for RouterConfig {
             taken_dirs: Vec::new(),
             pitch: None,
             split_pitch: 1,
+            finer: None,
             side_entries: false,
             off_centre_ends: false,
             all_round: false,
@@ -457,6 +471,8 @@ impl Default for RouterConfig {
 /// Routing statistics (deterministic fields only; timings are separate).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct RouteStats {
+    /// The lattice pitch to ask for again ([`RouterConfig::pitch`]): on a lattice that is
+    /// [`RouterConfig::finer`], so many of its steps.
     pub pitch: Coord,
     pub grid: (u32, u32, u32),
     pub reservation: Vec<(u32, u32)>,
@@ -1040,9 +1056,18 @@ pub(crate) fn measure(original: &Board, edit: &BoardEdit) -> Measured {
 /// Board-level settings shared by both routing cores.
 pub(crate) struct Setup {
     pub(crate) grid: Grid,
+    /// [`RouterConfig::finer`] steps of the lattice.
     pub(crate) pitch: Coord,
     pub(crate) vm: vspan::ViaModel,
     pub(crate) plan: Plan,
+}
+
+/// How many nodes the lattice of `board` has.
+///
+/// # Errors
+/// [`RouteError`] for invalid boards or impossible lattices.
+pub fn lattice_nodes(board: &Board, cfg: &RouterConfig) -> Result<usize, RouteError> {
+    Ok(setup(board, cfg)?.grid.len())
 }
 
 /// Validates the board and fixes the routable layers, lattice, via model and plan.
@@ -1060,7 +1085,8 @@ pub(crate) fn setup(board: &Board, cfg: &RouterConfig) -> Result<Setup, RouteErr
     let bbox0 =
         board.outline.bbox().ok_or_else(|| RouteError::InvalidBoard("no outline".into()))?;
     let (pitch, origin) = choose_lattice(board, bbox0, cfg.pitch);
-    let pitch = pitch / cfg.split_pitch.max(1);
+    let finer = Coord::from(cfg.finer());
+    let pitch = pitch / (cfg.split_pitch.max(1) * finer);
     let bbox = board.outline.bbox().ok_or_else(|| RouteError::InvalidBoard("no outline".into()))?;
     let mut cover = Rect::new(origin, bbox.max);
     if let Some(a) = cfg.area {
@@ -1084,7 +1110,7 @@ pub(crate) fn setup(board: &Board, cfg: &RouterConfig) -> Result<Setup, RouteErr
     if grid.len() > (1 << 26) {
         return Err(RouteError::GridTooLarge(grid.len()));
     }
-    Ok(Setup { grid, pitch, vm, plan })
+    Ok(Setup { grid, pitch: pitch * finer, vm, plan })
 }
 
 /// Fixed copper placed before the main search: coupled differential pairs, direct pad
@@ -1101,6 +1127,9 @@ pub(crate) struct Prestage {
     pub(crate) escapes: Vec<escape::Escape>,
 }
 
+/// The coupled pairs get one in this many parts of the time there is.
+const PAIR_SHARE: u32 = 4;
+
 /// Runs the pair stage (with the given centre-line search), the direct links and the
 /// escape planner.
 pub(crate) fn prestage(
@@ -1114,7 +1143,7 @@ pub(crate) fn prestage(
     let search = diffpair::PairSearch { centre, lead_ins: cfg.pair_lead_ins };
     // Differential pairs first, as coupled units; their copper is fixed for everything else.
     // The other nets need time, too.
-    let stop = cfg.deadline.half();
+    let stop = cfg.deadline.share(PAIR_SHARE);
     let stage = cfg.pair_memo.route(board, &grid.layers, pitch, cfg.nets.as_deref(), search, &stop);
     let pair_tracks = stage.tracks();
     let pair_nets = stage.nets(board);
@@ -1306,12 +1335,15 @@ pub(crate) fn route_prepared_if(
     let mut links = prep.links.clone();
     let mut escapes = prep.escapes.clone();
     // Jobs.
+    let finer = cfg.finer();
+    #[allow(clippy::cast_precision_loss)]
+    let steps = |cost: f32| cost * finer as f32;
     let base_costs = Costs {
-        via: cfg.via_cost,
-        bend45: cfg.bend45_cost,
-        bend90: cfg.bend90_cost,
-        via_turn: cfg.via_turn_cost,
-        kink: cfg.kink_cost,
+        via: steps(cfg.via_cost),
+        bend45: steps(cfg.bend45_cost),
+        bend90: steps(cfg.bend90_cost),
+        via_turn: steps(cfg.via_turn_cost),
+        kink: steps(cfg.kink_cost),
         pad_via: cfg.via_in_pad_cost,
     };
     let detail = island_detail(board, &cfg.stitch_nets);
@@ -1501,7 +1533,7 @@ pub(crate) fn route_prepared_if(
         // the search window (exposed pads), around their side midpoints, where break-outs
         // of large pads leave.
         let centres_of = |g: &[PadId]| -> Vec<ferroute_geom::Point> {
-            let reach = plane::WINDOW * grid.pitch;
+            let reach = plane::WINDOW * i64::from(finer) * grid.pitch;
             g.iter()
                 .flat_map(|&p| {
                     let (c, bb) = (board.pad_position(p), board.pad_hull(p).bbox());
@@ -1538,10 +1570,10 @@ pub(crate) fn route_prepared_if(
             Vec::new()
         } else {
             // Grow the window until the pour is in sight (pads inside a cut-out).
-            plane::windows(grid.pitch)
+            plane::windows(grid.pitch, finer)
                 .into_iter()
                 .map(|w| {
-                    plane::plane_terminals_within(
+                    plane::plane_terminals(
                         grid,
                         &legal[class],
                         &cp.geom,
@@ -1599,13 +1631,14 @@ pub(crate) fn route_prepared_if(
                     net,
                     &own,
                     &centres_of(g),
+                    plane::WINDOW * i64::from(finer),
                 ));
             }
             // The nearest plane sites the island can actually reach: the search window grows
             // (a pad inside a pour cut-out reaches the plane at the cut-out's edge).
             let from: Vec<_> = pad_terms.iter().map(|t| t.node).collect();
-            let reach = plane::windows(grid.pitch).into_iter().find_map(|w| {
-                let terms = plane::plane_terminals_within(
+            let reach = plane::windows(grid.pitch, finer).into_iter().find_map(|w| {
+                let terms = plane::plane_terminals(
                     grid,
                     &legal[class],
                     &cp.geom,
@@ -1690,7 +1723,7 @@ pub(crate) fn route_prepared_if(
         pres_fac_mult: cfg.pres_fac_mult,
         hist_fac: cfg.hist_fac,
         costs: base_costs,
-        margin: cfg.margin,
+        margin: cfg.margin * finer,
         vm: vm.clone(),
         pour: pour::build(grid, board, cfg.pour_track_cost, &cfg.pour_avoid, cfg.plane_gap_cost),
         lean: cfg.lean.map_or_else(Vec::new, |lean| {

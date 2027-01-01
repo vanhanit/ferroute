@@ -20,35 +20,24 @@ pub const WINDOW: i64 = 8;
 /// drops to the plane at the cut-out's edge instead of linking to other pads.
 pub const MAX_REACH_NM: i64 = 5_000_000;
 
-/// Search windows in lattice steps: [`WINDOW`], doubled up to [`MAX_REACH_NM`].
+/// Search windows in steps of a lattice `finer` times as fine as usual: [`WINDOW`] usual ones,
+/// doubled up to [`MAX_REACH_NM`].
 #[must_use]
-pub fn windows(pitch: i64) -> Vec<i64> {
-    let max = (MAX_REACH_NM / pitch.max(1)).max(WINDOW);
-    let mut w = vec![WINDOW];
+pub fn windows(pitch: i64, finer: u32) -> Vec<i64> {
+    let first = WINDOW * i64::from(finer);
+    let max = (MAX_REACH_NM / pitch.max(1)).max(first);
+    let mut w = vec![first];
     while *w.last().unwrap_or(&max) < max {
-        let next = (w.last().copied().unwrap_or(WINDOW) * 2).min(max);
+        let next = (w.last().copied().unwrap_or(first) * 2).min(max);
         w.push(next);
     }
     w
 }
 
-/// Plane terminals of `net` within [`WINDOW`] lattice steps of any of `centres`, in
+/// Plane terminals of `net` within `window` lattice steps of any of `centres`, in
 /// deterministic (layer, row, column) order. Only fills on layers of the lattice count.
 #[must_use]
 pub fn plane_terminals(
-    grid: &Grid,
-    legal: &ClassLegality,
-    geom: &ClassGeom,
-    net: NetId,
-    fills: &[FillPoly<'_>],
-    centres: &[Point],
-) -> Vec<Terminal> {
-    plane_terminals_within(grid, legal, geom, net, fills, centres, WINDOW)
-}
-
-/// [`plane_terminals`] within `window` lattice steps.
-#[must_use]
-pub fn plane_terminals_within(
     grid: &Grid,
     legal: &ClassLegality,
     geom: &ClassGeom,
@@ -197,9 +186,11 @@ mod window_tests {
     #[test]
     fn windows_double_up_to_the_maximum_reach() {
         // 0.25 mm pitch: 8, 16 steps, then capped at 5 mm = 20 steps.
-        assert_eq!(windows(250_000), vec![8, 16, 20]);
+        assert_eq!(windows(250_000, 1), vec![8, 16, 20]);
         // Coarse pitch: the base window already exceeds 5 mm.
-        assert_eq!(windows(1_000_000), vec![8]);
-        assert_eq!(windows(100_000), vec![8, 16, 32, 50]);
+        assert_eq!(windows(1_000_000, 1), vec![8]);
+        assert_eq!(windows(100_000, 1), vec![8, 16, 32, 50]);
+        // Twice as fine: the same lengths.
+        assert_eq!(windows(125_000, 2), vec![16, 32, 40]);
     }
 }

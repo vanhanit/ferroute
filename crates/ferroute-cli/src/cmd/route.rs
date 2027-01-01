@@ -82,6 +82,11 @@ pub struct RouteArgs {
     /// Routing lattice pitch (default: default-class track width + clearance).
     #[arg(long, value_parser = parse_length)]
     pub pitch: Option<Coord>,
+    /// Route on a lattice this many times finer than the pitch, 1 to 4: slower, but traces find
+    /// room between its usual lines. (Default: 2 with --time-limit on a board of more than 200
+    /// connections that is not too big for it, else 1.)
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=4))]
+    pub finer: Option<u32>,
     /// Restrict signal routing to these copper layers (e.g. F.Cu,B.Cu); a net with a pour
     /// on another layer may still drop vias into it.
     #[arg(long, value_delimiter = ',')]
@@ -567,6 +572,7 @@ pub fn run(a: &RouteArgs) -> Result<ExitCode> {
         seed: a.seed,
         router: RouterConfig {
             pitch: a.pitch,
+            finer: a.finer,
             layers: None,
             max_iterations: a.iterations,
             lns: ferroute_router::lns::LnsConfig {

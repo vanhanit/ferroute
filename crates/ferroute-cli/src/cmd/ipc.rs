@@ -160,6 +160,7 @@ pub fn run(c: &IpcCommand) -> Result<ExitCode> {
                 move_grid: 100_000,
                 no_rotate: false,
                 pitch: None,
+                finer: None,
                 layers: Vec::new(),
                 accel: super::route::AccelArg::Auto,
                 iterations: 50,

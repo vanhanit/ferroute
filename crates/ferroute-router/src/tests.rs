@@ -1242,6 +1242,25 @@ fn small_boards_are_swapped_only_in_haste() {
     assert_eq!(run(Swaps::Timed, left(2)), run(Swaps::Always, Deadline::never()));
 }
 
+/// A negotiation that swaps follow leaves them half of the time, also where they always come in.
+#[test]
+fn a_negotiation_leaves_time_for_swaps() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let board = random_board(2, 26);
+    let run = |swaps| {
+        // Every look at the clock takes a second.
+        let clock = std::sync::Arc::new(AtomicU64::new(0));
+        let left = move || {
+            let now = clock.fetch_add(1, Ordering::Relaxed);
+            std::time::Duration::from_secs(50_u64.saturating_sub(now))
+        };
+        let out = on_one_layer(&board, swaps, Deadline::timed(left, std::time::Duration::ZERO));
+        out.stats.negotiation.swaps
+    };
+    assert!(run(Swaps::Timed) > 0);
+    assert_eq!(run(Swaps::Always), run(Swaps::Timed));
+}
+
 /// Swaps get further than routing the whole board again, in other ways or in another order:
 /// that is left out after them. What they leave open goes straight to the windows, and
 /// neighbourhoods are tidied only once nothing is open.
@@ -1897,4 +1916,31 @@ fn a_via_with_a_hair_of_room_is_found() {
     assert_eq!(out.failed, []);
     assert_eq!(out.edit.new_vias.len(), 1);
     assert_clean_and_complete(&board, &out, false);
+}
+
+/// Two pads on one line of the lattice and a wall between them, open only midway between two
+/// lines. A lattice twice as fine has a line there; it starts at the same places and its vias,
+/// bends and search windows keep their lengths.
+#[test]
+fn a_finer_lattice_has_lines_between_the_usual_ones() {
+    let mut b = BoardBuilder::new(mm(20), mm(10), 1);
+    let (sig, wall) = (b.net("SIG"), b.net("WALL"));
+    b.header("J1", pt10(40, 50), 0.0, &[sig]);
+    b.header("J2", pt10(160, 50), 0.0, &[sig]);
+    let rules = BoardBuilder::new(mm(20), mm(10), 1).build().rules;
+    let class = &rules.classes[0];
+    let pitch = default_pitch(&rules);
+    let room = class.track_width / 2 + class.clearance + 20_000;
+    for (side, end) in [(-1, mm(0) + 500_000), (1, mm(10) - 500_000)] {
+        let gap = mm(5) + pitch / 2 + side * (room + class.track_width / 2);
+        let (from, to) = (Point::new(mm(10), gap), Point::new(mm(10), end));
+        b.track(from, to, class.track_width, 0, wall, ferroute_board::Origin::Existing);
+    }
+    let board = b.build();
+    let cfg = |finer| RouterConfig { finer: Some(finer), pitch: Some(pitch), ..no_lns() };
+    let run = |finer| route_once(&board, &cfg(finer)).expect("route");
+    let (usual, fine) = (run(1), run(2));
+    assert_eq!((usual.failed.len(), fine.failed.len()), (1, 0));
+    assert_eq!((usual.stats.pitch, fine.stats.pitch), (pitch, pitch));
+    assert!(fine.stats.grid.0 >= 2 * usual.stats.grid.0 - 1, "{:?}", fine.stats.grid);
 }

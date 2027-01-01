@@ -384,7 +384,7 @@ fn a_way_round_beats_two_via_pairs() {
 
 /// The pairs come first, but they may not use up the time of the other nets.
 #[test]
-fn the_pair_stage_takes_half_of_the_time_at_most() {
+fn the_pair_stage_takes_a_quarter_of_the_time_at_most() {
     let board = shared_lane(3_000_000);
     let looks = |of: u64| {
         let (deadline, looks) = crate::tests::ticking(of);
@@ -395,7 +395,7 @@ fn the_pair_stage_takes_half_of_the_time_at_most() {
     };
     // Without a limit it looks at the clock more than 400 times.
     let used = looks(100);
-    assert!((50..75).contains(&used), "{used}");
+    assert!((25..50).contains(&used), "{used}");
 }
 
 #[test]

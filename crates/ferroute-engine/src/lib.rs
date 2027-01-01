@@ -322,6 +322,7 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
     if connections(board) > LARGE_BOARD_CONNECTIONS {
         cfg.router.lns.window_batch = cfg.router.lns.window_batch.max(LARGE_BOARD_WINDOWS);
     }
+    cfg.router.finer = Some(finer(board, &cfg)?);
     let cfg = &cfg;
     progress::step(|| {
         let c = ferroute_drc::connectivity::analyse(board, &ferroute_drc::copper_items(board));
@@ -1994,11 +1995,13 @@ fn pours_close_connections(cfg: &PipelineConfig, board: &Board) -> bool {
 
 /// The same question for a large board from scratch, once it is routed: where much is still
 /// open, the windows would spend the time on it before the cut pours open more. Few open
-/// connections get their windows first, which leaves tidier copper.
+/// connections get their windows first, which leaves tidier copper, unless the time is limited:
+/// it could be over before the pours are cut.
 fn windows_wait(cfg: &PipelineConfig, best: &Candidate) -> bool {
     let board = &best.placed;
     let large = || connections(board) > LARGE_BOARD_CONNECTIONS;
-    let much_open = || more_open_than(MUCH_OPEN, best);
+    let share = if cfg.router.deadline.is_timed() { usize::MAX } else { MUCH_OPEN };
+    let much_open = || more_open_than(share, best);
     cfg.refill_zones && !cfg.only_open && has_refillable_pour(board) && large() && much_open()
 }
 
@@ -2039,6 +2042,38 @@ fn ranks_by_lattice(cfg: &PipelineConfig, board: &Board) -> bool {
 /// Connections a board needs: one fewer than the pads of each net.
 fn connections(board: &Board) -> usize {
     board.pads_by_net().iter().skip(NetId::NONE.idx() + 1).map(|p| p.len().saturating_sub(1)).sum()
+}
+
+/// Most nodes of a lattice twice as fine as usual: with more, its tables take too much of the
+/// time.
+const FINE_NODES: usize = 1 << 20;
+
+/// How many times finer than usual the lattice is ([`RouterConfig::finer`]). With a time limit
+/// a large board is routed once and then only mended, so that one routing should find the
+/// gaps between the lines of the usual lattice.
+fn finer(board: &Board, cfg: &PipelineConfig) -> Result<u32, RouteError> {
+    let router = &cfg.router;
+    let asked = router.finer.is_some() || router.pitch.is_some() || cfg.only_open;
+    if asked || !router.deadline.is_timed() || connections(board) <= LARGE_BOARD_CONNECTIONS {
+        return Ok(router.finer());
+    }
+    let nodes = ferroute_router::lattice_nodes(board, router)?;
+    Ok(if nodes * 4 <= FINE_NODES { 2 } else { 1 })
+}
+
+/// `router` for a re-stitch. Other ways to route what a round leaves open can take all the time
+/// there is; on any but a small board swaps close more in less of it, and the windows that
+/// follow get the other half.
+fn stitch_router(router: &RouterConfig, board: &Board) -> RouterConfig {
+    if !router.deadline.is_timed() || connections(board) <= router.lns.small_board {
+        return router.clone();
+    }
+    RouterConfig {
+        order_rounds: 0,
+        swaps: ferroute_router::Swaps::Always,
+        deadline: router.deadline.half(),
+        ..router.clone()
+    }
 }
 
 /// The router configurations of a pass.
@@ -2510,7 +2545,7 @@ fn finish(staged: Staged) -> Result<PipelineResult, RouteError> {
                 nets: Some(nets),
                 first: stitch.clone(),
                 stitch_nets: stitch.clone(),
-                ..router.clone()
+                ..stitch_router(&router, &policy_board)
             };
             let t_stitch = Instant::now();
             let out = ferroute_router::route(&b, &rc)?;
@@ -2874,6 +2909,44 @@ mod tests {
         assert_eq!(later_pass(&cfg).router.swaps, ferroute_router::Swaps::Off);
     }
 
+    /// Under a time limit the re-stitches of a board are swapped instead of routed in other
+    /// ways, unless the board is quick enough for those.
+    #[test]
+    fn a_timed_stitch_of_a_large_board_is_one_routing() {
+        use ferroute_router::Swaps;
+        let second = std::time::Duration::from_secs(1);
+        let timed = Deadline::timed(move || 60 * second, second);
+        let how = |name: &str, deadline: Deadline| {
+            let specs = ["ci", "full"].into_iter().flat_map(synth::suite);
+            let board = synth::generate(&specs.into_iter().find(|s| s.name == name).expect("spec"));
+            let router = RouterConfig { deadline, order_rounds: 2, ..RouterConfig::default() };
+            let r = stitch_router(&router, &board);
+            (r.order_rounds, r.swaps, r.deadline.short_of(40 * second))
+        };
+        assert_eq!(how("s4-large", timed.clone()), (0, Swaps::Always, true));
+        assert_eq!(how("s4-large", Deadline::never()), (2, Swaps::Timed, false));
+        assert_eq!(how("ci-s2-small", timed), (2, Swaps::Timed, false));
+    }
+
+    /// A lattice twice as fine is for large boards under a time limit, if its tables are small
+    /// enough and no pitch is asked for.
+    #[test]
+    fn large_boards_with_a_time_limit_get_a_finer_lattice() {
+        let second = std::time::Duration::from_secs(1);
+        let timed = Deadline::timed(move || 60 * second, second);
+        let boards = synth::suite_boards("dense");
+        let how = |name: &str, deadline: &Deadline, pitch: Option<i64>| {
+            let board = &boards.iter().find(|b| b.name == name).expect("board").board;
+            let router = RouterConfig { deadline: deadline.clone(), pitch, ..Default::default() };
+            finer(board, &PipelineConfig { router, ..PipelineConfig::default() }).expect("board")
+        };
+        assert_eq!(how("bga_256_4l", &timed, None), 2);
+        assert_eq!(how("bga_256_4l", &Deadline::never(), None), 1);
+        assert_eq!(how("bga_256_4l", &timed, Some(200_000)), 1);
+        assert_eq!(how("qfn_dense_2l", &timed, None), 1, "a small board");
+        assert_eq!(how("mixed_8l", &timed, None), 1, "too many nodes");
+    }
+
     /// Planned escapes that complete the board compete with the plain pass on their price, and
     /// the plain pass wins a tie.
     #[test]
@@ -3032,6 +3105,13 @@ mod tests {
             assert!(!far_from_done(&Deadline::never(), &s.best), "{walled} open");
             assert_eq!(far_from_done(&an_hour, &s.best), walled > 0);
             assert_eq!((s.best.out.failed.len(), s.windows_wait), (walled, wait));
+        }
+        // With a time limit a few wait too.
+        let mut timed = cfg.clone();
+        timed.router.deadline = an_hour;
+        for walled in [0, 3] {
+            let s = stage(&large_board(walled), &timed, &[]).expect("routes");
+            assert_eq!(s.windows_wait, walled > 0);
         }
         assert!(far_from_done(&Deadline::never(), &staged(40).best));
         let r = run(&large_board(8), &cfg).expect("runs");

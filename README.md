@@ -132,7 +132,7 @@ lowest seed); `--threads` is the total budget and the result does not depend on 
 
 `--time-limit 60s` stops every optional stage when the time is up. Searches stop a little earlier:
 the last tenth of the limit (at most two minutes) is for joining what the cut pours take apart.
-Differential pairs, which come first, take half of the time at most.
+Differential pairs, which come first, take a quarter of the time at most.
 The current step still finishes, then the pours are refilled and the result is checked, so
 expect some more seconds on a large board.
 
@@ -301,7 +301,7 @@ them in `quality_places` with `--json`). Refill the zones in KiCad first: the st
 | `ferroute info` | Compute backends (CPU threads, GPU adapter) |
 
 Useful `route` flags: `--allow-move`, `--movable 'R*,C*,J5'`, `--exclude 'C1*'`,
-`--max-move 2mm`, `--move-grid 0.1mm`, `--no-rotate`, `--pitch 0.4mm`, `--layers F.Cu,B.Cu`,
+`--max-move 2mm`, `--move-grid 0.1mm`, `--no-rotate`, `--pitch 0.4mm`, `--finer 2`, `--layers F.Cu,B.Cu`,
 `--accel auto|cpu|gpu|none`, `--iterations 50`, `--lns-rounds 2`, `--seed N`,
 `--rules rules.toml`, `--strict-rules`, `--via-types through,blind,micro`,
 `--core topo|lattice` (routing core: topological rubber-band routing, the default, or the

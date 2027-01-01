@@ -190,6 +190,9 @@ seeds replay across dependency upgrades and platforms.
   centres share a lattice row/column, which gives straight on-axis approaches. The pitch
   is then grown automatically (+15 % in 0.05 mm steps) whenever that removes break-out
   kinks without losing completion. The pitch never drops below `w₀ + c₀`.
+* **Finer lattices** (`RouterConfig::finer`, `--finer N`): N steps per pitch, for the room between
+  two lines. Prices and search windows that count steps are scaled with it, so a via costs as
+  many millimetres as before, and the coupled pairs keep their own lattice.
 
 ### 4.2 Pin access — on-axis pad entry, ending at the pad centre
 Every connection ends exactly at the pad centre and crosses the pad edge on an axis
@@ -240,7 +243,7 @@ present factor has outgrown the history, and what then gives way takes many conn
 When the whole board is routed for the first time under a time limit (`Swaps::Timed`), ejection
 chains go on from the legal routing (rip-up and re-route with the growing prices of the breakout
 method). Such a negotiation ends at half of its time, or the swaps would find none left; the pair
-stage before it takes half of the time at most, too:
+stage before it takes a quarter of the time at most:
 
 * An open net adds one connection, through other nets at a fixed price. Those lose only the
   connections in its way and look for a way over free nodes. The move stays if no more
@@ -260,7 +263,10 @@ nets first, and the re-routes of whole neighbourhoods, which come later, once no
 take minutes on a big board and close few connections (`docs/HANDROUTED.md`). A board of at most 100
 connections has the time for them and ends better with them, so it is swapped only where less is
 left than three times what the negotiation took. Runs without a time limit have no swaps, and
-neither do later passes and re-routes of some nets.
+neither do later passes and re-routes of some nets, but for one: under a time limit, what the cut
+pours open on a board of more than 100 connections is routed once and swapped (`Swaps::Always`), in
+half of the time left. Before, that could take all of it in other ways to negotiate, with no
+windows after it. Large boards with pours always get these cut before their first windows then.
 
 ### 4.3b Lattice-preserving smoothing
 After negotiation, each route (in priority order, two passes) is straightened: a
