@@ -17,8 +17,9 @@
 //! whose copper already breaks a rule (the oracle would blame the run for it).
 
 use super::{
-    BIG_BOARD_CONNECTIONS, BoardEdit, PipelineConfig, PipelineResult, RemovedItems, RouteError,
-    RouterConfig, connections, finish, guard_pipelines, pass_key, run_passes, run_unrepaired,
+    BIG_BOARD_CONNECTIONS, BoardEdit, LARGE_BOARD_CONNECTIONS, PipelineConfig, PipelineResult,
+    RemovedItems, RouteError, RouterConfig, connections, finish, guard_pipelines, pass_key,
+    run_passes, run_unrepaired,
 };
 use ferroute_board::constraints::{match_groups, use_least_sizes};
 use ferroute_board::{ArcTrack, Board, NetId, Origin, Track, Via};
@@ -135,7 +136,7 @@ pub(super) fn pours_first(
     cfg: &PipelineConfig,
 ) -> Result<PipelineResult, RouteError> {
     let res = windows_last(board, cfg, OldCopper::Stays)?;
-    windows_again(board, cfg, res, MAX_WINDOW_STAGES - 1)
+    windows_again(board, cfg, OldCopper::Stays, res, MAX_WINDOW_STAGES - 1)
 }
 
 /// The last stage of an ordinary run of a large board: shorter trees for its nets, and then
@@ -153,7 +154,7 @@ pub(super) fn shorter(
     if res.route.quality_cost_um() == before {
         return Ok(res);
     }
-    windows_again(board, cfg, res, MAX_WINDOW_STAGES)
+    windows_again(board, cfg, OldCopper::Stays, res, MAX_WINDOW_STAGES)
 }
 
 /// The window stages of an ordinary run whose routing left them for after the pours, or whose
@@ -163,17 +164,18 @@ pub(super) fn windows_after(
     cfg: &PipelineConfig,
     res: PipelineResult,
 ) -> Result<PipelineResult, RouteError> {
-    windows_again(board, cfg, res, MAX_WINDOW_STAGES)
+    windows_again(board, cfg, OldCopper::Stays, res, MAX_WINDOW_STAGES)
 }
 
 /// Up to `stages` window stages from the finished board `res`.
 fn windows_again(
     board: &Board,
     cfg: &PipelineConfig,
+    old: OldCopper,
     mut res: PipelineResult,
     stages: usize,
 ) -> Result<PipelineResult, RouteError> {
-    res = with_least_sizes(board, cfg, OldCopper::Stays, res)?;
+    res = with_least_sizes(board, cfg, old, res)?;
     // Finishing cuts the pours round the new tracks, and that can leave a pad or an island of
     // them open again: the windows go on from the finished board while that closes anything.
     // Short stages first; once one gains nothing, up to `stages` patient ones.
@@ -185,7 +187,7 @@ fn windows_again(
             break;
         }
         patient += usize::from(patience == Patience::Full);
-        res = reroute_open(board, cfg, OldCopper::Stays, res, patience)?;
+        res = reroute_open(board, cfg, old, res, patience)?;
         if res.metrics.connections_missing >= open {
             if patience == Patience::Full {
                 break;
@@ -199,9 +201,33 @@ fn windows_again(
 /// Window stages of an ordinary run, each with its finishing.
 const MAX_WINDOW_STAGES: usize = 4;
 
+/// What the run leaves open in the end: window searches with [`detours`], and on a board
+/// without window stages of its own so far, ordinary ones in turn with them, as long as those
+/// close something. What one of them cannot close, the other may once the copper has changed.
+pub(super) fn last_windows(
+    board: &Board,
+    cfg: &PipelineConfig,
+    old: OldCopper,
+    mut res: PipelineResult,
+) -> Result<PipelineResult, RouteError> {
+    let mut local = cfg.clone();
+    local.router.lns.window_local = true;
+    loop {
+        res = detours(board, cfg, old, res)?;
+        let open = res.metrics.connections_missing;
+        if open == 0 || connections(board) > LARGE_BOARD_CONNECTIONS {
+            return Ok(res);
+        }
+        res = windows_again(board, &local, old, res, MAX_WINDOW_STAGES)?;
+        if res.metrics.connections_missing >= open {
+            return Ok(res);
+        }
+    }
+}
+
 /// The last few connections `res` leaves open, by window searches with detours
 /// ([`ferroute_router::lns::LnsConfig::window_detours`]): slow, so only for a few.
-pub(super) fn detours(
+fn detours(
     board: &Board,
     cfg: &PipelineConfig,
     old: OldCopper,
@@ -264,7 +290,7 @@ pub(super) fn finish_open(
     cfg.spread = false;
     cfg.router.lns.window_local = true;
     let res = windows_last(board, &cfg, OldCopper::Moves)?;
-    let res = detours(board, &cfg, OldCopper::Moves, res)?;
+    let res = last_windows(board, &cfg, OldCopper::Moves, res)?;
     let res = with_least_sizes(board, &cfg, OldCopper::Moves, res)?;
     if cfg.shorten_old {
         return rework(board, &cfg, OldCopper::Moves, res, Work::Shorten);

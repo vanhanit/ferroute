@@ -492,7 +492,7 @@ pub fn run(board: &Board, cfg: &PipelineConfig) -> Result<PipelineResult, RouteE
     if !cfg.only_open && cfg.router.lns.window_rounds > 0 {
         let topo = cfg.router.core == ferroute_router::Core::Topo && cfg.router.topo.best_of;
         let own = if topo { &guard_pipelines(cfg).1 } else { cfg };
-        res = open::detours(board, own, open::OldCopper::Stays, res)?;
+        res = open::last_windows(board, own, open::OldCopper::Stays, res)?;
         res = open::with_least_sizes(board, own, open::OldCopper::Stays, res)?;
     }
     least::name_them(&mut res);
