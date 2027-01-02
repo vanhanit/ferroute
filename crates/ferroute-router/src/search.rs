@@ -87,9 +87,9 @@ pub struct Ctx<'a> {
     pub no_via: bool,
     /// Nodes in use by other nets are out of bounds instead of dear.
     pub free_only: bool,
-    /// What the rest of the way costs at least, per column of `region` ([`ahead`]); without
+    /// The targets one by one ([`boxes`]), for what the rest of the way costs at least; without
     /// it, the way to the box round the targets.
-    pub ahead: Option<&'a [f32]>,
+    pub ahead: &'a [IBox],
 }
 
 impl Ctx<'_> {
@@ -152,54 +152,26 @@ fn octile(i: u32, j: u32, t: IBox) -> f32 {
     h
 }
 
-/// Per column of `region`, the way over open lattice to the nearest of `to` (columns).
+/// The box round the nodes of each target (number of the target, node).
+///
+/// Headings and prices of its break-outs are left out, and so is the via a target on another
+/// layer takes: with it, a layer change anywhere along the way looks as good as one where
+/// there is a reason for it, and results end with more vias.
 #[must_use]
-pub fn ahead(region: IBox, to: impl Iterator<Item = (u32, u32)>) -> Vec<f32> {
-    let (i0, j0, i1, j1) = region;
-    let (w, h) = ((i1 - i0 + 1) as usize, (j1 - j0 + 1) as usize);
-    let mut t = vec![f32::INFINITY; w * h];
-    for (i, j) in to.filter(|&(i, j)| (i0..=i1).contains(&i) && (j0..=j1).contains(&j)) {
-        t[(j - j0) as usize * w + (i - i0) as usize] = 0.0;
+pub fn boxes(grid: &Grid, nodes: impl Iterator<Item = (usize, NodeIdx)>) -> Vec<IBox> {
+    let mut of: std::collections::BTreeMap<usize, IBox> = std::collections::BTreeMap::new();
+    for (k, n) in nodes {
+        let (i, j, _) = grid.coords(n);
+        let b = of.entry(k).or_insert((i, j, i, j));
+        *b = (b.0.min(i), b.1.min(j), b.2.max(i), b.3.max(j));
     }
-    let (side, slant) = (1.0, std::f32::consts::SQRT_2);
-    // Two sweeps over the half of the neighbours already seen are exact in open space.
-    for y in 0..h {
-        for x in 0..w {
-            let mut b = t[y * w + x];
-            if x > 0 {
-                b = b.min(t[y * w + x - 1] + side);
-            }
-            if y > 0 {
-                b = b.min(t[(y - 1) * w + x] + side);
-                if x > 0 {
-                    b = b.min(t[(y - 1) * w + x - 1] + slant);
-                }
-                if x + 1 < w {
-                    b = b.min(t[(y - 1) * w + x + 1] + slant);
-                }
-            }
-            t[y * w + x] = b;
-        }
-    }
-    for y in (0..h).rev() {
-        for x in (0..w).rev() {
-            let mut b = t[y * w + x];
-            if x + 1 < w {
-                b = b.min(t[y * w + x + 1] + side);
-            }
-            if y + 1 < h {
-                b = b.min(t[(y + 1) * w + x] + side);
-                if x > 0 {
-                    b = b.min(t[(y + 1) * w + x - 1] + slant);
-                }
-                if x + 1 < w {
-                    b = b.min(t[(y + 1) * w + x + 1] + slant);
-                }
-            }
-            t[y * w + x] = b;
-        }
-    }
-    t
+    of.into_values().collect()
+}
+
+/// What the rest of a way from column `i`, row `j` costs at least: open lattice up to the
+/// nearest of `targets`.
+fn ahead(i: u32, j: u32, targets: &[IBox]) -> f32 {
+    targets.iter().map(|&b| octile(i, j, b)).fold(f32::INFINITY, f32::min)
 }
 
 /// Whether no way over free nodes leads from `sources` to any of `targets`, as far as a look
@@ -688,6 +660,8 @@ fn astar_in(
     let key = |c: f32, lx: usize| -> u64 {
         (u64::from(c.to_bits()) << 32) | u64::from(u32::try_from(lx).unwrap_or(u32::MAX))
     };
+    let single = [target_box];
+    let targets = if ctx.ahead.is_empty() { &single[..] } else { ctx.ahead };
     let mut src_forbid: rustc_hash::FxHashMap<usize, u8> = rustc_hash::FxHashMap::default();
     for s in sources {
         if let Some(ls) = local(s.node) {
@@ -701,17 +675,13 @@ fn astar_in(
                 // A source that is also a target finishes with zero length: its priority must
                 // still include the target's finishing cost (e.g. a kinked stub's penalty).
                 let finish = target(s.node).map_or(0.0, |t| t.cost);
-                heap.push(key(s.cost + finish + octile(i, j, target_box), ls));
+                heap.push(key(s.cost + finish + ahead(i, j, targets), ls));
             }
         }
     }
     let costs = ctx.costs;
     let crowd = Crowd::new(ctx);
     let has_own = !ctx.own_nodes.is_empty() || !ctx.own_edges.is_empty();
-    let rest = |i: u32, j: u32| match ctx.ahead {
-        Some(t) => t[((j - j0) * w + (i - i0)) as usize],
-        None => octile(i, j, target_box),
-    };
     while let Some(packed) = heap.pop() {
         let sx = (packed & 0xffff_ffff) as usize;
         if recs[sx].closed {
@@ -776,7 +746,7 @@ fn astar_in(
                 recs[lm].cost = c;
                 recs[lm].parent = u32::try_from(sx).unwrap_or(u32::MAX);
                 recs[lm].arrive = next;
-                heap.push(key(c + rest(mi, mj), lm));
+                heap.push(key(c + ahead(mi, mj, targets), lm));
             }
         };
         let lmul = ctx.layer_factor(l);
@@ -933,6 +903,7 @@ fn astar_in(
 mod tests {
     use super::*;
     use ferroute_board::constraints::NetConstraints;
+    use ferroute_geom::{Point, Rect};
 
     fn base() -> Costs {
         Costs { via: 8.0, bend45: 0.3, bend90: 1.0, via_turn: 2.0, kink: 20.0, pad_via: 3.0 }
@@ -940,16 +911,17 @@ mod tests {
 
     #[test]
     fn the_way_ahead_is_the_distance_to_the_nearest_target() {
-        let region = (3, 2, 21, 14);
-        let to = [(5, 13), (18, 4), (40, 40)]; // the last one lies outside
-        let t = ahead(region, to.into_iter());
-        for j in 2..=14 {
-            for i in 3..=21 {
-                let near = to[..2].iter().map(|&(x, y)| octile(i, j, (x, y, x, y)));
-                let want = near.fold(f32::INFINITY, f32::min);
-                let got = t[((j - 2) * 19 + (i - 3)) as usize];
-                assert!((got - want).abs() < 1e-3, "({i}, {j}): {got}, not {want}");
-            }
+        let area = Rect::new(Point::new(0, 0), Point::new(3000, 2000));
+        let g =
+            Grid::covering(area, 100, vec![ferroute_board::LayerId(0), ferroute_board::LayerId(1)]);
+        // Target 4 has two nodes, one on each layer.
+        let to = [(4, (5, 13, 0)), (1, (18, 4, 1)), (4, (5, 14, 1))];
+        let found = boxes(&g, to.into_iter().map(|(k, (i, j, l))| (k, g.idx(i, j, l))));
+        assert_eq!(found, [(18, 4, 18, 4), (5, 13, 5, 14)]);
+        for (i, j) in (0..20).flat_map(|j| (0..30).map(move |i| (i, j))) {
+            let want = to.map(|(_, (x, y, _))| octile(i, j, (x, y, x, y)));
+            let want = want.into_iter().fold(f32::INFINITY, f32::min);
+            assert!((ahead(i, j, &found) - want).abs() < 1e-3, "({i}, {j})");
         }
     }
 
@@ -1012,7 +984,6 @@ mod tests {
     fn scratch_reuse_and_heap_do_not_change_results() {
         use crate::legality::{ClassLegality, FREE};
         use ferroute_board::LayerId;
-        use ferroute_geom::{Point, Rect};
         let grid = Grid::covering(
             Rect::new(Point::new(0, 0), Point::new(30_000, 30_000)),
             1_000,
@@ -1061,7 +1032,7 @@ mod tests {
             hist_scale: 1.0,
             no_via: false,
             free_only: false,
-            ahead: None,
+            ahead: &[],
         };
         let (a, b) = (grid.idx(2, 3, 0), grid.idx(20, 11, 1));
         let src = [Endpoint { node: a, heading: None, forbid: 0, cost: 0.0 }];

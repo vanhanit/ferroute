@@ -898,7 +898,7 @@ fn route_one(
         hist_scale: job.cong_scale.max(0.0),
         no_via: job.no_via,
         free_only: pres_fac.is_infinite(),
-        ahead: None,
+        ahead: &[],
     };
     // node → (island, stub, heading into the stub) for every terminal.
     let mut term_of: FxHashMap<NodeIdx, Vec<TerminalRef>> = FxHashMap::default();
@@ -1076,14 +1076,12 @@ fn route_one(
         let tmap: FxHashMap<NodeIdx, TargetInfo> =
             term_of.keys().filter_map(|&n| target(n).map(|t| (n, t))).collect();
         let target_now = |n: NodeIdx| tmap.get(&n).copied();
-        let ahead = kept.is_some().then(|| {
-            let at = tmap.keys().map(|&n| {
-                let (i, j, _) = grid.coords(n);
-                (i, j)
-            });
-            crate::search::ahead(ctx.region, at)
+        let nodes = term_of.iter().flat_map(|(&n, v)| {
+            let mine = v.iter().filter(|t| wanted(t.island) && !blocked(t.stub));
+            mine.map(move |t| (t.island, n))
         });
-        let ctx = Ctx { ahead: ahead.as_deref(), ..ctx };
+        let ahead = crate::search::boxes(grid, nodes);
+        let ctx = Ctx { ahead: &ahead, ..ctx };
         let boxed_in = ctx.free_only && {
             let goals = tmap.iter().map(|(&n, t)| (n, t.heading));
             crate::search::boxed_in(&ctx, &sources, goals, swap::LOOK)

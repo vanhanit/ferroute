@@ -194,7 +194,7 @@ fn ctx<'a>(x: &'a Instance, o: &'a Offsets) -> Ctx<'a> {
         hist_scale: 1.0,
         no_via: x.no_via,
         free_only: false,
-        ahead: None,
+        ahead: &[],
     }
 }
 

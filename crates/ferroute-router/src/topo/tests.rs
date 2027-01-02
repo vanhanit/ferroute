@@ -748,7 +748,7 @@ fn detours_complete_what_sideways_windows_cannot() {
         a.apply(e);
         check(&a, &DrcConfig::default()).connectivity.connections_missing
     };
-    let board = random_board(80, 16, 1);
+    let board = random_board(196, 16, 1);
     let on = lns::LnsConfig {
         rounds: 0,
         window_local: true,

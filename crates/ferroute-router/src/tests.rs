@@ -1391,7 +1391,7 @@ fn what_swaps_leave_open_goes_to_the_windows() {
         let windows = crate::window::improve_windows(&board, &cfg, once.clone()).expect("windows");
         (windows, crate::lns::improve(&board, &cfg, once).expect("improve"))
     };
-    let (windows, out) = after_swaps(5);
+    let (windows, out) = after_swaps(7);
     assert!(!windows.failed.is_empty());
     let result = |r: &RouteOutcome| (r.stats.lns_rounds_run, r.edit.clone());
     assert_eq!(result(&out), result(&windows));
