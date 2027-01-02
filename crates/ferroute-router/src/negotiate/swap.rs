@@ -15,8 +15,9 @@
 //! depend on the number of threads, so neither does the result.
 
 use super::{
-    IBox, NegotiationConfig, NetJob, NetRoute, State, clear_paths, commit, conflicts, disjoint,
-    ends_at, held, inflate, joined_islands, near_field, overused, reserve, route_one, union_box,
+    IBox, Kept, NegotiationConfig, NetJob, NetRoute, State, clear_paths, commit, conflicts,
+    disjoint, ends_at, held, inflate, joined_islands, near_field, overused, reserve, route_one,
+    union_box,
 };
 use crate::access::Stub;
 use crate::grid::{Grid, NodeIdx};
@@ -61,6 +62,8 @@ struct Search {
     price: f32,
     /// Connections to add at most.
     most: usize,
+    /// Pad island a net without copper starts from.
+    start: usize,
 }
 
 /// What a tried move found.
@@ -88,6 +91,9 @@ struct Standing {
     margins: Vec<u32>,
     /// How often each net was displaced and found no other way.
     stuck: Vec<u32>,
+    /// Moves tried per net: each starts from another pad while the net has no copper. From one
+    /// pad alone, a net would get nothing where that pad cannot be reached.
+    tried: Vec<usize>,
 }
 
 impl Problem<'_> {
@@ -133,7 +139,7 @@ impl Problem<'_> {
             near.as_deref(),
             &self.cfg.lean,
             None,
-            Some((kept, how.most)),
+            Some(Kept { route: kept, most: how.most, start: how.start }),
         )
         .0
     }
@@ -174,7 +180,7 @@ impl Problem<'_> {
         commit(st, &routes[j], -1);
         let mut kept = routes[j].clone();
         one_tree(&self.jobs[j], &st.snode, &mut kept);
-        let through = Search { margin: now.margins[j], price: PRICE, most: 1 };
+        let through = Search { margin: now.margins[j], price: PRICE, most: 1, start: now.tried[j] };
         let mut r = self.route(st, routes, j, &kept, through);
         if r.paths.len() == kept.paths.len() {
             commit(st, &routes[j], 1);
@@ -211,7 +217,8 @@ impl Problem<'_> {
             }
             let v = *v;
             commit(st, route, -1);
-            let free = Search { margin: now.margins[v], price: f32::INFINITY, most: usize::MAX };
+            let (margin, price) = (now.margins[v], f32::INFINITY);
+            let free = Search { margin, price, most: usize::MAX, start: 0 };
             let mut new = self.route(st, routes, v, route, free);
             commit(st, &new, 1);
             if conflicts(st, grid, plan, &new) {
@@ -255,6 +262,7 @@ pub(super) fn improve(
         open: (0..jobs.len()).map(|j| pb.open(j, &routes[j])).collect(),
         margins: margins.to_vec(),
         stuck: vec![0; jobs.len()],
+        tried: vec![0; jobs.len()],
     };
     let mut queue: VecDeque<usize> = order.iter().copied().filter(|&j| now.open[j] > 0).collect();
     // What follows needs time too: smoothing, the pours, the windows.
@@ -279,6 +287,7 @@ pub(super) fn improve(
         let mut areas: Vec<IBox> = Vec::new();
         let mut again: Vec<usize> = Vec::new();
         for (j, mv) in batch.into_iter().zip(moves) {
+            now.tried[j] += 1;
             if mv.no_way {
                 let wide = now.margins[j].saturating_mul(3).saturating_add(8);
                 now.margins[j] = wide.min(grid.nx.max(grid.ny));

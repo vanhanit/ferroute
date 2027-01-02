@@ -41,8 +41,11 @@ pub struct NetJob {
     /// Cost policy of this net (e.g. high-speed nets avoid vias and 90° bends).
     pub costs: Costs,
     /// Islands already joined through the net's pour (its plane terminals are stub-less
-    /// terminals of these islands). When non-empty, every other island connects to the
-    /// plane only (a dog-bone), never to another pad island.
+    /// terminals of these islands), `plane[i]` with the sites near island `i`. When non-empty,
+    /// every other island connects to the plane (a dog-bone) or to the copper of another one
+    /// that does ([`plane::together`]).
+    ///
+    /// [`plane::together`]: crate::plane::together
     pub plane: Vec<usize>,
     /// Lattice nodes / canonical edges covered by fixed copper of the net itself (planned
     /// area-array escapes): its routes must neither run over nor cross them.
@@ -746,16 +749,15 @@ fn used_stub_heads(job: &NetJob, r: &NetRoute) -> Vec<(NodeIdx, Dir8)> {
         .collect()
 }
 
-/// Search sources of a plane net: the plane terminals (stub-less terminals of the islands
-/// joined through the pour); the search runs from the plane to the pad, so the dog-bone found
-/// is the cheapest one.
-fn plane_sources(job: &NetJob, connected: &[bool]) -> Vec<Endpoint> {
-    let mut out: Vec<Endpoint> = Vec::new();
-    for &isl in job.plane.iter().filter(|&&i| connected[i]) {
-        for t in job.islands[isl].iter().filter(|t| t.stub.is_none()) {
-            out.push(Endpoint { cost: 0.0, node: t.node, heading: None, forbid: 0 });
-        }
-    }
+/// Search sources for pad island `pad` of a plane net: the plane terminals near it (stub-less);
+/// the search runs from the plane to the pad, so the dog-bone found is the cheapest one.
+fn plane_sources(job: &NetJob, pad: usize) -> Vec<Endpoint> {
+    let sites = job.plane.get(pad).or(job.plane.last()).map_or(&[][..], |&i| &job.islands[i]);
+    let mut out: Vec<Endpoint> = sites
+        .iter()
+        .filter(|t| t.stub.is_none())
+        .map(|t| Endpoint { cost: 0.0, node: t.node, heading: None, forbid: 0 })
+        .collect();
     out.sort_unstable_by_key(|e| e.node);
     out.dedup_by_key(|e| e.node);
     out
@@ -809,6 +811,21 @@ fn tree_sources(
     out
 }
 
+/// A path joins nothing where the break-outs at its two ends exclude each other. The next
+/// search knows the first of them as used and mostly finds another way; after this many such
+/// paths in a row the net gives up.
+const MOST_IDLE: usize = 8;
+
+/// What [`route_one`] adds to, instead of routing the net from scratch.
+#[derive(Clone, Copy)]
+struct Kept<'a> {
+    route: &'a NetRoute,
+    /// Connections to add at most.
+    most: usize,
+    /// Island to start from (modulo their number) where `route` has no copper.
+    start: usize,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn route_one(
     grid: &Grid,
@@ -824,7 +841,7 @@ fn route_one(
     near: Option<&[f32]>,
     lean: &[crate::lean::DirCosts],
     own_prev: Option<&NetRoute>,
-    kept: Option<(&NetRoute, usize)>,
+    kept: Option<Kept<'_>>,
 ) -> (NetRoute, u64, crate::batch::BatchStats) {
     // Batched mode (`own_prev` = the net's route in the frozen snapshot): search against
     // the snapshot without the net's own previous copper.
@@ -897,7 +914,7 @@ fn route_one(
     let mut route = NetRoute::default();
     let mut connected = vec![false; job.islands.len()];
     if job.plane.is_empty() {
-        connected[0] = true;
+        connected[kept.map_or(0, |k| k.start % job.islands.len())] = true;
     } else {
         for &i in &job.plane {
             connected[i] = true;
@@ -908,8 +925,8 @@ fn route_one(
     // Stub headings at terminals whose stub is part of the route (copper leaves there).
     let mut stub_heads: Vec<(NodeIdx, Dir8)> = Vec::new();
     let mut vias_used = 0u32;
-    let most = kept.map_or(usize::MAX, |(_, most)| most);
-    if let Some((r, _)) = kept.filter(|(r, _)| !r.paths.is_empty()) {
+    let most = kept.map_or(usize::MAX, |k| k.most);
+    if let Some(r) = kept.map(|k| k.route).filter(|r| !r.paths.is_empty()) {
         connected.fill(false);
         job.plane.iter().for_each(|&i| connected[i] = true);
         joined_islands(job, r).into_iter().for_each(|i| connected[i] = true);
@@ -963,10 +980,27 @@ fn route_one(
         got
     };
     let before = route.paths.len();
-    while connected.iter().any(|c| !c) && route.paths.len() - before < most {
-        let remaining: Vec<usize> = (0..job.islands.len()).filter(|&i| !connected[i]).collect();
+    // Where nothing leads on from the tree, the islands left over may still join each other:
+    // one that is shut in must not cost the net the rest. `given_up` are those of earlier
+    // trees; the one being grown has the paths and stub headings from `tree` on.
+    let single = kept.is_some_and(|k| !k.route.paths.is_empty());
+    let mut given_up = vec![false; job.islands.len()];
+    let mut tree = (0usize, 0usize);
+    // Paths in a row that joined nothing ([`MOST_IDLE`]).
+    let mut idle = 0;
+    while route.paths.len() - before < most {
+        let remaining: Vec<usize> =
+            (0..job.islands.len()).filter(|&i| !connected[i] && !given_up[i]).collect();
+        if remaining.is_empty() {
+            break;
+        }
+        // Pads that look for their plane go one by one, each from the sites near it.
+        let start = kept.map_or(0, |k| k.start);
+        let goal = (!job.plane.is_empty()).then(|| remaining[start % remaining.len()]);
+        let wanted = |i: usize| goal.map_or_else(|| !connected[i] && !given_up[i], |g| g == i);
         let tbox = remaining
             .iter()
+            .filter(|&&i| wanted(i))
             .flat_map(|&isl| job.islands[isl].iter())
             .map(|t| {
                 let (i, j, _) = grid.coords(t.node);
@@ -979,6 +1013,10 @@ fn route_one(
         let (mut own_nodes, mut own_edges) = keepout_of(stubs, &used_stubs);
         own_nodes.extend(job.fixed_nodes.iter().copied());
         own_edges.extend(job.fixed_edges.iter().copied());
+        // Copper of earlier trees: meeting it could only make an acid trap.
+        let (nodes, edges) = tree_geometry(&route.paths[..tree.0]);
+        own_nodes.extend(nodes);
+        own_edges.extend(edges);
         // A spent via budget forbids layer changes for the rest of the net.
         let left = job.via_budget.map(|b| b.saturating_sub(vias_used));
         let ctx = Ctx {
@@ -1011,18 +1049,24 @@ fn route_one(
                     }
             })
         };
-        let sources = if !job.plane.is_empty() {
-            plane_sources(job, &connected)
-        } else {
+        let mut sources = goal.map_or_else(Vec::new, |g| plane_sources(job, g));
+        if job.plane.is_empty() || !route.paths.is_empty() {
+            // Pads that look for their plane together may also join the copper of each other.
+            // A via of its own is the better supply, so that costs as much as another via,
+            // but as with kinked break-outs only until nets keep fighting for the room.
+            let (shared, mut pads) = (!job.plane.is_empty(), connected.clone());
+            job.plane.iter().for_each(|&i| pads[i] = false);
+            let extra = if shared { job.costs.via / pres_fac.max(1.0) } else { 0.0 };
             let price = |n: NodeIdx| ctx.standing(n);
-            let paths = &route.paths;
-            tree_sources(grid, job, &connected, paths, &stub_heads, &blocked, &penalty, &price)
-        };
+            let (paths, heads) = (&route.paths[tree.0..], &stub_heads[tree.1..]);
+            let from = tree_sources(grid, job, &pads, paths, heads, &blocked, &penalty, &price);
+            sources.extend(from.into_iter().map(|e| Endpoint { cost: e.cost + extra, ..e }));
+        }
         // Targets: terminals of unconnected islands; the route must continue into the stub.
         let target = |n: NodeIdx| {
             term_of.get(&n).and_then(|v| {
                 v.iter()
-                    .find(|t| !connected[t.island] && !blocked(t.stub))
+                    .find(|t| wanted(t.island) && !blocked(t.stub))
                     .map(|t| TargetInfo { heading: t.heading, cost: penalty(t.stub) })
             })
         };
@@ -1040,17 +1084,13 @@ fn route_one(
             crate::search::ahead(ctx.region, at)
         });
         let ctx = Ctx { ahead: ahead.as_deref(), ..ctx };
-        if ctx.free_only
-            && crate::search::boxed_in(
-                &ctx,
-                &sources,
-                tmap.iter().map(|(&n, t)| (n, t.heading)),
-                swap::LOOK,
-            )
-        {
-            break;
-        }
-        let found = if batched {
+        let boxed_in = ctx.free_only && {
+            let goals = tmap.iter().map(|(&n, t)| (n, t.heading));
+            crate::search::boxed_in(&ctx, &sources, goals, swap::LOOK)
+        };
+        let found = if boxed_in {
+            None
+        } else if batched {
             let tlist: Vec<(NodeIdx, TargetInfo)> = tmap.iter().map(|(&n, &t)| (n, t)).collect();
             let o = crate::batch::search(&ctx, &sources, &tlist, tbox, &mut tables);
             if o.fallback {
@@ -1081,10 +1121,25 @@ fn route_one(
             (f, _) => f,
         };
         let Some(path) = found else {
-            break;
+            if let Some(pad) = goal {
+                given_up[pad] = true;
+                continue;
+            }
+            // A swap adds to one tree only.
+            if single || remaining.len() < 2 || (kept.is_some() && !route.paths.is_empty()) {
+                break;
+            }
+            for (g, c) in given_up.iter_mut().zip(&mut connected) {
+                *g |= std::mem::take(c);
+            }
+            connected[remaining[0]] = true;
+            tree = (route.paths.len(), stub_heads.len());
+            continue;
         };
         if job.detour_cap && is_detour(grid, &path) {
-            break;
+            let Some(pad) = goal else { break };
+            given_up[pad] = true;
+            continue;
         }
         vias_used += path_vias(grid, &path);
         let (start, end) = (path[0], path[path.len() - 1]);
@@ -1101,10 +1156,15 @@ fn route_one(
         let inc = crate::junction::incident(grid, &route.paths, &stub_heads);
         let mask = inc.get(&end).copied().unwrap_or(0) | back.map_or(0, crate::junction::bit);
         let reached = attach(end, &|isl| !conn_now[isl], mask, &mut used_stubs, &mut stub_heads);
+        idle = if reached.is_empty() { idle + 1 } else { 0 };
         for isl in reached {
             connected[isl] = true;
         }
         route.paths.push(path);
+        if idle > MOST_IDLE {
+            let Some(pad) = goal else { break };
+            (given_up[pad], idle) = (true, 0);
+        }
     }
     route.complete = connected.iter().all(|&c| c);
     used_stubs.sort_unstable();

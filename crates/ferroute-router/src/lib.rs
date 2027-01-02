@@ -1591,25 +1591,29 @@ pub(crate) fn route_prepared_if(
             if groups.len() < 2 {
                 continue;
             }
-            let term_groups: Vec<Vec<Terminal>> =
+            let mut term_groups: Vec<Vec<Terminal>> =
                 (0..groups.len()).map(|gi| group_terms(&mut stubs, gi)).collect();
-            let mut term_groups = term_groups;
-            if cfg.area.is_some() {
-                term_groups.retain(|t| !t.is_empty());
-            }
-            if term_groups.len() < 2 || term_groups.iter().any(Vec::is_empty) {
+            term_groups.retain(|t| !t.is_empty());
+            // Pads without a way out stay open; the others need not wait for them.
+            if term_groups.len() < 2 || (cfg.area.is_none() && term_groups.len() < groups.len()) {
                 failed.push(net);
+            }
+            if term_groups.len() < 2 {
                 continue;
             }
             push_job(&mut jobs, term_groups, Vec::new());
             continue;
         }
-        // A net with a pour: every pad island that does not touch the fill gets its own
-        // dog-bone to the plane (one job each: local negotiation, independent rip-up) and
-        // pads are never chained. Only islands that cannot reach the plane at all (nothing
-        // to land a via on, or walled in) link to the nearest island that can.
+        // A net with a pour: every pad island that does not touch the fill gets a dog-bone
+        // to the plane. Islands close together are one job (`plane::together`): where a via
+        // of its own costs more than a trace to its neighbour's, a pad takes the trace. On
+        // crowded boards the vias of every pad by itself take the room signals need. Apart
+        // from that the jobs stay small: local negotiation, independent rip-up. Islands that
+        // cannot reach the plane at all (nothing to land a via on, or walled in) link to the
+        // nearest island that can.
         let mut unreachable: Vec<(usize, Vec<Terminal>)> = Vec::new();
         let mut reachable: Vec<(usize, Vec<Terminal>)> = Vec::new();
+        let mut sites: Vec<Vec<Terminal>> = Vec::new();
         for (gi, g) in groups.iter().enumerate().filter(|&(gi, _)| !on_plane[gi]) {
             let mut pad_terms = group_terms(&mut stubs, gi);
             if pad_terms.is_empty() {

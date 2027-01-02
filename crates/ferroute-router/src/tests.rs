@@ -83,6 +83,119 @@ fn a_conflict_costs_only_the_connection_in_conflict() {
     assert_eq!(open.iter().map(|u| u.net).collect::<Vec<_>>(), [a], "{:?}", out.stats);
 }
 
+/// A square pad of its own footprint for each of `at` (tenths of a millimetre).
+fn lone_pads(b: &mut BoardBuilder, net: NetId, at: &[(i64, i64)]) {
+    for (k, &(x, y)) in at.iter().enumerate() {
+        let pad = ferroute_board::builder::PadSpec {
+            number: "1".into(),
+            local_pos: Point::new(0, 0),
+            shape: ferroute_board::PadShape::Rect { w: 1_000_000, h: 1_000_000 },
+            drill: None,
+            net,
+        };
+        let name = format!("{}{k}", net.0);
+        b.footprint(&name, pt10(x, y), 0.0, ferroute_board::Side::Front, &[pad]);
+    }
+}
+
+/// A pad that nothing can reach costs its own connection, not those of the whole net: one
+/// under a keep-out, or one shut in by a keep-out round it, whichever of the pads it is.
+#[test]
+fn a_pad_without_a_way_out_leaves_the_rest_of_its_net_routed() {
+    let at = [(50, 100), (150, 100), (300, 100)];
+    for ((x, y), shut_in) in at.iter().flat_map(|&p| [(p, false), (p, true)]) {
+        let mut b = BoardBuilder::new(mm(40), mm(20), 2);
+        let a = b.net("A");
+        lone_pads(&mut b, a, &at);
+        let area =
+            |x0, y0, x1, y1| ferroute_geom::Rect::new(pt10(x + x0, y + y0), pt10(x + x1, y + y1));
+        if shut_in {
+            b.keepout(area(-35, -35, 35, -25), true, true);
+            b.keepout(area(-35, 25, 35, 35), true, true);
+            b.keepout(area(-35, -35, -25, 35), true, true);
+            b.keepout(area(25, -35, 35, 35), true, true);
+        } else {
+            b.keepout(area(-20, -20, 20, 20), true, true);
+        }
+        let board = b.build();
+        let out = route(&board, &exact_cfg()).expect("route");
+        assert_eq!(out.failed, [a], "the net is not complete");
+        let mut after = board;
+        after.apply(&out.edit);
+        let report = check(&after, &DrcConfig::default());
+        assert!(report.introduced().next().is_none(), "{:#?}", report.violations);
+        let open = report.connectivity.connections_missing;
+        assert_eq!(open, 1, "pad at {x}, shut in: {shut_in}");
+    }
+}
+
+/// Nets of many pads between keep-outs: parts of a net that cannot reach each other are routed
+/// one after the other, and nothing illegal comes of it.
+#[test]
+fn nets_in_parts_are_routed_part_by_part() {
+    for seed in 0..40 {
+        let mut rng = ferroute_geom::rng::Rng::new(seed);
+        let mut at = |n: i64| rng.range_i64(10, n);
+        let layers = if at(13) > 11 { 2 } else { 1 };
+        let mut b = BoardBuilder::new(mm(30), mm(20), layers);
+        let (a, v) = (b.net("A"), b.net("B"));
+        let mut free: Vec<(i64, i64)> = Vec::new();
+        while free.len() < 18 {
+            let p = (at(290), at(190));
+            if free.iter().all(|q| (q.0 - p.0).abs().max((q.1 - p.1).abs()) >= 20) {
+                free.push(p);
+            }
+        }
+        lone_pads(&mut b, a, &free[..11]);
+        lone_pads(&mut b, v, &free[11..]);
+        for _ in 0..at(22) {
+            let (x, y, long) = (at(260), at(160), at(70));
+            let (w, h) = if at(13) > 11 { (long, 2) } else { (2, long) };
+            b.keepout(ferroute_geom::Rect::new(pt10(x, y), pt10(x + w, y + h)), true, true);
+        }
+        let mut board = b.build();
+        if at(13) > 11 {
+            board.nets[a.idx()].constraints.max_vias = Some(1);
+        }
+        for swaps in [crate::Swaps::Off, crate::Swaps::Always] {
+            let cfg = RouterConfig {
+                swaps,
+                order_rounds: 0,
+                lns: crate::lns::LnsConfig { rounds: 0, ..Default::default() },
+                ..exact_cfg()
+            };
+            let out = route(&board, &cfg).expect("route");
+            assert_clean_and_complete(&board, &out, false);
+            let out = crate::lns::add_branches(&board, &cfg, out).expect("branches");
+            assert_clean_and_complete(&board, &out, false);
+        }
+    }
+}
+
+/// One layer: `B` and `C` cross the board from edge to edge and shut the first pad of `A` off
+/// from the other two. It takes two connections to let it through, so they stay, and the
+/// other two pads join each other.
+#[test]
+fn swaps_join_the_pads_of_a_net_whose_first_one_cannot_be_reached() {
+    let mut b = BoardBuilder::new(mm(40), mm(20), 1);
+    let (a, v, w) = (b.net("A"), b.net("B"), b.net("C"));
+    lone_pads(&mut b, a, &[(50, 100), (250, 50), (350, 150)]);
+    lone_pads(&mut b, v, &[(120, 9), (120, 191)]);
+    lone_pads(&mut b, w, &[(180, 9), (180, 191)]);
+    let board = b.build();
+    let cfg = RouterConfig {
+        swaps: crate::Swaps::Always,
+        order_rounds: 0,
+        lns: crate::lns::LnsConfig { rounds: 0, ..Default::default() },
+        ..exact_cfg()
+    };
+    let out = route(&board, &cfg).expect("route");
+    let mut after = board;
+    after.apply(&out.edit);
+    let open = check(&after, &DrcConfig::default()).connectivity.unconnected;
+    assert_eq!(open.iter().map(|u| u.net).collect::<Vec<_>>(), [a], "{:?}", out.stats);
+}
+
 /// A row of pins 2.3 mm apart shuts the board off, and a trace fits only midway between two
 /// of them, where the usual lattice has no line: a single branch takes the pins' raster.
 #[test]
