@@ -231,3 +231,46 @@ fn a_signal_gives_way_to_the_via_that_joins_a_pad_to_its_plane() {
     let out = route(&b, &once).expect("route");
     assert!(!out.failed.contains(&s), "{:?}", out.failed);
 }
+
+/// Two ground pads side by side whose plane `poly` is on the other side: the vias that
+/// routing adds for them.
+fn vias_of_two_neighbours(poly: Polygon) -> usize {
+    let mut b = BoardBuilder::new(mm(30), mm(20), 2);
+    let (q, q2, gnd) = (b.net("Q"), b.net("Q2"), b.net("GND"));
+    b.smd2("G1", pt10(100, 100), 0.0, q, gnd);
+    b.smd2("G2", pt10(140, 100), 0.0, gnd, q2);
+    let mut board = b.build();
+    board.zones.push(Zone {
+        name: String::new(),
+        net: gnd,
+        layers: LayerSet::single(LayerId(1)),
+        outline: poly.clone(),
+        cutouts: Vec::new(),
+        fills: vec![ZoneFill { layer: LayerId(1), polys: vec![poly] }],
+        clearance: 300_000,
+        min_thickness: 250_000,
+        priority: 0,
+        pad_connection: PadConnection::ThermalRelief,
+        thermal_gap: Zone::DEFAULT_THERMAL_GAP,
+        thermal_bridge_width: Zone::DEFAULT_THERMAL_BRIDGE_WIDTH,
+        islands: Default::default(),
+        yields: false,
+        fixed: false,
+    });
+    let out = route(&board, &cfg()).expect("route");
+    assert!(out.failed.is_empty(), "{:?} {:?}", out.failed, out.stats);
+    let mut after = board.clone();
+    after.apply(&out.edit);
+    let rep = check(&after, &DrcConfig::default());
+    assert!(rep.introduced().next().is_none(), "{:#?}", rep.violations);
+    assert_eq!(rep.connectivity.connections_missing, 0, "{:?}", rep.connectivity);
+    after.vias.iter().filter(|v| v.net == gnd).count()
+}
+
+/// A via of its own is the better supply for a pad. Where there is room for a single one
+/// only, a trace to the neighbour is as good a way to the plane.
+#[test]
+fn neighbouring_pads_share_a_via_only_where_two_do_not_fit() {
+    assert_eq!(vias_of_two_neighbours(rect(20, 20, 280, 180)), 2);
+    assert_eq!(vias_of_two_neighbours(rect(114, 94, 126, 106)), 1);
+}

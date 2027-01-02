@@ -20,6 +20,40 @@ pub const WINDOW: i64 = 8;
 /// drops to the plane at the cut-out's edge instead of linking to other pads.
 pub const MAX_REACH_NM: i64 = 5_000_000;
 
+/// Pads at most this far apart (nm, centre to centre) look for their plane together ([`together`]).
+pub const NEIGHBOUR_NM: i64 = 5_000_000;
+
+/// Most pads that look for their plane together: a trace should not feed half a board.
+pub const MOST_TOGETHER: usize = 6;
+
+/// Groups of pad islands (given by their pad centres) that are routed to the plane as one:
+/// each joins the plane or the copper of another one of its group, whichever costs less.
+/// Islands within `near` of each other join, the closest first, as long as a group has at
+/// most `most`. Every index occurs in exactly one group; groups are in order of their first.
+#[must_use]
+pub fn together(islands: &[Vec<Point>], near: i64, most: usize) -> Vec<Vec<usize>> {
+    let gap = |a: usize, b: usize| {
+        let between =
+            islands[a].iter().flat_map(|&p| islands[b].iter().map(move |&q| (p - q).norm2()));
+        between.min()
+    };
+    let limit = u128::from(near.unsigned_abs()).pow(2);
+    let mut pairs: Vec<(u128, usize, usize)> = (0..islands.len())
+        .flat_map(|a| (a + 1..islands.len()).map(move |b| (a, b)))
+        .filter_map(|(a, b)| gap(a, b).filter(|&d| d <= limit).map(|d| (d, a, b)))
+        .collect();
+    pairs.sort_unstable();
+    let mut of: Vec<usize> = (0..islands.len()).collect();
+    for (_, a, b) in pairs {
+        let (x, y) = (of[a].min(of[b]), of[a].max(of[b]));
+        if x != y && of.iter().filter(|&&g| g == x || g == y).count() <= most {
+            of.iter_mut().filter(|g| **g == y).for_each(|g| *g = x);
+        }
+    }
+    let group = |g: usize| (0..of.len()).filter(|&i| of[i] == g).collect::<Vec<_>>();
+    (0..of.len()).map(group).filter(|g| !g.is_empty()).collect()
+}
+
 /// Search windows in steps of a lattice `finer` times as fine as usual: [`WINDOW`] usual ones,
 /// doubled up to [`MAX_REACH_NM`].
 #[must_use]
@@ -192,5 +226,21 @@ mod window_tests {
         assert_eq!(windows(100_000, 1), vec![8, 16, 32, 50]);
         // Twice as fine: the same lengths.
         assert_eq!(windows(125_000, 2), vec![16, 32, 40]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_closest_pads_go_together_up_to_a_limit() {
+        let at = |x: &[i64]| x.iter().map(|&x| Point::new(x, 0)).collect::<Vec<_>>();
+        let pads = [at(&[0]), at(&[20]), at(&[9]), at(&[50, 27]), at(&[100])];
+        // 20 and 27 are closest, then 0 and 9; 9 and 20 would make four of them.
+        assert_eq!(together(&pads, 12, 3), [vec![0, 2], vec![1, 3], vec![4]]);
+        assert_eq!(together(&pads, 12, 4), [vec![0, 1, 2, 3], vec![4]]);
+        assert_eq!(together(&pads, 0, 6).len(), 5);
+        assert!(together(&[], 12, 3).is_empty());
     }
 }

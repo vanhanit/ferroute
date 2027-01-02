@@ -1664,11 +1664,19 @@ pub(crate) fn route_prepared_if(
                 );
             }
             if let Some(terms) = reach {
-                reachable.push((gi, pad_terms.clone()));
-                push_job(&mut jobs, vec![pad_terms, terms], vec![1]);
+                reachable.push((gi, pad_terms));
+                sites.push(terms);
             } else {
                 unreachable.push((gi, pad_terms));
             }
+        }
+        let centres: Vec<Vec<Point>> =
+            reachable.iter().map(|(gi, _)| centres_of(&groups[*gi])).collect();
+        for mine in plane::together(&centres, plane::NEIGHBOUR_NM, plane::MOST_TOGETHER) {
+            let pads = mine.iter().map(|&k| reachable[k].1.clone());
+            let mut islands: Vec<Vec<Terminal>> = pads.collect();
+            islands.extend(mine.iter().map(|&k| std::mem::take(&mut sites[k])));
+            push_job(&mut jobs, islands, (mine.len()..2 * mine.len()).collect());
         }
         if stitching {
             tracing::info!(

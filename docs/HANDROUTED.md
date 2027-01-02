@@ -329,6 +329,41 @@ track 0.127 mm wide, where the net class says 0.1778, and used the ground layer 
 published project assigns no net to them, so everything is 0.254 mm wide. The result now says so when
 most of the open nets belong to a class much wider than the board asks for.
 
+## Vias to the planes: pads that share one, and pads that cost their net
+
+The negotiation on rp2350-pico2-bb48 never settles: in round 40, 107 of 130 routes are still in
+conflict over 640 places. Six in ten of those places are contested by vias that take a pad of +3.3 V
+or GND to its plane, 58 of them only by two such vias of the same net. Every pad got a via of its own
+there, and nothing else was allowed.
+
+* **Pads close together may share a via** (`plane::together`: up to six pads, each within 5 mm of
+  the next, are one job). Each takes its own way to the plane or joins the copper of its
+  neighbour. A via of its own is the better supply, so joining costs as much as another via at first, and
+  less the longer nets fight for the room. Without that price every pad that had a neighbour shared: on
+  `bga_planes` 13 vias were left of 50 that nobody was fighting over. With it the whole `ci` suite keeps its
+  vias, and on rp2350 203 contested places are left of the 640.
+* **A pad without a way out cost its whole net**, in two ways. Where one pad of a net had no break-out,
+  the net was not routed at all; and a net without copper always grew from its first pad, so if that one
+  was shut in, the others were not joined either. Both happen most in the stitching after the pours are cut,
+  when the copper of the other nets stands: seven lost 17 connections of its 3.3 V supply to one pad.
+  Now only the pad itself stays open, and what is left over grows from another pad. Swaps start from a
+  different pad each time. This also holds without a time limit.
+
+300 s, one thread, seeds 1 and 2, on the lattice each board gets by default:
+
+| Board | Before | Shared vias | And no net lost to a pad |
+|---|---|---|---|
+| rp2350-pico2-bb48 | 47, 51 | 35, 26 | 26, 30 |
+| scalenode-cm4 | 77, 72 | 67, 71 | 34, 40 |
+| discretesim-hwtest | 12, 8 | 13, 13 | 9, 11 |
+| xerxes | 12, 6 | 6, 6 | 7, 12 |
+| seven | 8, 7 | 24, 24 | 10, 10 |
+
+discretesim on seeds 3 and 4 went from 13, 13 to 8, 6. The loss on seven is small but the same on
+both seeds (which hardly differ there), and xerxes moves by as much from run to run of one program: what
+it leaves open is GND where a trace cuts a pour apart. Runs that stop at the clock are not
+repeatable to the last connection.
+
 ## Tried on the public benchmark boards without gain
 
 Open connections, seed 1, two threads.
@@ -346,6 +381,14 @@ Open connections, seed 1, two threads.
   Asking for those vias from the start leaves 27 instead of 44 open after the first routing on seven,
   but the pours are cut again afterwards, into other pieces: finished boards after 300 s end between
   6 better and 8 worse. So does routing every net again after the first cut.
+* A planned fan-out of fine-pitch pins. Before building one, rp2350-pico2-bb48 was given the best there
+  is: the designer's own traces and vias round the chip (62 pins, 35 vias) as fixed copper, with the
+  designer's widths. Seeds 1 and 2 leave 34 and 39 connections open, against 29 and 29 without them, and
+  the pins whose vias were given stay open as well. Leaving the pins is not what fails.
+* Other price schedules for the negotiation, as FPGA routers use them (present price growing by 1.15 or
+  1.3 instead of 1.6 per round, capped at 100 or 1000, twice the history, 150 rounds): 47 to 54 open
+  on rp2350-pico2-bb48 against 45. Under every schedule about 105 of the 130 routes stay in conflict
+  from the tenth round on, so the prices are not what keeps them there.
 * Searches that first look backwards from their targets (perimeter search: 200 or 1000 nodes, whose
   exact cost then guides the search and tells at once when no way leads there). On discretesim-hwtest
   18 % fewer nodes are visited, on rp2350-pico2-bb48 half as many, but the look costs as much as it

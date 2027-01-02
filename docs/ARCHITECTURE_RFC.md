@@ -473,7 +473,8 @@ wire is octilinear, and legality stays the oracle's exact predicates.
   * Direct links and area-array escapes come from the shared pre-stage. An escaped ball
     starts at its escape end.
   * Plane nets drop into their own fill through dog-bone via sites (islands link to one
-    another only when they cannot reach the plane).
+    another only when they cannot reach the plane; the lattice also lets pads up to 5 mm
+    apart share a via where nets keep fighting for the room, `plane::together`).
   * Blind, buried and micro vias follow `ViaModel`, and via-in-pad terminals sit at the
     pad centre.
   * The guarded gridless post-passes (`polish`) clean the result.
