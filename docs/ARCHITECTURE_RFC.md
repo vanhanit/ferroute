@@ -81,7 +81,7 @@ would open a channel. ferroute's goals, in priority order:
 
 | Technique | Use in ferroute | Status |
 |---|---|---|
-| **A\*** with octile heuristic | Lattice search (admissible heuristic to target box) | [implemented] |
+| **A\*** with octile heuristic | Lattice search (admissible heuristic to the nearest target) | [implemented] |
 | **Theta\*** / Lazy Theta\* (Nash et al., AAAI'07/'10) | Any-angle post-smoothing of lattice paths, verified by the oracle | M2 |
 | **Dubins / Reeds–Shepp curves** | Orientation-constrained diff-pair centre-lines (cf. KiCadRoutingTools); 45°-octilinear arc smoothing | M2 |
 | **RRT\*** (Karaman & Frazzoli, IJRR'11) | Rejected for main routing (non-deterministic sampling density, poor in narrow passages); possible for escape of awkward pins | Deferred |
@@ -232,6 +232,8 @@ through the centre:
 * Step cost: `len · (1 + h(v)) · (1 + pres_fac · cong(v)) + bend`, via cost similarly;
   acute turns forbidden. `pres_fac` grows geometrically, history `h` accumulates on
   overused sites.
+* A search is led by what the way to the *nearest* target costs at least, with a box round each target
+  (`search::boxes`); one box round all of them says little where a net has several pads left.
 * Only conflicting or incomplete nets are re-routed in later iterations; failed nets get
   wider search windows (×3) up to the whole board.
 * After negotiation, any residual conflict is resolved by dropping the lowest-priority
@@ -285,6 +287,15 @@ that mask. Smoothing and stub selection reject candidates for which `has_acute_o
 holds. A net's own *used* stubs become dynamic keep-outs for the rest of its tree, so a
 route never runs back along its own break-out. The oracle check
 `ferroute_drc::quality::acute_angles` must be empty on every proptest board.
+
+### 4.3d Pours that will be cut (`router::uncut`, `engine::rounds`)
+The first routing sees the pours as they were drawn. On layers full of traces little is left of
+them, so as long as most of the board is still to be routed, a net with a pour on a layer that other
+nets' traces avoid counts on that one alone, and every net on the largest piece only. Pours on the
+other layers are filled at the end and join what they reach. Once the pours are cut, pads left without
+theirs are stitched to it in rounds, which may rip up the traces that wall the pour off. A round that
+gains nothing is gone on from once, since the next one starts from other copper; after a worse one
+no more traces are ripped up; the state with the fewest open connections counts.
 
 ### 4.4 Deterministic parallelism
 Consecutive nets (in priority order) whose *footprint regions* — search window ∪ old route,

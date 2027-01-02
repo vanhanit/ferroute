@@ -60,6 +60,7 @@ pub mod topo;
 pub mod topology;
 pub mod transition;
 pub mod tune;
+pub mod uncut;
 pub mod vias;
 pub mod vspan;
 pub mod window;
@@ -309,6 +310,10 @@ pub struct RouterConfig {
     /// fragment) gets a short link and via into it.
     #[serde(default)]
     pub stitch_nets: Vec<NetId>,
+    /// The pours are still as drawn, and this routing will cut them: pads count as joined
+    /// only through what will be left ([`uncut`]).
+    #[serde(default)]
+    pub uncut_pours: bool,
     /// Batched negotiation ([`batch`]): nets searched in fixed-size batches against a
     /// frozen congestion snapshot with the integer sweep search (the GPU-shaped path).
     /// `None` (default) = the per-net A* negotiation.
@@ -461,6 +466,7 @@ impl Default for RouterConfig {
             plane_gap_cost: default_plane_gap_cost(),
             pour_avoid: Vec::new(),
             stitch_nets: Vec::new(),
+            uncut_pours: false,
             batch: None,
             deadline: deadline::Deadline::never(),
             pair_memo: diffpair::Memo::default(),
@@ -1346,9 +1352,10 @@ pub(crate) fn route_prepared_if(
         kink: steps(cfg.kink_cost),
         pad_via: cfg.via_in_pad_cost,
     };
-    let detail = island_detail(board, &cfg.stitch_nets);
+    let (poured, stitch) = uncut::view(board, cfg);
+    let detail = island_detail(&poured, &stitch);
     let (islands, island_on_plane) = (&detail.groups, &detail.on_plane);
-    let fills = ferroute_drc::zones::fill_polys(board);
+    let fills = ferroute_drc::zones::fill_polys(&poured);
     let mut stubs: Vec<Stub> = Vec::new();
     let mut jobs: Vec<NetJob> = Vec::new();
     let mut failed: Vec<NetId> = Vec::new();
@@ -1553,7 +1560,7 @@ pub(crate) fn route_prepared_if(
         };
         let all_centres = centres_of(&groups.iter().flatten().copied().collect::<Vec<_>>());
         // Re-stitch nets: only the hub fill component is a plane (see `stitch_nets`).
-        let stitching = cfg.stitch_nets.contains(&net);
+        let stitching = stitch.contains(&net);
         let hub_fills: Vec<ferroute_drc::zones::FillPoly<'_>> = if stitching {
             fills
                 .iter()

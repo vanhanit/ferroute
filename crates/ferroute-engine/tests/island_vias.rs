@@ -33,7 +33,8 @@ fn pour(net: NetId, layer: u8) -> Zone {
 
 /// Ground on the front and on In1. A front track cuts the front pour in two; the lower part
 /// holds a ground pad. Tracks on the back leave no place for a via below that part but at
-/// its far right end, 45 mm from the pad.
+/// its far right end, 45 mm from the pad. Two nets are routed already: on a board with most of
+/// it still to do, every ground pad would get a via of its own.
 fn board() -> Board {
     let mut b = BoardBuilder::new(mm(60), mm(20), 4);
     let (gnd, cut, back) = (b.net("GND"), b.net("CUT"), b.net("BACK"));
@@ -43,6 +44,12 @@ fn board() -> Board {
     b.track(pt10(5, 100), pt10(595, 100), 200_000, 0, cut, Origin::Existing);
     for k in 0..13 {
         b.track(pt10(5, 5 + 8 * k), pt10(500, 5 + 8 * k), 250_000, 3, back, Origin::Existing);
+    }
+    for (name, y) in [("D1", 130), ("D2", 170)] {
+        let net = b.net(name);
+        b.smd2(&format!("{name}a"), pt10(200, y), 0.0, NetId::NONE, net);
+        b.smd2(&format!("{name}b"), pt10(240, y), 0.0, net, NetId::NONE);
+        b.track(pt10(208, y), pt10(232, y), 200_000, 0, net, Origin::Existing);
     }
     let mut board = b.build();
     board.zones = vec![pour(gnd, 0), pour(gnd, 1)];

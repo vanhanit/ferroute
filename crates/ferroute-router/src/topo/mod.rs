@@ -629,8 +629,9 @@ fn round(
             _ => {}
         }
     }
-    let detail = crate::island_detail(work, &cfg.stitch_nets);
-    let fills = ferroute_drc::zones::fill_polys(work);
+    let (poured, stitch) = crate::uncut::view(work, cfg);
+    let detail = crate::island_detail(&poured, &stitch);
+    let fills = ferroute_drc::zones::fill_polys(&poured);
     let mut terms: Vec<Term> = Vec::new();
     let mut plans: Vec<NetPlan> = Vec::new();
     let default_class =
@@ -791,7 +792,7 @@ fn round(
     let t_neg = Instant::now();
     // Plane sites per net: via sites whose via disk lies inside the net's own fill.
     for np in &mut plans {
-        let stitching = cfg.stitch_nets.contains(&np.net);
+        let stitching = stitch.contains(&np.net);
         let own: Vec<&ferroute_drc::zones::FillPoly<'_>> = fills
             .iter()
             .zip(&detail.fill_root)
@@ -1152,7 +1153,8 @@ fn route_own(
     base.vias
         .extend(topo_edit.new_vias.iter().map(|v| Via { origin: Origin::Existing, ..v.clone() }));
     let open: Vec<NetId> = {
-        let d = crate::island_detail(&base, &cfg.stitch_nets);
+        let (poured, stitch) = crate::uncut::view(&base, cfg);
+        let d = crate::island_detail(&poured, &stitch);
         let has_fill = |n: NetId| fills.iter().any(|f| f.net == n);
         base.net_ids()
             .skip(1)

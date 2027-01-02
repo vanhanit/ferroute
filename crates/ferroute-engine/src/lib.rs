@@ -20,6 +20,7 @@ mod ends;
 mod least;
 mod open;
 pub mod portfolio;
+mod rounds;
 pub mod score;
 pub mod synth;
 pub mod why;
@@ -1797,8 +1798,8 @@ fn missing_per_net(c: &ferroute_drc::Connectivity) -> std::collections::BTreeMap
     m
 }
 
-/// Re-stitch rounds after a refill that disconnects pour pads. Only a cap: a round is kept
-/// only if it connects more pads, and the first one that does not ends the loop.
+/// Re-stitch rounds after a refill that disconnects pour pads. Only a cap: the rounds end
+/// once they gain nothing ([`rounds`]).
 const RESTITCH_ROUNDS: u32 = 8;
 
 /// Nets whose unconnected-pad count grew from `before` to `after`, sorted.
@@ -2033,6 +2034,17 @@ fn has_refillable_pour(board: &Board) -> bool {
     board.zones.iter().any(|z| z.is_refillable() && z.net != NetId::NONE)
 }
 
+/// Will the routing of `board` cut its pours to pieces? Most of its connections are still to be
+/// routed, not counting on the pours that traces run through. On a board that is nearly done
+/// those pours are what they look like, and the pads they join need no vias.
+fn will_cut_pours(board: &Board) -> bool {
+    board.zones.iter().any(|z| z.yields && z.net != NetId::NONE && !z.fills.is_empty()) && {
+        let b = ferroute_router::uncut::firm(board);
+        let c = ferroute_drc::connectivity::analyse(&b, &ferroute_drc::copper_items(&b));
+        c.connections_missing * 2 > c.connections_total
+    }
+}
+
 /// A board is partly routed once one in this many connections is complete.
 const PARTLY_ROUTED: usize = 5;
 
@@ -2163,6 +2175,8 @@ fn stage(
     let mut cfg = cfg.clone();
     let PassRouters { full: mut router_full, windows, mut router } =
         PassRouters::of(&cfg, &policy_board);
+    let uncut = will_cut_pours(&policy_board);
+    (router_full.uncut_pours, router.uncut_pours) = (uncut, uncut);
     let proxy = ranks_by_lattice(&cfg, &policy_board);
     let lattice_of = |r: &RouterConfig| {
         if proxy {
@@ -2457,8 +2471,8 @@ fn finish(staged: Staged) -> Result<PipelineResult, RouteError> {
         // Re-stitch: pads the refill cut off from their pour get a short link and via into
         // the net's main fill. Introduced copper that walls a pour (the diagnosed cutters)
         // is ripped up and re-routed together with the stitch jobs, which go first; the pours
-        // are then refilled around the new copper. A round is kept only when the board has
-        // no more unconnected pads than before it.
+        // are then refilled around the new copper. The state with the fewest unconnected pads
+        // is kept.
         let pair_nets: Vec<NetId> =
             ferroute_board::autopair::all_pairs(&policy_board).flat_map(|p| [p.p, p.n]).collect();
         // Critical (tier 0/1) nets are never ripped for a stitch, and a round may not cost
@@ -2472,6 +2486,9 @@ fn finish(staged: Staged) -> Result<PipelineResult, RouteError> {
         // disconnected may rip other copper or decide the obstacle-mode fallback.
         let poured: std::collections::BTreeSet<NetId> =
             policy_board.zones.iter().filter(|z| z.is_refillable()).map(|z| z.net).collect();
+        let mut course = rounds::Rounds::default();
+        // The state before a round that gained nothing but was gone on from.
+        let mut best = None;
         for round in 0..RESTITCH_ROUNDS {
             let mut stitch: Vec<NetId> = after
                 .iter()
@@ -2511,6 +2528,9 @@ fn finish(staged: Staged) -> Result<PipelineResult, RouteError> {
                 .collect();
             rip.sort_unstable();
             rip.dedup();
+            if course.gentle {
+                rip.clear();
+            }
             let base_missing: usize = after.values().sum();
             let snapshot = (board_after.clone(), edit.clone());
             let (mut ripped_vias, mut ripped_nm) = (0usize, 0.0f64);
@@ -2584,16 +2604,29 @@ fn finish(staged: Staged) -> Result<PipelineResult, RouteError> {
                 refill_ms = t_stitch.elapsed().as_secs_f64() * 1e3 - route_ms,
                 "pour re-stitch"
             );
-            // A round that connects nothing more only adds churn: undo it and stop (the next
-            // round would start from the same state).
-            if missing >= base_missing || critical_missing(&next) > critical_missing(&after) {
+            let refused = critical_missing(&next) > critical_missing(&after);
+            let verdict = course.judge(base_missing, missing, rip.len(), refused);
+            if matches!(verdict, rounds::Verdict::Undo | rounds::Verdict::Stop) {
                 (board_after, edit) = snapshot;
-                break;
+                if verdict == rounds::Verdict::Stop {
+                    break;
+                }
+                continue;
+            }
+            if verdict == rounds::Verdict::GoOn {
+                best = Some((snapshot, after.clone(), via_delta, wl_delta_nm));
             }
             via_delta += i64::try_from(out.stats.vias).unwrap_or(0)
                 - i64::try_from(ripped_vias).unwrap_or(0);
             wl_delta_nm += out.stats.wirelength_nm - ripped_nm;
             after = next;
+            disconnected_nets = grown_nets(&before, &after);
+        }
+        if let Some((state, open, vias, wirelength)) = best
+            && open.values().sum::<usize>() <= after.values().sum()
+        {
+            ((board_after, edit), after) = (state, open);
+            (via_delta, wl_delta_nm) = (vias, wirelength);
             disconnected_nets = grown_nets(&before, &after);
         }
         // Islands with no room for a via near their pads may have some elsewhere.
@@ -3580,8 +3613,7 @@ mod refill_tests {
     #[test]
     fn refill_never_disconnects_a_pour_net() {
         // A second GND pad at the bottom: the pour is what joins the two GND pads, so a
-        // signal cut across it would split GND (INV-CONN-1). The engine must keep GND
-        // connected (pour as obstacle) and report the fallback.
+        // signal cut across it would split GND (INV-CONN-1).
         let mut board = blocked_board();
         let gnd = board.net_by_name("GND").expect("gnd");
         let fp = {
@@ -3605,6 +3637,24 @@ mod refill_tests {
         };
         let input = ferroute_drc::check(&board, &DrcConfig::default());
         assert_eq!(input.connectivity.unconnected.iter().filter(|u| u.net == gnd).count(), 0);
+        // A trace of its own can join GND round the signal.
+        let r = run(&board, &cfg(true)).expect("run");
+        assert!(r.metrics.drc_clean);
+        assert_eq!(r.metrics.connections_missing, 0, "{:?}", r.drc.connectivity.unconnected);
+        // With no way round, the engine must keep GND connected (pour as obstacle) and report
+        // the fallback.
+        for (x0, x1) in [(0, 55), (245, 300)] {
+            board.keepouts.push(ferroute_board::Keepout {
+                area: rect(x0, 95, x1, 105),
+                layers: LayerSet::all(2),
+                no_tracks: true,
+                no_vias: true,
+                no_pads: false,
+                no_footprints: false,
+                no_pours: false,
+                owner: None,
+            });
+        }
         let r = run(&board, &cfg(true)).expect("run");
         assert_eq!(missing(&r), 0, "GND stays joined through its pour");
         assert!(r.metrics.drc_clean);
@@ -3613,6 +3663,17 @@ mod refill_tests {
             "{:?}",
             r.rule_notes
         );
+    }
+
+    #[test]
+    fn a_board_that_is_routed_keeps_its_pours_whole() {
+        let mut b = blocked_board();
+        assert!(!will_cut_pours(&b), "this pour does not give way");
+        b.zones[0].yields = true;
+        assert!(will_cut_pours(&b));
+        let mut done = run(&b, &cfg(true)).expect("routes").board_after;
+        done.zones[0].yields = true;
+        assert!(!will_cut_pours(&done));
     }
 
     #[test]

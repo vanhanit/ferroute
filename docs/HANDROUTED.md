@@ -364,6 +364,43 @@ both seeds (which hardly differ there), and xerxes moves by as much from run to 
 it leaves open is GND where a trace cuts a pour apart. Runs that stop at the clock are not
 repeatable to the last connection.
 
+## Pours as they will be, not as they are drawn
+
+The first routing of a board sees its pours as they were drawn. On scalenode-cm4 130 of 454 connections
+look made that way, most of them by ground and supply areas on the two outer layers, which the traces
+then cut to pieces. What the cut opened had to be found a way afterwards, between finished traces: of the
+connections left open after the first routing, 14 to 25 were ground pads that had never been asked about.
+
+* **A net with a plane counts on the plane alone** (`uncut::view`): where it has a pour on a layer that
+  traces of other nets avoid, the pours on the other layers join nothing while the board is routed first.
+  They are filled at the end and join what they reach. Of every net only the largest piece counts, as
+  in the stitching. This applies as long as most of the board is still to be routed; on a board that is
+  nearly done, its pours are what they look like, and the pads they join need no vias.
+* **The stitching goes on after a round that gains nothing** (`engine::rounds`). Such a round ended it,
+  but the first one often opens as much as it closes and the second gains most (67 → 66 → 37 open).
+  It goes on from there once, and after a worse round tries again without ripping anything up. The best
+  state counts.
+
+300 s, one thread, seeds 1 and 2:
+
+| Board | Before | Now |
+|---|---|---|
+| rp2350-pico2-bb48 | 26, 30 | 27, 26 |
+| scalenode-cm4 | 34, 40 | 17, 27 |
+| discretesim-hwtest | 9, 11 | 4, 4 |
+| xerxes | 7, 12 | 9, 7 |
+| seven | 10, 10 | 6, 6 |
+| stm32h7-hdmi-sodimm | 0, 0 | 0, 0 |
+
+On boards without pours on their outer layers nothing changes: `ci` on seeds 1 to 4 and `bga_256_4l` on
+seeds 1 and 2 end with the same copper.
+
+**Searches know the nearest target.** A path search was led by the distance to the box round all its
+targets, which says little when a net has several pads left to join. Now it is the distance to the nearest
+target, with a box round each (`search::boxes`). On discretesim-hwtest a search for several targets visits
+a seventh of the nodes, on seven half of them, on rp2350-pico2-bb48, mostly nets with two ends, hardly fewer.
+`ci` takes 31 % less computing time (seeds 1 to 4) at 0.1 % less weighted cost.
+
 ## Tried on the public benchmark boards without gain
 
 Open connections, seed 1, two threads.
@@ -394,6 +431,9 @@ Open connections, seed 1, two threads.
   18 % fewer nodes are visited, on rp2350-pico2-bb48 half as many, but the look costs as much as it
   saves (5.6 → 6.8 ms and 1.2 → 1.0 ms per search), and as many connections stay open. What makes the
   searches large is the crowding all along the way, not the one round the targets.
+* Searches that also count the via a target on another layer takes: 3 to 8 % fewer nodes, but then a
+  layer change anywhere along the way looks as good as one that has a reason. Over eight seeds of `ci` 2 %
+  more vias and 0.23 % more weighted cost.
 * Repair by large neighbourhoods (after MAPF-LNS2: all nets stay routed, and 1 to 8 of those in
   conflict are routed anew as long as fewer pairs of nets are in conflict then). Eight random boards
   with one layer: 236 open without, 84 with swaps, 207–228 with it, 81–91 with it and then swaps, in
